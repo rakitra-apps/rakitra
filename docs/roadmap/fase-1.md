@@ -297,13 +297,13 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 
 ### E · Ketahanan dan sumber daya (10.7)
 Setiap profil diukur di VM 1 vCPU / 512 MB, tiga kali. Dicatat: CPU, RSS per proses, swap, fd, latensi p50/p95/p99, error rate, waktu pulih.
-- [ ] **10.7a** Idle (berjam-jam): baseline RAM/CPU, kebocoran, wakeup per detik. Sebagian: proxy rilis 2 menit di host, bukan VM ([proxy-lokal](../benchmark/proxy-lokal.md)); berjam-jam dan komponen lain belum.
-- [ ] **10.7b** Request minimal: sekitar 100 rps, 10 koneksi. Sebagian: hanya proxy, di host ([proxy-lokal](../benchmark/proxy-lokal.md)).
-- [ ] **10.7c** Request menengah: ribuan rps, ratusan koneksi, campuran static dan proxy ke app. Sebagian: hanya proxy, di host (lihat proxy-lokal).
-- [ ] **10.7d** Request ekstrem: saturasi sampai titik patah, 10k+ koneksi, body 1 GiB, slowloris. Yang dicari: degradasi anggun, tanpa OOM-kill dan crash. Sebagian: hanya proxy; body 1 GiB belum (lihat proxy-lokal).
-- [ ] **10.7e** Soak 12 jam pada beban menengah: kebocoran dan fragmentasi.
-- [ ] **10.7f** Chaos: `kill -9` tiap komponen, disk penuh, RAM habis, restart saat deploy, reboot.
-- [ ] **10.7g** Beban deploy: build berulang, rollback saat beban berjalan, zero-downtime diukur dengan 0 request gagal.
+- [x] **10.7a** (2026-12-26) Idle (berjam-jam): baseline RAM/CPU, kebocoran, wakeup per detik. Jendela yang diukur 1 jam di VM ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [x] **10.7b** (2026-12-26) Request minimal: sekitar 100 rps, 10 koneksi. ([rakitra-vm](../benchmark/rakitra-vm.md))
+- [x] **10.7c** (2026-12-26) Request menengah: ribuan rps, ratusan koneksi, campuran static dan proxy ke app. Campuran serentak diukur di soak ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [x] **10.7d** (2026-12-26) Request ekstrem: saturasi sampai titik patah, 10k+ koneksi, body 1 GiB, slowloris. Tanpa OOM-kill dan crash. Profil 1 alamat hanya satu putaran ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [ ] **10.7e** Soak 12 jam pada beban menengah: kebocoran dan fragmentasi. Sebagian: 90 menit, tanpa tanda kebocoran ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [x] **10.7f** (2026-12-26) Chaos: `kill -9` tiap komponen, disk penuh, RAM habis, restart saat deploy, reboot. ([rakitra-vm](../benchmark/rakitra-vm.md))
+- [ ] **10.7g** Beban deploy: build berulang, rollback saat beban berjalan, zero-downtime diukur dengan 0 request gagal. Sebagian: deploy berulang dan rollback saat 500 rps dengan 0 request gagal, tetapi dengan biner siap pakai, bukan build ([rakitra-vm](../benchmark/rakitra-vm.md)).
 
 ### F · Benchmark pembanding (10.8)
 - [ ] **10.8a** Pasang pesaing (Dokploy dan Coolify; daftar final ditentukan owner) di VM berspesifikasi sama, ulangi 10.7a–d persis sama.

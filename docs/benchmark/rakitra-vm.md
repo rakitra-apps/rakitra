@@ -49,19 +49,22 @@ Lainnya:
 
 Puncak proxy melampaui 15 MB di bawah beban ekstrem. Anggaran itu berlaku untuk beban yang didefinisikan `just budget`, dan angka beban serangan yang lebih tinggi sudah dicatat di [02-runtime](../02-runtime.md). Setelah beban, RSS turun kembali ke 3–10 MiB. VM masih menyisakan sekitar 380 MiB `MemAvailable` pada tiap potret.
 
-## Chaos
+## Chaos (10.7f)
 
 | Gangguan | Hasil |
 |---|---|
 | `kill -9 rakitrad` atau `rakitra-helper` | Situs tetap menjawab |
 | `kill -9 rakitra-proxy` | Pulih dalam 1,25 detik |
-| `kill -9` aplikasi | Pulih dalam 1,27 detik |
+| `kill -9` aplikasi | Pulih dalam 1,30 detik |
 | Disk penuh | Situs dan aplikasi tetap 200; deploy gagal dengan `rakitrad failed to answer` |
-| RAM habis | Proses penghabis memori dibunuh (1 OOM kill); situs tetap menjawab |
+| RAM habis | Proses penghabis memori dibunuh (1 OOM kill); situs tetap menjawab. Unit gagal yang tercatat hanya scope proses penghabis itu |
+| `systemctl restart rakitrad` saat deploy | Deployment yang berjalan tercatat `failed (interrupted)`; deploy berikutnya menjadi live |
 | Reboot | Pulih sendiri |
-| Deploy saat 500 rps | 45.000 request, 100 % sukses, p99 0,50 ms; tiga upload menjadi live |
+| Tiga deploy lalu satu rollback saat 500 rps (10.7g) | 45.000 dari 45.000 request sukses, p99 0,85 ms; semua deployment dan rollback menjadi live |
 
 Pesan CLI saat disk penuh tidak menyebut bahwa disknya penuh.
+
+Deploy di uji ini memakai biner siap pakai (`build = "binary"`), jadi beban kompilasi belum diukur.
 
 ## Idle (10.7a)
 
@@ -77,4 +80,25 @@ Tidak ada kenaikan memori atau fd. Rentang 1 jam terlalu pendek untuk melihat ha
 
 ## Soak (10.7e)
 
-Sedang diukur.
+Beban tanpa batas laju, 50 koneksi ke situs statis dan 50 ke aplikasi secara bersamaan, sembilan potongan 10 menit (90 menit). Potret diambil di antara potongan.
+
+| Target | rps per potongan | p50 | p99 | Jumlah request | Status |
+|---|---|---|---|---|---|
+| statis | 11.865–12.226 | 4,0–4,1 ms | 6,25–6,39 ms | 64,8 juta | semua 200 |
+| aplikasi | 5.150–5.340 | 9,4–9,8 ms | 11,25–11,72 ms | 28,2 juta | semua 200 |
+
+Satu-satunya galat adalah request yang masih berjalan saat potongan berakhir (sekitar 50 per potongan, dibatalkan oleh alat beban).
+
+| Komponen | RSS di antara potongan | fd |
+|---|---|---|
+| `rakitrad` | 11,6 MiB, tetap sejak potongan pertama | 24 |
+| `rakitra-proxy` | 2,9–3,2 MiB (puncak 7,6 MiB) | 13 |
+| `rakitra-helper` | 1,3 MiB | 11 |
+
+`MemAvailable` tetap sekitar 393 MiB, tanpa OOM kill dan tanpa unit gagal. Tidak ada tanda kebocoran.
+
+**Belum 12 jam.** Target 10.7e adalah soak 12 jam; yang dijalankan 90 menit, sehingga kebocoran atau fragmentasi yang lambat belum bisa disingkirkan.
+
+## Data mentah
+
+[load.txt](rakitra-vm/load.txt), [idle.txt](rakitra-vm/idle.txt), [soak.txt](rakitra-vm/soak.txt), [chaos.txt](rakitra-vm/chaos.txt). Waktu di dalamnya adalah UTC.
