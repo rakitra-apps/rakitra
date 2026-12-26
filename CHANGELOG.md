@@ -4,6 +4,11 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+### Fixed
+
+- `install.sh` no longer fails with `Maximum file size exceeded` while downloading cosign. The pinned cosign binary (about 140 MiB) was larger than the 100 MiB download limit, so no installation of 0.2.0 could finish.
+- `install.sh` retries a download up to five times, so a connection reset no longer ends the installation.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added
