@@ -62,14 +62,22 @@ cmd_nat() {
         sudo nft add chain ip rklab post '{ type nat hook postrouting priority 100 ; }'
         sudo nft add rule ip rklab post ip saddr "$subnet.0/24" oifname != "$bridge" masquerade
         sudo nft add table inet rklabf
-        sudo nft add chain inet rklabf fwd '{ type filter hook forward priority 0 ; }'
-        sudo nft add rule inet rklabf fwd iifname "$bridge" accept
-        sudo nft add rule inet rklabf fwd oifname "$bridge" ct state established,related accept
+        sudo nft add chain inet rklabf through '{ type filter hook forward priority 0 ; }'
+        sudo nft add rule inet rklabf through iifname "$bridge" accept
+        sudo nft add rule inet rklabf through oifname "$bridge" ct state established,related accept
         sudo sysctl -q -w net.ipv4.ip_forward=1
+        # Docker's FORWARD chain drops everything else; open it for the lab
+        # bridge only. `nat off` takes the two rules out again.
+        if sudo iptables -nL DOCKER-USER >/dev/null 2>&1; then
+            sudo iptables -I DOCKER-USER -i "$bridge" -j ACCEPT
+            sudo iptables -I DOCKER-USER -o "$bridge" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        fi
         ;;
     off)
         sudo nft delete table ip rklab 2>/dev/null || true
         sudo nft delete table inet rklabf 2>/dev/null || true
+        sudo iptables -D DOCKER-USER -i "$bridge" -j ACCEPT 2>/dev/null || true
+        sudo iptables -D DOCKER-USER -o "$bridge" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
         ;;
     *) die "nat on|off" ;;
     esac

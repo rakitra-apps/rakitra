@@ -1,0 +1,44 @@
+Signed in to local as owner.
+== first build, with the toolchain download
+Follow it with: rakitra deployment show 01a2b034-970a-7202-b9a3-73f333d17f06
+  v1 finished after 55s, app answers: v1
+-- after first build
+  rakitra-helper: rss=1272KiB hwm=1336KiB fds=11 threads=2 cpu_ticks=0 wakeups=151
+  rakitra-proxy: rss=3324KiB hwm=3896KiB fds=14 threads=1 cpu_ticks=461 wakeups=46095
+  rakitrad: rss=7884KiB hwm=23532KiB fds=25 threads=5 cpu_ticks=150 wakeups=1606
+  app: rss=4364KiB hwm=4364KiB fds=7 threads=4 cpu_ticks=0 wakeups=12
+  MemTotal: 481256 KiB
+  MemAvailable: 399632 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+== three builds and a rollback under load
+Follow it with: rakitra deployment show 01a2b035-84e3-71d5-a2de-e55b152eeaa7
+  v2 finished after 14s, app answers: v2
+Follow it with: rakitra deployment show 01a2b035-bcf5-745b-af6d-85c1350db0a1
+  rps=500 ok=1.0000 p50=0.25ms p95=0.41ms p99=0.99ms status={'200': 10000} errors={'aborted due to deadline': 1}
+  v3 finished after 14s, app answers: v3
+Follow it with: rakitra deployment show 01a2b035-f509-71ef-b477-dee626e35073
+  rps=500 ok=1.0000 p50=0.25ms p95=0.40ms p99=0.91ms status={'200': 10000} errors={'aborted due to deadline': 2}
+  v4 finished after 15s, app answers: v4
+Follow it with: rakitra deployment show 01a2b036-2d19-70bb-b2f6-6cc56277d7b3
+  rps=500 ok=1.0000 p50=0.26ms p95=0.38ms p99=0.94ms status={'200': 10000} errors={'aborted due to deadline': 1}
+  after the rollback the app answers: v3
+  rps=500 ok=1.0000 p50=0.25ms p95=0.36ms p99=0.42ms status={'200': 10000} errors={'aborted due to deadline': 1}
+MemAvailable:     359696 kB
+ID                                    KIND      STATE                 ACTOR  CREATED (UTC)     FINISHED (UTC)
+01a2b036-2d19-70bb-b2f6-6cc56277d7b3  rollback  live                  owner  2026-12-26 02:37  2026-12-26 02:38
+01a2b035-f509-71ef-b477-dee626e35073  upload    live                  owner  2026-12-26 02:37  2026-12-26 02:37
+01a2b035-bcf5-745b-af6d-85c1350db0a1  upload    live                  owner  2026-12-26 02:37  2026-12-26 02:37
+01a2b035-84e3-71d5-a2de-e55b152eeaa7  upload    live                  owner  2026-12-26 02:37  2026-12-26 02:37
+01a2b034-970a-7202-b9a3-73f333d17f06  upload    live                  owner  2026-12-26 02:36  2026-12-26 02:37
+-- end
+  rakitra-helper: rss=1268KiB hwm=1336KiB fds=11 threads=1 cpu_ticks=1 wakeups=303
+  rakitra-proxy: rss=3828KiB hwm=4128KiB fds=16 threads=1 cpu_ticks=763 wakeups=87799
+  rakitrad: rss=8412KiB hwm=23532KiB fds=25 threads=5 cpu_ticks=157 wakeups=2464
+  app: rss=10400KiB hwm=10400KiB fds=9 threads=4 cpu_ticks=52 wakeups=14267
+  MemTotal: 481256 KiB
+  MemAvailable: 392816 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0

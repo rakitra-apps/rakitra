@@ -303,7 +303,7 @@ Setiap profil diukur di VM 1 vCPU / 512 MB, tiga kali. Dicatat: CPU, RSS per pro
 - [x] **10.7d** (2026-12-26) Request ekstrem: saturasi sampai titik patah, 10k+ koneksi, body 1 GiB, slowloris. Tanpa OOM-kill dan crash. Profil 1 alamat hanya satu putaran ([rakitra-vm](../benchmark/rakitra-vm.md)).
 - [ ] **10.7e** Soak 12 jam pada beban menengah: kebocoran dan fragmentasi. Sebagian: 90 menit, tanpa tanda kebocoran ([rakitra-vm](../benchmark/rakitra-vm.md)).
 - [x] **10.7f** (2026-12-26) Chaos: `kill -9` tiap komponen, disk penuh, RAM habis, restart saat deploy, reboot. ([rakitra-vm](../benchmark/rakitra-vm.md))
-- [ ] **10.7g** Beban deploy: build berulang, rollback saat beban berjalan, zero-downtime diukur dengan 0 request gagal. Sebagian: deploy berulang dan rollback saat 500 rps dengan 0 request gagal, tetapi dengan biner siap pakai, bukan build ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [x] **10.7g** (2026-12-26) Beban deploy: build berulang, rollback saat beban berjalan, zero-downtime diukur dengan 0 request gagal. Build Go kecil; Node belum ([rakitra-vm](../benchmark/rakitra-vm.md)).
 
 ### F · Benchmark pembanding (10.8)
 - [ ] **10.8a** Pasang pesaing (Dokploy dan Coolify; daftar final ditentukan owner) di VM berspesifikasi sama, ulangi 10.7a–d persis sama.

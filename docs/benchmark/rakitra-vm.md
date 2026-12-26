@@ -64,7 +64,21 @@ Puncak proxy melampaui 15 MB di bawah beban ekstrem. Anggaran itu berlaku untuk 
 
 Pesan CLI saat disk penuh tidak menyebut bahwa disknya penuh.
 
-Deploy di uji ini memakai biner siap pakai (`build = "binary"`), jadi beban kompilasi belum diukur.
+Deploy di uji ini memakai biner siap pakai (`build = "binary"`); beban kompilasi diukur di bagian berikut.
+
+## Build di bawah beban (10.7g)
+
+Aplikasi Go kecil (`net/http` saja) dikompilasi di VM. Build pertama, termasuk mengunduh toolchain, selesai dalam 55 detik. Lalu tiga build berikutnya (14–15 detik masing-masing) dan satu rollback dijalankan sambil aplikasi yang diganti menerima 500 rps.
+
+| Hasil | Nilai |
+|---|---|
+| Request selama build dan rollback | 40.000 dari 40.000 sukses |
+| p99 | 0,42–0,99 ms |
+| Versi setelah tiap build dan rollback | v2, v3, v4, lalu kembali ke v3 |
+| `MemAvailable` terendah | 351 MiB |
+| OOM kill, unit gagal | 0 |
+
+Beban dikirim dalam potongan 20 detik, jadi ada jeda sangat singkat di antara potongan yang tidak terukur. Aplikasi uji ini kecil; proyek dengan banyak dependensi, atau build Node, akan memakai lebih banyak memori dan waktu.
 
 ## Idle (10.7a)
 
@@ -101,4 +115,4 @@ Satu-satunya galat adalah request yang masih berjalan saat potongan berakhir (se
 
 ## Data mentah
 
-[load.txt](rakitra-vm/load.txt), [idle.txt](rakitra-vm/idle.txt), [soak.txt](rakitra-vm/soak.txt), [chaos.txt](rakitra-vm/chaos.txt). Waktu di dalamnya adalah UTC.
+[load.txt](rakitra-vm/load.txt), [idle.txt](rakitra-vm/idle.txt), [soak.txt](rakitra-vm/soak.txt), [chaos.txt](rakitra-vm/chaos.txt), [builds.txt](rakitra-vm/builds.txt). Waktu di dalamnya adalah UTC.

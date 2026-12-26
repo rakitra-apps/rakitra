@@ -8,6 +8,7 @@
 #   vm.sh load               minimal, medium and extreme request profiles
 #   vm.sh soak [s] [every] [rps]  load for a long time (12 h, 1000 rps each), sampled; rps 0 = unlimited
 #   vm.sh chaos              kill -9, full disk, no memory, reboot
+#   vm.sh builds             Go builds and a rollback under load (needs NAT)
 #   vm.sh down
 #
 # The extreme profile is sent twice: from one address, which mostly meets the
@@ -347,12 +348,69 @@ cmd_chaos() {
     snapshot "end"
 }
 
+# Real compilations on the guest while the app they replace is under load.
+# The guest needs the internet for the Go toolchain: `lab.sh nat on`.
+cmd_builds() {
+    log=builds.txt
+    : >"$out/$log"
+    guest 'rakitra --no-input login --username owner </root/password' | tee -a "$out/$log"
+    guest sh <<'SOURCE'
+set -eu
+mkdir -p /root/go
+printf 'module web\n\ngo 1.22\n' >/root/go/go.mod
+cat >/root/go/main.go <<'GO'
+package main
+
+import (
+	"io"
+	"net/http"
+	"os"
+)
+
+var version = "v0"
+
+func main() {
+	http.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, version) })
+	if err := http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), nil); err != nil {
+		os.Exit(1)
+	}
+}
+GO
+SOURCE
+    build() { # version
+        local start
+        start=$(date +%s)
+        guest "sed -i 's/^var version = .*/var version = \"$1\"/' /root/go/main.go && rakitra --no-input deploy web --dir /root/go 2>&1 | tail -1" | tee -a "$out/$log"
+        settled
+        say "  $1 finished after $(($(date +%s) - start))s, app answers: $(curl -s -m 5 -H "Host: $app" "http://$ip/")"
+    }
+    say "== first build, with the toolchain download"
+    build v1
+    snapshot "after first build"
+    say "== three builds and a rollback under load"
+    guest 'rm -f /root/mem; (while :; do grep MemAvailable /proc/meminfo >>/root/mem; sleep 1; done) >/dev/null 2>&1 & echo $! >/root/mem.pid'
+    rm -f "$out/builds.done"
+    while [ ! -e "$out/builds.done" ]; do
+        oha_run "$app" -q 500 -c 20 -z 20s | tee -a "$out/$log"
+    done &
+    sleep 5
+    for version in v2 v3 v4; do build "$version"; done
+    guest "rakitra --no-input rollback web 2>&1 | tail -1" | tee -a "$out/$log"
+    settled
+    say "  after the rollback the app answers: $(curl -s -m 5 -H "Host: $app" "http://$ip/")"
+    touch "$out/builds.done"
+    wait
+    # shellcheck disable=SC2016  # the guest expands it
+    guest 'kill "$(cat /root/mem.pid)"; sort -k2 -n /root/mem | head -1; rakitra --no-input deployment list web | head -6' | tee -a "$out/$log"
+    snapshot "end"
+}
 case "${1:-}" in
 setup) shift && cmd_setup "$@" ;;
 idle) shift && cmd_idle "$@" ;;
 load) cmd_load ;;
 soak) shift && cmd_soak "$@" ;;
 chaos) cmd_chaos ;;
+builds) cmd_builds ;;
 down) "$lab" net-down ;;
-*) echo "usage: vm.sh setup|idle|load|soak|chaos|down" >&2 && exit 1 ;;
+*) echo "usage: vm.sh setup|idle|load|soak|chaos|builds|down" >&2 && exit 1 ;;
 esac
