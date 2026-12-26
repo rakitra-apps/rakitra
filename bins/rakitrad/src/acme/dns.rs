@@ -50,8 +50,7 @@ impl Published {
     fn take(&self) -> Vec<Presented> {
         self.0
             .lock()
-            .map(|mut list| std::mem::take(&mut *list))
-            .unwrap_or_default()
+            .map_or_default(|mut list| std::mem::take(&mut *list))
     }
 }
 
@@ -133,12 +132,19 @@ impl Dns {
             .await
             .map_err(propagation_failure)?
             .unwrap_or_else(|| name.clone());
-        let (provider, zone) = self
-            .registry
-            .choose(&target)
-            .await
-            .map_err(provider_failure)?
-            .ok_or_else(|| fail(Failure::Rejected, "no DNS provider holds the zone"))?;
+        let mut listed = self.registry.choose(&target).await;
+        if !matches!(listed, Ok(Some(_))) && target != name {
+            // acme-dns: the CNAME points at its own domain, which no zone
+            // of the operator holds; its zones are the delegating ones.
+            // Another provider that fails to list its zones must not stop
+            // this one.
+            if let Some(found) = self.registry.choose_delegated(&name).await {
+                listed = Ok(Some(found));
+            }
+        }
+        let chosen = listed.map_err(provider_failure)?;
+        let (provider, zone) =
+            chosen.ok_or_else(|| fail(Failure::Rejected, "no DNS provider holds the zone"))?;
         let handle = tokio::time::timeout(PRESENT_WAIT, provider.present(&zone, &target, value))
             .await
             .map_err(|_| fail(Failure::Unreachable, "the DNS provider took too long"))?

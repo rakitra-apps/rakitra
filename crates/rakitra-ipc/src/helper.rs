@@ -150,7 +150,7 @@ pub fn unit_name(app: &AppName, port: AppPort) -> String {
     format!("{}.service", instance_name(app, port))
 }
 
-/// The name of one instance without the unit suffix: what OpenRC calls its
+/// The name of one instance without the unit suffix: what `OpenRC` calls its
 /// service (ADR 0040).
 #[must_use]
 pub fn instance_name(app: &AppName, port: AppPort) -> String {
@@ -683,6 +683,12 @@ mod tests {
     use crate::Envelope;
 
     #[test]
+    fn an_ssh_port_gives_back_the_number_it_was_made_from() {
+        assert_eq!(SshPort::try_from(2222).unwrap().get(), 2222);
+        assert_eq!(SshPort::try_from(22).unwrap().get(), 22);
+    }
+
+    #[test]
     fn unit_names_are_built_from_the_app_and_port() {
         assert_eq!(unit_name(&app(), port()), "rakitra-web--20001.service");
         assert_eq!(unit_prefix(&app()), "rakitra-web--");
@@ -815,9 +821,24 @@ mod tests {
         )
     }
 
+    /// Each request serialises to its documented body and parses back.
+    fn assert_json_forms(cases: impl IntoIterator<Item = (HelperRequest, String)>) {
+        for (request, json) in cases {
+            let payload = Envelope::new(RequestId::generate(), request.clone())
+                .to_payload(helper_limits())
+                .unwrap();
+            let text = String::from_utf8(payload.to_vec()).unwrap();
+            assert!(text.ends_with(&format!(r#""body":{json}}}"#)), "{text}");
+            assert_eq!(
+                serde_json::from_str::<HelperRequest>(&json).unwrap(),
+                request
+            );
+        }
+    }
+
     #[test]
     fn requests_have_the_documented_json_form() {
-        let cases = [
+        assert_json_forms([
             (HelperRequest::Ping, r#""ping""#.to_owned()),
             (HelperRequest::Version, r#""version""#.to_owned()),
             (
@@ -871,6 +892,12 @@ mod tests {
                 HelperRequest::RemoveAppData { app: app() },
                 r#"{"remove_app_data":{"app":"web"}}"#.to_owned(),
             ),
+        ]);
+    }
+
+    #[test]
+    fn site_log_and_fetch_requests_have_the_documented_json_form() {
+        assert_json_forms([
             (
                 HelperRequest::PublishSite {
                     app: app(),
@@ -921,18 +948,7 @@ mod tests {
                     r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"https://example.com/team/web.git","branch":"main","auth":null}}}}}}"#
                 ),
             ),
-        ];
-        for (request, json) in cases {
-            let payload = Envelope::new(RequestId::generate(), request.clone())
-                .to_payload(helper_limits())
-                .unwrap();
-            let text = String::from_utf8(payload.to_vec()).unwrap();
-            assert!(text.ends_with(&format!(r#""body":{json}}}"#)), "{text}");
-            assert_eq!(
-                serde_json::from_str::<HelperRequest>(&json).unwrap(),
-                request
-            );
-        }
+        ]);
     }
 
     #[test]

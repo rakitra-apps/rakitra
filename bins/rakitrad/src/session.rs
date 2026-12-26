@@ -271,6 +271,7 @@ mod tests {
 
     /// A database with `ops` signed in at `NOW`.
     async fn fixture() -> Fixture {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("data")).unwrap();
         let actor = Actor::new("ops", "socket").unwrap();

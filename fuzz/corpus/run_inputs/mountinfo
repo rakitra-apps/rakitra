@@ -1,0 +1,1 @@
+36 35 98:0 /mnt1 /srv/rakitra/apps/web rw,noatime shared:1 - ext3 /dev/root rw,errors=continue

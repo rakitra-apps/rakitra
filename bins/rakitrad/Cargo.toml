@@ -49,6 +49,7 @@ failpoints = ["rakitra-auth/failpoints", "rakitra-core/failpoints", "rakitra-db/
 bytes.workspace = true
 http.workspace = true
 rakitra-db = { workspace = true, features = ["testing"] }
+rakitra-runtime = { workspace = true, features = ["testing"] }
 rakitra-dns = { workspace = true, features = ["testing"] }
 rakitra-testkit.workspace = true
 tempfile.workspace = true

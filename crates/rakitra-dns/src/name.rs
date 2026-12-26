@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn a_name_of_253_bytes_fits_and_254_does_not() {
-        let label = "a".repeat(61);
+        let label = "a".repeat(63);
         let name = |len: usize| {
             let mut s = format!("{label}.{label}.{label}.");
             s.push_str(&"b".repeat(len - s.len()));
@@ -272,5 +272,13 @@ mod tests {
             Err(NameError::Character)
         );
         assert_eq!(RecordName::challenge(""), Err(NameError::Length));
+    }
+
+    #[test]
+    fn a_record_name_prints_as_it_was_parsed() {
+        assert_eq!(
+            RecordName::parse("a.example.com").unwrap().to_string(),
+            "a.example.com"
+        );
     }
 }

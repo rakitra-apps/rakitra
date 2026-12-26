@@ -42,7 +42,7 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 - Rust, dua gate di setiap PR, keduanya ≥ 95 % per crate dan total:
   - `just shipped-coverage`: line, region, function, dan **branch** untuk **kode yang dirilis saja**. Ini gate utama. Hanya nightly yang menghitung branch dan menghormati `coverage(off)`, jadi gate ini memakai nightly yang di-pin di `fuzz/rust-toolchain.toml`.
   - `just coverage`: line, region, dan function di toolchain stable, dengan kode test ikut terhitung. Gate ini tetap ada sebagai cek tambahan.
-- Kode test tidak dihitung di `just shipped-coverage`. Setiap modul `#[cfg(test)]` di `src/` diberi `#[cfg_attr(coverage_nightly, coverage(off))]`, dan crate root-nya `#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]`. Kode test penuh branch satu arah (cabang "kalau test gagal") yang tidak menambah jaminan apa pun untuk kode yang dirilis. `coverage_nightly` hanya dipasang `cargo llvm-cov` di nightly, jadi build lain tidak terpengaruh. Modul test baru wajib memakai atribut yang sama.
+- Kode test tidak dihitung di `just shipped-coverage`. Setiap modul `#[cfg(test)]` di `src/` diberi `#[cfg_attr(coverage_nightly, coverage(off))]`, dan crate root-nya `#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]` (tanpa `test` di crate yang juga memakainya pada kode produksi, mis. `rakitra-pki`). Kode test penuh branch satu arah (cabang "kalau test gagal") yang tidak menambah jaminan apa pun untuk kode yang dirilis. `coverage_nightly` hanya dipasang `cargo llvm-cov` di nightly, jadi build lain tidak terpengaruh. Modul test baru wajib memakai atribut yang sama. Atribut itu juga dipakai pada fungsi produksi yang hanya membungkus panggilan pustaka yang gagalnya tidak bisa dibuat test; daftarnya di `coverage-exclusions.toml`.
 - Argumen log (`warn!`, `info!`, dst.) hanya dievaluasi kalau ada subscriber. Test yang melewati jalur log memakai `rakitra_testkit::log::capture()` dan memeriksa isi log-nya. Di binary test yang memakai `capture()`, setiap test lain yang menjalankan kode yang mencatat log memanggil `rakitra_testkit::log::init()` lebih dulu, biasanya lewat fixture bersama (mis. `start`). Tanpa itu, `tracing` bisa menyimpan baris log sebagai "tidak diminati" di awal proses, dan test lain yang sedang menangkap log kehilangan baris itu (flaky).
 - Web: Vitest coverage (v8) dengan threshold 95 % di `vitest.config.ts`.
 - Pengecualian coverage hanya boleh untuk kode yang benar-benar tidak bisa dites di proses test (mis. `main()` yang hanya memanggil `run()`). Daftarnya ada di `coverage-exclusions.toml` beserta alasan, dan setiap tambahan butuh persetujuan owner.
@@ -121,10 +121,12 @@ Kode yang butuh sistem sungguhan (init system, nftables, cgroup, user Linux, roo
 
 - `just system <image>` mem-build binary musl x86_64, menyalakan image yang dipin (1 vCPU / 512 MB, KVM), lalu menjalankan skenario. Image yang tersedia: `cargo run -p rakitra-vm -- list` (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.25).
 - `just system-all` menjalankan semua image tier 1, sebelum setiap rilis.
-- Skenarionya saat ini ada tiga:
+- Skenario utamanya:
   - `smoke`: kebutuhan minimum platform (kernel ≥ 5.15, init system, cgroup v2) dan binary rilis berjalan;
   - `deploy` (image systemd): daemon dipasang seperti installer, app di-deploy lewat CLI, lalu dijangkau lewat `rakitra-proxy` dengan domainnya;
   - `acme` (image systemd): `rakitrad` memesan sertifikat dari Pebble (HTTP-01 dan TLS-ALPN-01), proxy mengalihkan HTTP ke HTTPS, dan perpanjangan dini ditolak. Pebble diunduh host dengan hash terpin dan dikirim ke VM, yang tetap tanpa jaringan.
+  - `units` (image systemd, terakhir): installer asli dijalankan, lalu helper, proxy, dan rakitrad harus melayani di bawah unit yang dikirim, tanpa pernah di-restart;
+  - `alpine` (image OpenRC): host menyiapkan mirror apk lokal di VM (indeks dan paket dari rilis Alpine, diperiksa tanda tangannya oleh `apk` di VM), sehingga `apk add` milik installer dijalankan tanpa jaringan.
 
   Skenario baru ditambahkan bersama fitur yang mengujinya (helper, runtime, proxy, installer).
 - Kebutuhan mesin: QEMU, `qemu-img`, OpenSSH client, `curl`, dan akses ke `/dev/kvm` (grup `kvm`). Detailnya di [README harness](../../tools/vm/README.md#kebutuhan).
@@ -142,6 +144,8 @@ Jalur error yang tidak bisa dipicu dengan kegagalan nyata (pragma yang ditolak S
 - Nama failpoint berbentuk `<crate>.<bagian>.<titik>`, misalnya `db.writer.wal` atau `rakitrad.sigterm`.
 
 Crate `fail` tidak dipakai, karena ia menarik `rand` 0.8, `rand_core` 0.6, dan `getrandom` 0.2. Versi itu duplikat dari yang sudah dipakai workspace, sehingga ditolak `deny.toml`.
+
+Untuk kode di crate lain yang memakai database, `Database::fail_call(n)` (fitur `testing` di `rakitra-db`, `doc(hidden)`, tidak pernah ada di build rilis) membuat pemanggilan baca atau tulis ke-`n` gagal sekali dengan `DbError::WriterStopped`, dan `Database::calls_made()` menghitung pemanggilannya. Test menjalankan sebuah operasi berulang dengan `n = 0, 1, 2, ...` pada keadaan awal yang baru sampai `calls_made()` tidak lebih dari `n`, sehingga setiap lengan error di pemanggil tercapai tanpa failpoint per titik.
 
 ### Determinisme
 

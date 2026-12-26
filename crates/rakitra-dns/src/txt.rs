@@ -144,4 +144,14 @@ mod tests {
         assert!(TxtValue::parse(&format!("{}B", "A".repeat(42))).is_err());
         assert!(TxtValue::parse(&format!("{}E", "A".repeat(42))).is_ok());
     }
+
+    #[test]
+    fn a_value_prints_with_and_without_its_wrapper() {
+        let value = TxtValue::parse("LPsIwTo7o8BoG0-vjCyGQGBWSVIPxI-i_X336eUOQZo").unwrap();
+        assert_eq!(
+            value.to_string(),
+            "LPsIwTo7o8BoG0-vjCyGQGBWSVIPxI-i_X336eUOQZo"
+        );
+        assert!(format!("{value:?}").starts_with("TxtValue("));
+    }
 }

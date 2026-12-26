@@ -468,6 +468,29 @@ impl Client {
         json_document(answer)
     }
 
+    /// `POST path` with `body` as JSON, for an answer without a body that
+    /// matters (`204`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::post_raw`].
+    pub async fn post_done<B: Serialize>(&mut self, path: &str, body: &B) -> Result<(), Error> {
+        let body = serde_json::to_vec(body).map_err(Error::Encode)?;
+        self.send(Method::POST, path, Some(Bytes::from(body)))
+            .await
+            .map(drop)
+    }
+
+    /// `POST path` without a body, for an answer without a body that
+    /// matters (`204`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::get`].
+    pub async fn post_empty_done(&mut self, path: &str) -> Result<(), Error> {
+        self.send(Method::POST, path, None).await.map(drop)
+    }
+
     /// `PUT path` with `body` as JSON, with the answer kept as in
     /// [`Client::get_raw`].
     ///

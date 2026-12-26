@@ -22,6 +22,7 @@ struct State {
 pub struct FakeProvider {
     zones: Vec<ZoneName>,
     dns: Option<Arc<FakeDns>>,
+    delegated: bool,
     state: Mutex<State>,
 }
 
@@ -32,6 +33,7 @@ impl FakeProvider {
         Self {
             zones,
             dns: None,
+            delegated: false,
             state: Mutex::new(State::default()),
         }
     }
@@ -42,8 +44,17 @@ impl FakeProvider {
         Self {
             zones,
             dns: Some(dns),
+            delegated: false,
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// Makes it a provider that takes delegated challenges, as acme-dns
+    /// does: it writes where it is told, whatever its zones are.
+    #[must_use]
+    pub fn delegating(mut self) -> Self {
+        self.delegated = true;
+        self
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -93,6 +104,10 @@ impl DnsProvider for FakeProvider {
         Box::pin(async move { result })
     }
 
+    fn delegated(&self) -> bool {
+        self.delegated
+    }
+
     fn present<'a>(
         &'a self,
         zone: &'a ZoneName,
@@ -104,7 +119,7 @@ impl DnsProvider for FakeProvider {
             if let Some(error) = state.present_error {
                 return Err(error);
             }
-            if !self.zones.contains(zone) || !zone.contains(name) {
+            if !self.zones.contains(zone) || (!self.delegated && !zone.contains(name)) {
                 return Err(DnsError::ZoneNotFound);
             }
             state.next_id = state.next_id.saturating_add(1);
@@ -113,6 +128,9 @@ impl DnsProvider for FakeProvider {
             state
                 .records
                 .push((handle.clone(), zone.clone(), name.clone(), value.clone()));
+            if let Some(dns) = &self.dns {
+                dns.publish(name, value);
+            }
             Ok(handle)
         })();
         Box::pin(async move { result })
@@ -180,7 +198,7 @@ mod tests {
         let handle = fake.present(&zone(), &name(), &value).await.unwrap();
         fake.cleanup(&zone(), &handle).await.unwrap();
         fake.cleanup(&zone(), &handle).await.unwrap();
-        assert!(fake.records().is_empty());
+        assert!(fake.records().is_empty(), "{:?}", fake.records());
         assert_eq!(fake.cleanups(), 2);
     }
 

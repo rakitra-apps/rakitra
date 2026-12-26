@@ -41,7 +41,10 @@ pub enum EnvFileError {
 pub fn load(path: &Path) -> Result<Vec<Var>, EnvFileError> {
     let fd = rustix::fs::open(
         path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        OFlags::RDONLY
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::NONBLOCK)
+            .union(OFlags::CLOEXEC),
         Mode::empty(),
     )
     .map_err(io::Error::from)?;
@@ -59,10 +62,16 @@ pub fn load(path: &Path) -> Result<Vec<Var>, EnvFileError> {
     File::from(fd)
         .take(MAX_ENV_LEN.saturating_add(1))
         .read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_ENV_LEN) {
+    check_len(bytes.len())?;
+    parse(&bytes)
+}
+
+/// Refuses a file of more than [`MAX_ENV_LEN`] bytes.
+fn check_len(len: usize) -> Result<(), EnvFileError> {
+    if u64::try_from(len).map_or(true, |len| len > MAX_ENV_LEN) {
         return Err(EnvFileError::Untrusted("too large"));
     }
-    parse(&bytes)
+    Ok(())
 }
 
 /// Parses the text of an env file.
@@ -133,6 +142,16 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Var>, EnvFileError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_env_file_of_exactly_the_most_bytes_is_read_and_one_more_is_not() {
+        assert_eq!(MAX_ENV_LEN, 2_097_152);
+        assert!(check_len(2_097_152).is_ok());
+        assert!(matches!(
+            check_len(2_097_153),
+            Err(EnvFileError::Untrusted("too large"))
+        ));
+    }
+
     fn pairs(vars: &[Var]) -> Vec<(&str, &str)> {
         vars.iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
@@ -141,7 +160,7 @@ mod tests {
 
     #[test]
     fn an_empty_file_has_no_variables() {
-        assert!(parse(b"").unwrap().is_empty());
+        assert!(parse(b"").unwrap().is_empty(), "{:?}", parse(b"").unwrap());
     }
 
     #[test]

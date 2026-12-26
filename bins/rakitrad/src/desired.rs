@@ -133,7 +133,12 @@ impl Store {
         );
         let mut spec = Vec::new();
         std::io::Read::read_to_end(
-            &mut std::io::Read::take(file, SPEC_LIMIT as u64 + 1),
+            &mut std::io::Read::take(
+                file,
+                u64::try_from(SPEC_LIMIT)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1),
+            ),
             &mut spec,
         )
         .context("reading")?;
@@ -172,10 +177,10 @@ impl Store {
                 .truncate(true)
                 .mode(0o600)
                 .open(&temporary)?;
-            file.write_all(spec)?;
-            file.sync_all()?;
-            fs::rename(&temporary, self.dir.join(name_of(version)))?;
-            File::open(&self.dir)?.sync_all()
+            file.write_all(spec).and(file.sync_all())?;
+            fs::rename(&temporary, self.dir.join(name_of(version)))
+                .and_then(|()| File::open(&self.dir))
+                .and_then(|dir| dir.sync_all())
         })();
         if let Err(error) = written {
             // A failed rename leaves the temporary file; it is not ours to
@@ -183,7 +188,7 @@ impl Store {
             let _ = fs::remove_file(&temporary);
             bail!("writing version {version}: {error}");
         }
-        for old in self.versions()?.into_iter().skip(KEEP) {
+        for old in self.versions().unwrap_or_default().into_iter().skip(KEEP) {
             if let Err(error) = fs::remove_file(self.dir.join(name_of(old))) {
                 warn!(version = old, %error, "removing an old desired-state file failed");
             }
@@ -204,7 +209,24 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_store_that_already_exists_keeps_what_it_holds() {
+        rakitra_testkit::log::init();
+        let (parent, store) = store();
+        store.commit(1, b"{}").unwrap();
+
+        let again = Store::open(&parent.path().join("desired")).unwrap();
+
+        assert_eq!(again.latest().unwrap().unwrap().version, 1);
+    }
+
+    #[test]
+    fn the_size_limit_is_one_mebibyte() {
+        assert_eq!(SPEC_LIMIT, 1_048_576);
+    }
+
+    #[test]
     fn an_empty_store_has_nothing() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
 
         assert_eq!(store.latest().unwrap(), None);
@@ -212,6 +234,7 @@ mod tests {
 
     #[test]
     fn the_newest_version_wins() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
         store.commit(1, br#"{"apps":1}"#).unwrap();
         store.commit(2, br#"{"apps":2}"#).unwrap();
@@ -224,6 +247,7 @@ mod tests {
 
     #[test]
     fn a_version_that_is_not_newer_is_refused() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
         store.commit(5, b"{}").unwrap();
 
@@ -234,6 +258,7 @@ mod tests {
 
     #[test]
     fn only_the_newest_few_are_kept() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
         for version in 1..=6 {
             store.commit(version, b"{}").unwrap();
@@ -244,6 +269,7 @@ mod tests {
 
     #[test]
     fn a_file_cut_short_falls_back_to_the_version_before() {
+        rakitra_testkit::log::init();
         let (parent, store) = store();
         store.commit(1, br#"{"ok":true}"#).unwrap();
         store.commit(2, br#"{"ok":true}"#).unwrap();
@@ -260,6 +286,7 @@ mod tests {
 
     #[test]
     fn a_specification_that_is_not_json_is_not_stored() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
 
         assert!(store.commit(1, b"not json").is_err());
@@ -268,6 +295,7 @@ mod tests {
 
     #[test]
     fn a_specification_over_the_limit_is_not_stored() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
         let mut big = br#"{"x":""#.to_vec();
         big.resize(SPEC_LIMIT + 1, b'a');
@@ -278,6 +306,7 @@ mod tests {
 
     #[test]
     fn other_names_in_the_directory_are_ignored() {
+        rakitra_testkit::log::init();
         let (parent, store) = store();
         let dir = parent.path().join("desired");
         fs::write(dir.join("notes.json"), b"{}").unwrap();
@@ -289,6 +318,7 @@ mod tests {
 
     #[test]
     fn a_link_in_place_of_a_version_is_not_followed() {
+        rakitra_testkit::log::init();
         let (parent, store) = store();
         let target = parent.path().join("secret.json");
         fs::write(&target, b"{}").unwrap();
@@ -300,6 +330,7 @@ mod tests {
 
     #[test]
     fn the_directory_is_private_and_a_file_is_not_a_store() {
+        rakitra_testkit::log::init();
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("desired");
         Store::open(&dir).unwrap();
@@ -312,7 +343,84 @@ mod tests {
     }
 
     #[test]
+    fn a_name_of_the_right_length_with_a_letter_is_not_a_version() {
+        assert_eq!(version_of("0000000000000000000a.json"), None);
+        assert_eq!(version_of("00000000000000000007.json"), Some(7));
+    }
+
+    #[test]
+    fn a_store_cannot_be_made_below_a_file() {
+        rakitra_testkit::log::init();
+        let parent = tempfile::tempdir().unwrap();
+        let file = parent.path().join("file");
+        fs::write(&file, b"x").unwrap();
+
+        let error = Store::open(&file.join("desired")).unwrap_err();
+
+        assert!(format!("{error:#}").contains("creating the desired-state directory"));
+    }
+
+    #[test]
+    fn a_store_whose_directory_is_gone_cannot_list_or_commit() {
+        rakitra_testkit::log::init();
+        let (_parent, store) = store();
+        fs::remove_dir(&store.dir).unwrap();
+
+        assert!(store.latest().is_err());
+        assert!(store.commit(1, b"{}").is_err());
+    }
+
+    #[test]
+    fn a_commit_that_cannot_be_written_leaves_nothing_behind() {
+        rakitra_testkit::log::init();
+        let (_parent, store) = store();
+        let temporary = store.dir.join(format!(".{}.tmp", name_of(1)));
+
+        // A directory where the temporary file goes: it cannot be opened.
+        fs::create_dir(&temporary).unwrap();
+        assert!(store.commit(1, b"{}").is_err());
+        fs::remove_dir(&temporary).unwrap();
+
+        // A full disk: the write fails.
+        std::os::unix::fs::symlink("/dev/full", &temporary).unwrap();
+        let error = store.commit(1, b"{}").unwrap_err();
+        assert!(
+            format!("{error:#}").contains("writing version 1"),
+            "{error:#}"
+        );
+        assert!(
+            fs::symlink_metadata(&temporary).is_err(),
+            "the link is removed"
+        );
+    }
+
+    #[test]
+    fn an_old_version_that_cannot_be_removed_does_not_fail_the_commit() {
+        rakitra_testkit::log::init();
+        let (_parent, store) = store();
+        for old in 1..=3 {
+            fs::create_dir(store.dir.join(name_of(old))).unwrap();
+        }
+
+        store.commit(9, b"{}").unwrap();
+
+        assert_eq!(store.latest().unwrap().unwrap().version, 9);
+        assert!(store.dir.join(name_of(1)).is_dir(), "the old one stays");
+    }
+
+    #[test]
+    fn a_directory_in_place_of_a_version_is_skipped() {
+        rakitra_testkit::log::init();
+        let (_parent, store) = store();
+        store.commit(1, b"{}").unwrap();
+        fs::create_dir(store.dir.join(name_of(2))).unwrap();
+
+        assert_eq!(store.latest().unwrap().unwrap().version, 1);
+    }
+
+    #[test]
     fn names_round_trip() {
+        rakitra_testkit::log::init();
         assert_eq!(version_of(&name_of(42)), Some(42));
         assert_eq!(version_of(&name_of(u64::MAX)), Some(u64::MAX));
         assert_eq!(version_of("42.json"), None);

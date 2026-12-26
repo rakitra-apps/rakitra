@@ -71,11 +71,13 @@ mod tests {
 
     #[test]
     fn an_app_without_env_vars_gets_an_empty_file() {
+        rakitra_testkit::log::init();
         assert_eq!(text(&[]), "");
     }
 
     #[test]
     fn each_var_is_one_quoted_line_sorted_by_name() {
+        rakitra_testkit::log::init();
         let vars = [var("PORT_B", "2"), var("A", "1"), var("Z_", "")];
 
         assert_eq!(text(&vars), "A=\"1\"\nPORT_B=\"2\"\nZ_=\"\"\n");
@@ -83,6 +85,7 @@ mod tests {
 
     #[test]
     fn what_systemd_reads_specially_is_escaped() {
+        rakitra_testkit::log::init();
         let vars = [var("A", r#"\ " ` $HOME ${X}"#)];
 
         assert_eq!(text(&vars), "A=\"\\\\ \\\" \\` \\$HOME \\${X}\"\n");
@@ -90,6 +93,7 @@ mod tests {
 
     #[test]
     fn other_characters_stand_for_themselves() {
+        rakitra_testkit::log::init();
         let vars = [var(
             "A",
             "line one\nline two\r\t'single' #hash ;semi é 🦀 \\n",
@@ -103,6 +107,7 @@ mod tests {
 
     #[test]
     fn a_value_of_only_escapes_doubles_in_size() {
+        rakitra_testkit::log::init();
         let value = "$".repeat(1000);
         let rendered = text(&[var("A", &value)]);
 
@@ -111,6 +116,7 @@ mod tests {
 
     #[test]
     fn a_value_with_a_nul_is_refused_without_showing_it() {
+        rakitra_testkit::log::init();
         let error = render(&[var("A", "1"), var("TOKEN", "se\0cret")]).unwrap_err();
 
         let message = format!("{error:#}");

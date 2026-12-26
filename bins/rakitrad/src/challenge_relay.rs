@@ -165,6 +165,7 @@ async fn keep(
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::path::PathBuf;
 
@@ -263,6 +264,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_returns_once_the_proxy_stored_the_list() {
+        rakitra_testkit::log::init();
         let proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, _keeper) = ChallengeRelay::new(proxy.link());
         relay.put(one()).await.unwrap();
@@ -271,6 +273,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_fails_when_the_proxy_refuses() {
+        rakitra_testkit::log::init();
         let proxy = FakeProxy::start(ProxyResponse::Refused);
         let (relay, _keeper) = ChallengeRelay::new(proxy.link());
         let error = relay.put(one()).await.unwrap_err();
@@ -279,6 +282,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_fails_on_an_answer_that_is_not_stored() {
+        rakitra_testkit::log::init();
         let proxy = FakeProxy::start(ProxyResponse::Failed);
         let (relay, _keeper) = ChallengeRelay::new(proxy.link());
         let error = relay.put(one()).await.unwrap_err();
@@ -287,6 +291,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_fails_when_no_proxy_listens() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let link = ProxyLink {
             socket: dir.path().join("none.sock"),
@@ -299,6 +304,7 @@ mod tests {
 
     #[test]
     fn only_stored_is_a_good_answer() {
+        rakitra_testkit::log::init();
         assert_eq!(problem(&Ok(ProxyResponse::Stored)), None);
         let refused = problem(&Ok(ProxyResponse::Refused)).unwrap();
         assert!(refused.contains("refused"), "{refused}");
@@ -309,8 +315,85 @@ mod tests {
         assert!(down.contains("no socket"), "{down}");
     }
 
+    /// What each worker was asked, in order.
+    type Asked = Arc<std::sync::Mutex<Vec<(String, crate::fleet::Task)>>>;
+
+    /// A fleet of two workers: `edge-1` takes lists, `edge-2` cannot be
+    /// reached by its proxy. What each was asked is kept.
+    fn workers() -> (Arc<Fleet>, Vec<crate::fleet::Registration>, Asked) {
+        use rakitra_link::ProxyOutcome;
+        let fleet = Fleet::new();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut registrations = Vec::new();
+        for (name, takes) in [("edge-1", true), ("edge-2", false)] {
+            let (registration, mut incoming) = fleet.register(&name.parse().unwrap());
+            registrations.push(registration);
+            let record = Arc::clone(&seen);
+            tokio::spawn(async move {
+                while let Some(call) = incoming.recv().await {
+                    record
+                        .lock()
+                        .unwrap()
+                        .push((name.to_owned(), call.task.clone()));
+                    call.finish_proxy(if takes {
+                        ProxyOutcome::Answered {
+                            response: ProxyResponse::Stored,
+                        }
+                    } else {
+                        ProxyOutcome::Unavailable
+                    });
+                }
+            });
+        }
+        (fleet, registrations, seen)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_connected_worker_is_told_and_one_that_cannot_take_it_does_not_stop_the_order() {
+        rakitra_testkit::log::init();
+        let mut proxy = FakeProxy::start(ProxyResponse::Stored);
+        let (fleet, _registrations, seen) = workers();
+        let (relay, keeper) = ChallengeRelay::with_fleet(proxy.link(), Some(fleet));
+        let keeper = tokio::spawn(keeper);
+
+        relay.put(one()).await.unwrap();
+        proxy.arrival().await;
+        relay.clear();
+        proxy.arrival().await;
+
+        let seen = seen.lock().unwrap();
+        for name in ["edge-1", "edge-2"] {
+            let asked: Vec<_> = seen
+                .iter()
+                .filter(|(who, _)| who == name)
+                .map(|(_, task)| task.clone())
+                .collect();
+            assert_eq!(
+                asked,
+                vec![
+                    crate::fleet::Task::Proxy(sent(one())),
+                    crate::fleet::Task::Proxy(sent(ChallengeList::default())),
+                ],
+                "{name}: the list, then its removal by the keeper"
+            );
+        }
+        keeper.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_worker_that_did_not_take_the_list_is_logged() {
+        let log = rakitra_testkit::log::capture();
+        let (fleet, _registrations, _seen) = workers();
+        tell_workers(&fleet, &one()).await;
+        let text = log.text();
+        assert!(text.contains("did not take the ACME challenges"), "{text}");
+        assert!(text.contains("edge-2"), "{text}");
+        assert!(!text.contains("edge-1"), "{text}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_keeper_sends_an_empty_list_after_clear() {
+        rakitra_testkit::log::init();
         let mut proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
@@ -327,6 +410,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn clear_of_an_empty_list_and_a_put_are_not_sent_by_the_keeper() {
+        rakitra_testkit::log::init();
         let mut proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
@@ -341,6 +425,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_keeper_sends_an_active_list_again_and_an_empty_one_never() {
+        rakitra_testkit::log::init();
         let mut proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
@@ -357,6 +442,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_keeper_survives_a_proxy_that_refuses() {
+        rakitra_testkit::log::init();
         let mut proxy = FakeProxy::start(ProxyResponse::Refused);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
@@ -371,6 +457,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_keeper_ends_with_the_relay() {
+        rakitra_testkit::log::init();
         let proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);

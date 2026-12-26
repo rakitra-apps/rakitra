@@ -227,6 +227,62 @@ mod tests {
         assert_eq!(dns.queries().len(), 1);
     }
 
+    #[tokio::test]
+    async fn a_datagram_reaches_a_server_on_ipv6() {
+        let server = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let echo = tokio::spawn(async move {
+            let mut buf = [0_u8; 16];
+            let (n, from) = server.recv_from(&mut buf).await.unwrap();
+            server.send_to(&buf[..n], from).await.unwrap();
+        });
+
+        let answer = Network.udp(addr, b"ping").await.unwrap();
+
+        assert_eq!(answer, b"ping");
+        echo.await.unwrap();
+    }
+
+    /// Answers with the right id but for another question.
+    struct Elsewhere {
+        other_name: &'static str,
+        other_type: u16,
+    }
+
+    impl Transport for Elsewhere {
+        fn udp<'a>(&'a self, _: SocketAddr, query: &'a [u8]) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+            let id = u16::from_be_bytes([query[0], query[1]]);
+            let mut message = build::header(id, 0x8400, [1, 0, 0, 0]);
+            build::question(&mut message, self.other_name, self.other_type);
+            Box::pin(async move { Ok(message) })
+        }
+
+        fn tcp<'a>(&'a self, _: SocketAddr, _: &'a [u8]) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+            Box::pin(async { Err(io::ErrorKind::ConnectionRefused.into()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_another_name_or_type_is_refused() {
+        for (other_name, other_type) in [
+            ("other.example.com", 16),
+            ("_acme-challenge.example.com", 1),
+        ] {
+            let client = Client::new(Arc::new(Elsewhere {
+                other_name,
+                other_type,
+            }));
+            let result = client
+                .ask(SocketAddr::new(NS, 53), &name(), Kind::Txt, false)
+                .await;
+            assert_eq!(
+                result,
+                Err(QueryError::Mismatch),
+                "{other_name} {other_type}"
+            );
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_answer_with_another_id_is_refused() {
         let dns = world();
@@ -344,5 +400,37 @@ mod tests {
         let client = Client::new(Arc::new(Network));
         let result = client.ask(server, &name(), Kind::Txt, false).await;
         assert_eq!(result, Err(QueryError::Wire(WireError::TooLarge)));
+    }
+
+    /// A server on a local port that answers any query with a message of
+    /// `size` bytes, framed for TCP.
+    async fn serve_answer_of(size: usize) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut prefix = [0_u8; 2];
+            stream.read_exact(&mut prefix).await.unwrap();
+            let mut query = vec![0_u8; usize::from(u16::from_be_bytes(prefix))];
+            stream.read_exact(&mut query).await.unwrap();
+            stream
+                .write_all(&u16::try_from(size).unwrap().to_be_bytes())
+                .await
+                .unwrap();
+            // The body may not be read when the prefix is refused.
+            let _ = stream.write_all(&vec![7_u8; size]).await;
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn a_tcp_answer_of_exactly_the_most_bytes_is_read_and_one_more_is_not() {
+        let address = serve_answer_of(MESSAGE_MAX).await;
+        let answer = Network.tcp(address, b"query").await.unwrap();
+        assert_eq!(answer.len(), MESSAGE_MAX);
+
+        let address = serve_answer_of(MESSAGE_MAX + 1).await;
+        let error = Network.tcp(address, b"query").await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

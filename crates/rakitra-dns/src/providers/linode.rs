@@ -41,7 +41,7 @@ impl Linode {
 
     fn request(&self, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target)
-            .header("Authorization", &format!("Bearer {}", &*self.token))
+            .header("Authorization", &format!("Bearer {}", *self.token))
     }
 
     /// The numeric id Linode gives `zone`.
@@ -115,6 +115,7 @@ impl DnsProvider for Linode {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::FakeHttp;
@@ -162,6 +163,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_record_at_the_apex_has_an_empty_name() {
+        let http = Arc::new(
+            FakeHttp::new()
+                .reply(200, DOMAINS)
+                .reply(200, r#"{"id":99,"type":"TXT"}"#),
+        );
+        let apex = RecordName::parse("example.com").unwrap();
+        provider(&http)
+            .present(&zone(), &apex, &value())
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&http.requests()[1].body).unwrap();
+        assert_eq!(body["name"], "");
+    }
+
+    #[tokio::test]
     async fn a_zone_the_account_lacks_is_not_found() {
         let http = Arc::new(FakeHttp::new().reply(200, r#"{"data":[]}"#));
         let outcome = provider(&http).present(&zone(), &name(), &value()).await;
@@ -198,5 +215,16 @@ mod tests {
         let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
         assert!(Linode::new(r#"{"a":1}"#, "linode-token-1234", http.clone()).is_err());
         assert!(Linode::new("{}", "no", http).is_err());
+    }
+
+    #[test]
+    fn debug_output_names_the_provider_and_hides_the_token() {
+        let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
+        let shown = format!(
+            "{:?}",
+            Linode::new("{}", "linode-token-1234", http).unwrap()
+        );
+        assert!(shown.contains("Linode"));
+        assert!(!shown.contains("token-1234"));
     }
 }

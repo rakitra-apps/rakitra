@@ -220,6 +220,19 @@ fn an_error_code_this_build_does_not_know_is_reported_as_unknown() {
 }
 
 #[test]
+fn a_json_error_escapes_what_could_steer_a_terminal() {
+    let body = "{\"error\":{\"code\":\"conflict\",\"message\":\"a\u{7f}b\u{9b}c\u{202e}d\"}}";
+    let server = Server::answer("409 Conflict", body);
+
+    let outcome = rakitra(&["--json", "version"], &server.context);
+
+    assert_eq!(
+        outcome.stderr,
+        "{\"error\":{\"code\":\"conflict\",\"message\":\"a\\u007fb\\u009bc\\u202ed\"}}\n"
+    );
+}
+
+#[test]
 fn an_error_message_from_the_server_is_sanitized() {
     let body = r#"{"error":{"code":"conflict","message":"a\u001b]0;x\u0007b\nc"}}"#;
     let server = Server::answer("409 Conflict", body);

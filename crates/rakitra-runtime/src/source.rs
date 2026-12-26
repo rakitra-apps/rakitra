@@ -1,4 +1,4 @@
-//! Where an instance's status is read from: systemd or OpenRC (ADR 0040).
+//! Where an instance's status is read from: systemd or `OpenRC` (ADR 0040).
 
 use std::path::Path;
 
@@ -24,7 +24,7 @@ impl Default for StatusSource {
 }
 
 impl StatusSource {
-    /// OpenRC when `run` (`/run`) holds `openrc` and no `systemd/system`:
+    /// `OpenRC` when `run` (`/run`) holds `openrc` and no `systemd/system`:
     /// the same rule as the helper's, in which systemd wins when both are
     /// there. Anything else reads as systemd, whose failures name
     /// `systemctl`.

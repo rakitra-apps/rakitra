@@ -146,6 +146,55 @@ async fn post_raw_sends_the_body_as_json_and_keeps_the_answer() {
 }
 
 #[tokio::test]
+async fn post_done_sends_the_body_and_reports_a_refusal() {
+    let (mut client, server) = serve_all(answer("204 No Content", b""));
+    soon(client.post_done("/v1/x", &serde_json::json!({"a": 1})))
+        .await
+        .unwrap();
+    drop(client);
+    let sent = finished(server).await;
+    assert!(
+        sent.to_ascii_lowercase()
+            .starts_with("post /v1/x http/1.1\r\n"),
+        "{sent}"
+    );
+    assert!(sent.ends_with("\r\n\r\n{\"a\":1}"), "{sent}");
+
+    let (mut client, _server) = serve(answer(
+        "403 Forbidden",
+        br#"{"error":{"code":"forbidden","message":"no"}}"#,
+    ));
+    let refused = soon(client.post_done("/v1/x", &1)).await.unwrap_err();
+    assert!(
+        matches!(refused, Error::Api { status: 403, .. }),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn post_empty_done_sends_a_post_without_a_body_and_reports_a_refusal() {
+    let (mut client, server) = serve_all(answer("204 No Content", b""));
+    soon(client.post_empty_done("/v1/y")).await.unwrap();
+    drop(client);
+    let sent = finished(server).await;
+    assert!(
+        sent.to_ascii_lowercase()
+            .starts_with("post /v1/y http/1.1\r\n"),
+        "{sent}"
+    );
+
+    let (mut client, _server) = serve(answer(
+        "409 Conflict",
+        br#"{"error":{"code":"conflict","message":"no"}}"#,
+    ));
+    let refused = soon(client.post_empty_done("/v1/y")).await.unwrap_err();
+    assert!(
+        matches!(refused, Error::Api { status: 409, .. }),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
 async fn post_raw_refuses_an_answer_that_is_not_json_and_reports_errors() {
     let (mut client, _server) = serve(answer("200 OK", b"{"));
     let not_json = soon(client.post_raw("/v1/x", &1)).await.unwrap_err();

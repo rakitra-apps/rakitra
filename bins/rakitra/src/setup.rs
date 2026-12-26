@@ -232,8 +232,7 @@ fn plan(matches: &ArgMatches, input: &mut Input<'_, '_>) -> Result<Plan, Failure
     };
     let named: Vec<&String> = matches
         .get_many::<String>("steps")
-        .map(Iterator::collect)
-        .unwrap_or_default();
+        .map_or_default(Iterator::collect);
     if profile != Profile::Custom && !named.is_empty() {
         return Err(usage(
             "--steps goes with --profile custom; strict and standard take every step".to_owned(),
@@ -272,11 +271,16 @@ fn with_swap_when_small(steps: Vec<Step>) -> Vec<Step> {
     let small = std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| memory_kib(&text))
-        .is_none_or(|kib| kib <= SMALL_MEMORY_KIB);
+        .is_none_or(is_small_memory);
     steps
         .into_iter()
         .filter(|step| *step != Step::Swap || small)
         .collect()
+}
+
+/// Whether a server with `kib` of memory is small enough for a swap file.
+fn is_small_memory(kib: u64) -> bool {
+    kib <= SMALL_MEMORY_KIB
 }
 
 /// `MemTotal` of a `/proc/meminfo`, in KiB.
@@ -330,6 +334,14 @@ impl Report {
         for (what, how) in &self.lines {
             let _ = writeln!(text, "{what}: {how}");
         }
+        if !self.codes.is_empty() {
+            text.push_str(
+                "\nRecovery codes (shown once, each works once; keep them somewhere safe):\n",
+            );
+            for code in &self.codes {
+                let _ = writeln!(text, "  {}", sanitize(code));
+            }
+        }
         if !self.next.is_empty() {
             text.push_str("\nNext:\n");
             for command in &self.next {
@@ -340,12 +352,18 @@ impl Report {
     }
 
     fn json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut json = serde_json::json!({
             "steps": self.lines.iter()
                 .map(|(what, how)| serde_json::json!({"step": what, "result": how}))
                 .collect::<Vec<_>>(),
             "next": self.next,
-        })
+        });
+        if !self.codes.is_empty()
+            && let Some(object) = json.as_object_mut()
+        {
+            object.insert("recovery_codes".to_owned(), serde_json::json!(self.codes));
+        }
+        json
     }
 }
 
@@ -383,7 +401,7 @@ fn harden(
     match step.api() {
         Some(api) => {
             let body = HardenRequest { step: api };
-            run.call(&async |client| client.post_raw(HOST_HARDEN_PATH, &body).await)
+            run.call(&async |client| client.post_done(HOST_HARDEN_PATH, &body).await)
                 .map_err(|failure| refused(step.name(), failure))?;
         }
         None => firewall(run, plan)?,
@@ -398,7 +416,7 @@ fn firewall(run: &mut Run<'_, '_, '_>, plan: &Plan) -> Result<(), Failure> {
     let body = FirewallRequest {
         ssh_port: plan.ssh_port,
     };
-    run.call(&async |client| client.post_raw(HOST_FIREWALL_PATH, &body).await)
+    run.call(&async |client| client.post_done(HOST_FIREWALL_PATH, &body).await)
         .map_err(|failure| refused("firewall", failure))?;
     if !plan.confirm_firewall {
         let question = format!(
@@ -408,7 +426,7 @@ fn firewall(run: &mut Run<'_, '_, '_>, plan: &Plan) -> Result<(), Failure> {
         );
         run.input().visible(&question, "--confirm-firewall")?;
     }
-    run.call(&async |client| client.post_empty_raw(HOST_FIREWALL_CONFIRM_PATH).await)
+    run.call(&async |client| client.post_empty_done(HOST_FIREWALL_CONFIRM_PATH).await)
         .map_err(|failure| {
             let late = failure.code == "conflict";
             let failure = refused("firewall", failure);
@@ -452,12 +470,11 @@ fn owner(
             password: None,
         }));
     }
-    let username = match admin {
-        Some(username) => username.clone(),
-        None => {
-            let typed = run.input().visible("First owner's username: ", "--admin")?;
-            parse::<Username>(&typed, "USERNAME")?
-        }
+    let username = if let Some(username) = admin {
+        username.clone()
+    } else {
+        let typed = run.input().visible("First owner's username: ", "--admin")?;
+        parse::<Username>(&typed, "USERNAME")?
     };
     let password = crate::users::new_password(&mut run.input(), &username)?;
     let body = NewUserRequest {
@@ -600,12 +617,11 @@ fn enroll(
     })
     .map_err(|failure| refused("second factor", failure))?;
     let enrollment: TotpEnrollment = decode(&started)?;
-    say(
-        run,
-        &format!(
-            "Add this to an authenticator app, as a QR code or by typing it in:\n  {}",
-            sanitize(&enrollment.otpauth_uri.expose())
-        ),
+    // Also with --json: the code asked for next cannot be had without it.
+    let _ = writeln!(
+        run.io.stderr,
+        "Add this to an authenticator app, as a QR code or by typing it in:\n  {}",
+        sanitize(&enrollment.otpauth_uri.expose())
     );
     let code = run
         .input()

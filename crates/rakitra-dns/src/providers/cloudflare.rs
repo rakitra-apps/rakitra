@@ -38,7 +38,7 @@ impl Cloudflare {
 
     fn request(&self, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target)
-            .header("Authorization", &format!("Bearer {}", &*self.token))
+            .header("Authorization", &format!("Bearer {}", *self.token))
     }
 
     async fn zone_id(&self, zone: &ZoneName) -> Result<String, DnsError> {
@@ -125,6 +125,7 @@ impl Cloudflare {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::{FakeHttp, HttpError};
@@ -258,6 +259,8 @@ mod tests {
     #[test]
     fn debug_hides_the_token() {
         let http = Arc::new(FakeHttp::new());
-        assert!(!format!("{:?}", provider(&http)).contains("cf-token"));
+        let shown = format!("{:?}", provider(&http));
+        assert!(!shown.contains("cf-token"));
+        assert_eq!(shown, "Cloudflare { .. }");
     }
 }

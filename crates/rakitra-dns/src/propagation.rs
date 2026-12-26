@@ -289,13 +289,18 @@ impl Propagation {
     pub async fn wait(&self, name: &RecordName, value: &TxtValue) -> Result<(), PropagationError> {
         let zone = self.zone_of(name).await?;
         let servers = self.nameservers(&zone).await?;
-        let deadline = Instant::now() + self.timing.deadline;
+        let deadline = Instant::now()
+            .checked_add(self.timing.deadline)
+            .ok_or(PropagationError::Timeout)?;
         loop {
             if self.round(&servers, name, value).await {
                 sleep(self.timing.settle).await;
                 return Ok(());
             }
-            if Instant::now() + self.timing.interval > deadline {
+            if Instant::now()
+                .checked_add(self.timing.interval)
+                .is_none_or(|next| next > deadline)
+            {
                 return Err(PropagationError::Timeout);
             }
             sleep(self.timing.interval).await;
@@ -322,28 +327,54 @@ fn is_internal(ip: IpAddr) -> bool {
 }
 
 fn internal_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
+    let [a, b, c, _] = ip.octets();
     ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_broadcast()
         || ip.is_multicast()
+        // 0.0.0.0/8, "this network".
+        || a == 0
         // 100.64.0.0/10, carrier-grade NAT.
         || (a == 100 && (64..=127).contains(&b))
+        // 192.0.0.0/24, protocol assignments.
+        || (a == 192 && b == 0 && c == 0)
+        // 198.18.0.0/15, benchmarking.
+        || (a == 198 && (18..=19).contains(&b))
+        // 240.0.0.0/4, reserved.
+        || a >= 240
 }
 
 fn internal_v6(ip: Ipv6Addr) -> bool {
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return internal_v4(mapped);
     }
-    let first = ip.segments().first().copied().unwrap_or(0);
+    let [first, second, third, fourth, fifth, sixth, seventh, eighth] = ip.segments();
+    let embedded = |high: u16, low: u16| {
+        let [a, b] = high.to_be_bytes();
+        let [c, d] = low.to_be_bytes();
+        internal_v4(Ipv4Addr::new(a, b, c, d))
+    };
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
         // fc00::/7 unique local, fe80::/10 link local.
         || first & 0xfe00 == 0xfc00
         || first & 0xffc0 == 0xfe80
+        // 64:ff9b::/96 NAT64: the low 32 bits are an IPv4 address.
+        || (first == 0x64 && second == 0xff9b && third == 0 && fourth == 0 && fifth == 0 && sixth == 0
+            && embedded(seventh, eighth))
+        // 64:ff9b:1::/48, local-use NAT64.
+        || (first == 0x64 && second == 0xff9b && third == 1)
+        // 2002::/16 6to4: the next 32 bits are an IPv4 address.
+        || (first == 0x2002 && embedded(second, third))
+        // 2001::/32 Teredo (a client behind a NAT), 2001:db8::/32 documentation.
+        || (first == 0x2001 && (second == 0 || second == 0x0db8))
+        // 100::/64, discard only.
+        || (first == 0x100 && second == 0 && third == 0 && fourth == 0)
+        // ::/96, IPv4-compatible (deprecated).
+        || (first == 0 && second == 0 && third == 0 && fourth == 0 && fifth == 0 && sixth == 0)
 }
 
 /// The resolvers of a `resolv.conf`: its first three `nameserver` lines,
@@ -531,6 +562,88 @@ mod tests {
             check(&dns).nameservers(&zone).await,
             Err(PropagationError::NoNameserver)
         );
+    }
+
+    #[tokio::test]
+    async fn a_name_that_is_in_no_zone_is_looked_up_on_each_parent_but_not_the_top_label() {
+        let dns = world();
+        let outside = name("x.example.org");
+        assert_eq!(
+            check(&dns).zone_of(&outside).await,
+            Err(PropagationError::ZoneNotFound)
+        );
+        let asked: Vec<String> = dns
+            .queries()
+            .into_iter()
+            .filter(|(_, _, kind, _)| *kind == 6)
+            .map(|(_, asked, _, _)| asked)
+            .collect();
+        assert_eq!(asked, ["x.example.org", "example.org"]);
+    }
+
+    #[tokio::test]
+    async fn at_most_sixteen_name_servers_are_kept() {
+        let dns = Arc::new(FakeDns::new());
+        let hosts: Vec<(String, IpAddr)> = (1..=17_u8)
+            .map(|n| {
+                (
+                    format!("ns{n}.example.net"),
+                    IpAddr::V4(Ipv4Addr::new(203, 0, 113, n)),
+                )
+            })
+            .collect();
+        let servers: Vec<(&str, IpAddr)> = hosts
+            .iter()
+            .map(|(host, ip)| (host.as_str(), *ip))
+            .collect();
+        let zone = ZoneName::parse("example.com").unwrap();
+        dns.add_zone(&zone, &servers);
+
+        let found = check(&dns).nameservers(&zone).await.unwrap();
+
+        assert_eq!(found.len(), 16);
+    }
+
+    /// A transport that answers every query with a CNAME owned by another
+    /// name than the one asked about.
+    struct Stranger;
+
+    impl Transport for Stranger {
+        fn udp<'a>(
+            &'a self,
+            _server: SocketAddr,
+            query: &'a [u8],
+        ) -> crate::BoxFuture<'a, std::io::Result<Vec<u8>>> {
+            Box::pin(async move {
+                let (id, _, asked, kind) = crate::fake_dns::parse_query(query).unwrap();
+                let mut rdata = Vec::new();
+                crate::wire::build::name(&mut rdata, "evil.example.net");
+                let answers = [("other.example.com".to_owned(), 5_u16, rdata)];
+                Ok(crate::fake_dns::reply(
+                    id,
+                    0x8180,
+                    &asked,
+                    kind,
+                    &answers,
+                    &[],
+                ))
+            })
+        }
+
+        fn tcp<'a>(
+            &'a self,
+            server: SocketAddr,
+            query: &'a [u8],
+        ) -> crate::BoxFuture<'a, std::io::Result<Vec<u8>>> {
+            self.udp(server, query)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_alias_of_another_name_is_not_the_alias_asked_about() {
+        let dns = world();
+        let check = Propagation::new(Arc::new(Stranger), dns, vec![RESOLVER]);
+        assert_eq!(check.cname_target(&name("a.example.com")).await, Ok(None));
     }
 
     #[tokio::test]
@@ -737,7 +850,8 @@ mod tests {
         let n = name("_acme-challenge.example.com");
         let start = Instant::now();
         let _ = check(&dns).wait(&n, &value("k")).await;
-        assert!(Instant::now() - start <= Duration::from_secs(120));
+        // The last round is the one that starts exactly at the deadline.
+        assert_eq!(Instant::now() - start, Duration::from_secs(120));
     }
 
     #[tokio::test(start_paused = true)]
@@ -768,8 +882,16 @@ mod tests {
             .map(|s| s.parse().unwrap())
             .collect();
         assert_eq!(found, want);
-        assert!(parse_resolv_conf("").is_empty());
-        assert!(parse_resolv_conf("nameserver").is_empty());
+        assert!(
+            parse_resolv_conf("").is_empty(),
+            "{:?}",
+            parse_resolv_conf("")
+        );
+        assert!(
+            parse_resolv_conf("nameserver").is_empty(),
+            "{:?}",
+            parse_resolv_conf("nameserver")
+        );
     }
 
     #[test]
@@ -793,6 +915,20 @@ mod tests {
             "fe80::1",
             "::ffff:10.0.0.1",
             "::ffff:127.0.0.1",
+            "0.1.2.3",
+            "192.0.0.8",
+            "198.18.0.1",
+            "198.19.255.255",
+            "240.0.0.1",
+            "64:ff9b::a00:1",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::1",
+            "2002:a00:1::1",
+            "2002:7f00:1::",
+            "2001::1",
+            "2001:db8::1",
+            "100::1",
+            "::10.0.0.1",
         ] {
             assert!(is_internal(text.parse().unwrap()), "{text}");
         }
@@ -804,14 +940,193 @@ mod tests {
             "2001:4860:4860::8888",
             "::ffff:8.8.8.8",
             "fec0::1",
+            "198.17.255.255",
+            "198.20.0.0",
+            "192.0.1.1",
+            "64:ff9b::808:808",
+            "2002:808:808::1",
+            "2001:1::1",
+            "100:0:0:1::1",
+            "192.1.0.1",
+            // Each segment that must be zero, one at a time.
+            "64:ff9b:0:1::808:808",
+            "64:ff9b:0:0:1::808:808",
+            "64:ff9b:0:0:0:1:808:808",
+            "64:ff9c::a00:1",
+            "64:ff9b:2::1",
+            "101::1",
+            "100:1::1",
+            "100:0:1::1",
+            "0:1::1",
+            "0:0:1::1",
+            "0:0:0:1::1",
+            "0:0:0:0:1::1",
         ] {
             assert!(!is_internal(text.parse().unwrap()), "{text}");
         }
+    }
+
+    /// A resolver that answers every question with the same records.
+    struct Crafted(Vec<(String, u16, Vec<u8>)>);
+
+    impl Crafted {
+        fn respond(&self, query: &[u8]) -> Vec<u8> {
+            let (id, _, name, kind) = crate::fake_dns::parse_query(query).unwrap();
+            crate::fake_dns::reply(id, 0x8180, &name, kind, &self.0, &[])
+        }
+    }
+
+    impl Transport for Crafted {
+        fn udp<'a>(&'a self, _: SocketAddr, query: &'a [u8]) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+            let answer = self.respond(query);
+            Box::pin(async move { Ok(answer) })
+        }
+
+        fn tcp<'a>(
+            &'a self,
+            server: SocketAddr,
+            query: &'a [u8],
+        ) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+            self.udp(server, query)
+        }
+    }
+
+    fn ns(owner: &str, host: &str) -> (String, u16, Vec<u8>) {
+        let mut rdata = Vec::new();
+        crate::wire::build::name(&mut rdata, host);
+        (owner.to_owned(), 2, rdata)
+    }
+
+    #[tokio::test]
+    async fn only_resolvable_name_servers_of_the_zone_itself_count() {
+        let dns = world();
+        let answers = vec![
+            (
+                "example.com".to_owned(),
+                16,
+                crate::wire::build::txt(&["not a name server"]),
+            ),
+            ns("other.com", "ns1.example.net"),
+            ns("example.com", "gone.example.net"),
+            ns("example.com", "ns1.example.net"),
+        ];
+        let check = Propagation::new(Arc::new(Crafted(answers)), dns.clone(), vec![RESOLVER]);
+
+        let found = check
+            .nameservers(&ZoneName::parse("example.com").unwrap())
+            .await;
+
+        assert_eq!(found, Ok(vec![SocketAddr::new(NS1, 53)]));
+    }
+
+    #[tokio::test]
+    async fn a_name_below_a_zone_has_no_name_servers_of_its_own() {
+        let dns = world();
+
+        let found = check(&dns)
+            .nameservers(&ZoneName::parse("www.example.com").unwrap())
+            .await;
+
+        assert_eq!(found, Err(PropagationError::NoNameserver));
     }
 
     #[tokio::test]
     async fn the_system_resolver_reads_a_literal_address() {
         let found = System.addresses("127.0.0.1").await.unwrap();
         assert_eq!(found, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    }
+
+    #[test]
+    fn a_value_is_shown_only_by_an_authoritative_noerror_answer_for_the_name() {
+        let name = RecordName::parse("_acme-challenge.example.com").unwrap();
+        let value = TxtValue::from_key_authorization("token.thumbprint");
+        let response = |authoritative: bool, rcode: Rcode, owner: &str, text: &str| Response {
+            id: 1,
+            authoritative,
+            truncated: false,
+            rcode,
+            question: name.as_str().to_owned(),
+            question_type: 16,
+            answers: vec![crate::wire::Record {
+                name: owner.to_owned(),
+                data: Data::Txt(text.to_owned()),
+            }],
+            authority: Vec::new(),
+        };
+        let right = value.as_str();
+        assert!(shows(
+            &response(true, Rcode::NoError, name.as_str(), right),
+            &name,
+            &value
+        ));
+        assert!(!shows(
+            &response(false, Rcode::NoError, name.as_str(), right),
+            &name,
+            &value
+        ));
+        assert!(!shows(
+            &response(true, Rcode::NxDomain, name.as_str(), right),
+            &name,
+            &value
+        ));
+        assert!(!shows(
+            &response(true, Rcode::NoError, "other.example.com", right),
+            &name,
+            &value
+        ));
+        assert!(!shows(
+            &response(true, Rcode::NoError, name.as_str(), "wrong"),
+            &name,
+            &value
+        ));
+    }
+
+    async fn ask(dns: &FakeDns, ip: IpAddr, text: &str, kind: Kind) -> Response {
+        let query = crate::wire::encode_query(7, &name(text), kind, false);
+        let raw = dns.tcp(SocketAddr::new(ip, 53), &query).await.unwrap();
+        crate::wire::decode_response(&raw).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_server_answers_only_for_what_it_holds() {
+        let dns = world();
+        let challenge = name("_acme-challenge.example.com");
+        dns.unpublish(&challenge, &value("never published"));
+        dns.publish(&challenge, &value("one"));
+        dns.publish(&name("_acme-challenge.other.example.com"), &value("two"));
+
+        let txt = ask(&dns, NS1, "_acme-challenge.example.com", Kind::Txt).await;
+        assert_eq!(txt.answers.len(), 1);
+        let none = ask(&dns, NS1, "_acme-challenge.www.example.com", Kind::Txt).await;
+        assert_eq!(none.answers, []);
+        let a = ask(&dns, NS1, "_acme-challenge.example.com", Kind::A).await;
+        assert_eq!(a.answers, []);
+        let below = ask(&dns, NS1, "www.example.com", Kind::Ns).await;
+        assert_eq!(below.answers, []);
+        dns.unpublish(&challenge, &value("one"));
+        let gone = ask(&dns, NS1, "_acme-challenge.example.com", Kind::Txt).await;
+        assert_eq!(gone.answers, []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resolver_that_is_silent_stops_every_question() {
+        let dns = world();
+        let silent: SocketAddr = "203.0.113.99:53".parse().unwrap();
+        let check = Propagation::new(dns.clone(), dns.clone(), vec![silent]);
+        let zone = ZoneName::parse("example.com").unwrap();
+        let target = name("_acme-challenge.example.com");
+
+        assert_eq!(
+            check.cname_target(&target).await,
+            Err(PropagationError::Unavailable)
+        );
+        assert_eq!(
+            check.nameservers(&zone).await,
+            Err(PropagationError::Unavailable)
+        );
+        assert_eq!(
+            check.wait(&target, &value("v")).await,
+            Err(PropagationError::Unavailable)
+        );
     }
 }

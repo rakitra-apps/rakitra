@@ -26,7 +26,7 @@ pub(crate) const USERDEL: &str = "/usr/sbin/userdel";
 /// `systemctl`.
 pub(crate) const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
-/// `rc-service`, which starts and stops an OpenRC service.
+/// `rc-service`, which starts and stops an `OpenRC` service.
 pub(crate) const RC_SERVICE: &str = "/sbin/rc-service";
 
 /// `rc-update`, which adds a service to a runlevel and takes it out.
@@ -416,7 +416,9 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct FakeRunner {
         pub(crate) ran: Mutex<Vec<SystemCommand>>,
-        pub(crate) failures: Mutex<Vec<(&'static str, Option<i32>)>>,
+        /// The line to match, how the run ends, and how many matching runs
+        /// to let pass first.
+        pub(crate) failures: Mutex<Vec<(&'static str, Option<i32>, usize)>>,
         /// Run as the next run of a program, to change the system under it.
         pub(crate) hooks: Mutex<Vec<(&'static str, Hook)>>,
         /// Runs that never finish, as a program that hangs.
@@ -446,7 +448,14 @@ pub(crate) mod tests {
         /// Makes the next run whose line contains `matching` exit with
         /// `code` (`None`: time out; `Some(-1)`: fail to start).
         pub(crate) fn fail_next(&self, matching: &'static str, code: Option<i32>) {
-            self.failures.lock().unwrap().push((matching, code));
+            self.fail_after(matching, 0, code);
+        }
+
+        /// Like [`Self::fail_next`], after `skip` runs whose line contains
+        /// `matching` went well: an `OpenRC` job names only its spec file, so
+        /// the steps of one job are told apart by their order.
+        pub(crate) fn fail_after(&self, matching: &'static str, skip: usize, code: Option<i32>) {
+            self.failures.lock().unwrap().push((matching, code, skip));
         }
 
         /// Makes the next run whose line contains `matching` never finish.
@@ -487,10 +496,13 @@ pub(crate) mod tests {
                 hook();
             }
             let mut failures = self.failures.lock().unwrap();
-            let outcome = match failures
-                .iter()
-                .position(|(matching, _)| text.contains(matching))
-            {
+            let outcome = match failures.iter_mut().position(|(matching, _, skip)| {
+                text.contains(*matching) && {
+                    let due = *skip == 0;
+                    *skip = skip.saturating_sub(1);
+                    due
+                }
+            }) {
                 None => Ok(()),
                 Some(index) => match failures.remove(index).1 {
                     None => Err(RunError::TimedOut),

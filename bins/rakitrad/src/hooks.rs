@@ -126,12 +126,14 @@ mod tests {
 
     #[test]
     fn each_host_names_its_signature_header() {
+        rakitra_testkit::log::init();
         assert_eq!(signature_header(GITHUB), "x-hub-signature-256");
         assert_eq!(signature_header(GITLAB), "x-gitlab-token");
     }
 
     #[test]
     fn only_a_push_event_is_a_push() {
+        rakitra_testkit::log::init();
         assert_eq!(
             is_push(GITHUB, &headers(&[("x-github-event", b"push")])),
             Ok(true)
@@ -170,6 +172,7 @@ mod tests {
 
     #[test]
     fn an_event_header_missing_twice_or_not_text_is_malformed() {
+        rakitra_testkit::log::init();
         // Each host reads its own header only.
         assert_eq!(
             is_push(GITHUB, &headers(&[("x-gitlab-event", b"push")])),
@@ -187,6 +190,7 @@ mod tests {
 
     #[test]
     fn a_push_to_the_branch_reaches_it() {
+        rakitra_testkit::log::init();
         let github = br#"{"ref":"refs/heads/main","before":"a","after":"0123abc","deleted":false,"commits":[{"id":"x"}]}"#;
         let gitlab = br#"{"object_kind":"push","ref":"refs/heads/main","after":"da1560886d4f094c3e6c9ef40349f7d38b5d27d7"}"#;
         let bare = br#"{"ref":"refs/heads/main"}"#;
@@ -200,6 +204,7 @@ mod tests {
 
     #[test]
     fn another_branch_a_tag_or_a_deletion_does_not_reach_it() {
+        rakitra_testkit::log::init();
         for payload in [
             &br#"{"ref":"refs/heads/dev"}"#[..],
             br#"{"ref":"refs/heads/main2"}"#,
@@ -227,6 +232,7 @@ mod tests {
 
     #[test]
     fn an_after_that_is_not_all_zeros_does_not_delete() {
+        rakitra_testkit::log::init();
         for after in ["", "00000000000000000000000000000000000000a0", "a", "0 "] {
             let payload = format!(r#"{{"ref":"refs/heads/main","after":"{after}"}}"#);
             assert_eq!(pushes_to(payload.as_bytes(), &main()), Ok(true), "{after}");
@@ -237,6 +243,7 @@ mod tests {
 
     #[test]
     fn a_payload_that_is_not_a_push_object_is_malformed() {
+        rakitra_testkit::log::init();
         for payload in [
             &b""[..],
             b"null",
@@ -265,6 +272,7 @@ mod tests {
 
     #[test]
     fn a_deeply_nested_payload_does_not_overflow_the_stack() {
+        rakitra_testkit::log::init();
         let nested = |field: &[u8]| {
             let mut deep = br#"{"ref":"refs/heads/main","#.to_vec();
             deep.extend_from_slice(field);
@@ -281,6 +289,7 @@ mod tests {
 
     #[test]
     fn github_names_its_delivery_in_x_github_delivery() {
+        rakitra_testkit::log::init();
         let id = "72d3162e-cc78-11e3-81ab-4c9367dc0958";
         let found = delivery(GITHUB, &headers(&[("x-github-delivery", id.as_bytes())]));
         assert_eq!(found.map(|found| found.to_string()), Ok(id.to_owned()));
@@ -291,6 +300,7 @@ mod tests {
 
     #[test]
     fn gitlab_names_its_delivery_in_idempotency_key_or_else_its_event_uuid() {
+        rakitra_testkit::log::init();
         let both = headers(&[
             ("idempotency-key", b"key-1"),
             ("x-gitlab-event-uuid", b"uuid-1"),
@@ -312,6 +322,7 @@ mod tests {
 
     #[test]
     fn a_delivery_id_missing_twice_or_out_of_shape_is_malformed() {
+        rakitra_testkit::log::init();
         let long = "a".repeat(65);
         let longest = "a".repeat(64);
         for value in [
@@ -340,6 +351,7 @@ mod tests {
 
     #[test]
     fn single_takes_a_header_sent_exactly_once() {
+        rakitra_testkit::log::init();
         let once = headers(&[("x", b"1")]);
         let twice = headers(&[("x", b"1"), ("x", b"2")]);
         assert_eq!(

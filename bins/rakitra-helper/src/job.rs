@@ -1,7 +1,7 @@
 //! Builds and clones on a host without systemd (ADR 0040).
 //!
 //! With systemd, each step runs in a transient unit that `systemd-run`
-//! sets up and stops at its time. On OpenRC the helper runs
+//! sets up and stops at its time. On `OpenRC` the helper runs
 //! `rakitra-run --job <file>`, which confines the step as it does an
 //! instance and becomes it; the helper bounds its time, and what the step
 //! left behind is killed through its cgroup (`cgroup.kill`), which holds
@@ -64,7 +64,11 @@ pub(crate) async fn prepare<R: Runner>(
 
 /// Kills every process of `app`'s build cgroup and waits for it to empty.
 pub(crate) async fn kill<R: Runner>(system: &System<R>, app: &AppName) -> Result<(), Failure> {
-    let dir = system.paths.cgroup.join(cgroup_name(app));
+    kill_at(system.paths.cgroup.join(cgroup_name(app))).await
+}
+
+/// Kills every process of the cgroup at `dir` and waits for it to empty.
+pub(crate) async fn kill_at(dir: std::path::PathBuf) -> Result<(), Failure> {
     blocking(move || kill_dir(&dir)).await
 }
 
@@ -95,6 +99,11 @@ pub(crate) async fn kill_all<R: Runner>(system: &System<R>) -> Result<(), Failur
 /// Writes `1` to the cgroup's `cgroup.kill` and waits for `cgroup.procs`
 /// to be empty. A cgroup that is not there has nothing to kill.
 fn kill_dir(dir: &std::path::Path) -> Result<(), Failure> {
+    kill_dir_waiting(dir, EMPTY_LOOKS, EMPTY_WAIT)
+}
+
+/// [`kill_dir`], looking `looks` times, `wait` apart.
+fn kill_dir_waiting(dir: &std::path::Path, looks: u32, wait: Duration) -> Result<(), Failure> {
     let kill = dir.join("cgroup.kill");
     match std::fs::OpenOptions::new().write(true).open(&kill) {
         Ok(mut file) => {
@@ -105,15 +114,15 @@ fn kill_dir(dir: &std::path::Path) -> Result<(), Failure> {
         Err(error) => return Err(Failure::io("opening", &kill, &error)),
     }
     let procs = dir.join("cgroup.procs");
-    for _ in 0..EMPTY_LOOKS {
+    for _ in 0..looks {
         match std::fs::read(&procs) {
             Ok(text) if text.iter().all(u8::is_ascii_whitespace) => return Ok(()),
-            Ok(_) => std::thread::sleep(EMPTY_WAIT),
+            Ok(_) => std::thread::sleep(wait),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(Failure::io("reading", &procs, &error)),
         }
     }
-    warn!(cgroup = %dir.display(), "the build cgroup did not empty");
+    warn!(cgroup = %dir.display(), "the cgroup did not empty");
     Err(Failure::new(
         HelperFailure::Io,
         format!("the processes of {} did not stop", dir.display()),

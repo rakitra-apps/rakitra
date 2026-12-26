@@ -1,4 +1,4 @@
-//! DigitalOcean DNS (API v2, bearer token).
+//! `DigitalOcean` DNS (API v2, bearer token).
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use crate::{
 
 const HOST: &str = "api.digitalocean.com";
 
-/// A DigitalOcean account.
+/// A `DigitalOcean` account.
 pub struct DigitalOcean {
     token: Zeroizing<String>,
     http: Arc<dyn Http>,
@@ -38,7 +38,7 @@ impl DigitalOcean {
 
     fn request(&self, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target)
-            .header("Authorization", &format!("Bearer {}", &*self.token))
+            .header("Authorization", &format!("Bearer {}", *self.token))
     }
 }
 
@@ -96,6 +96,7 @@ impl DnsProvider for DigitalOcean {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::FakeHttp;
@@ -178,7 +179,7 @@ mod tests {
         let handle = RecordHandle::new("12/../x").unwrap();
         let outcome = provider(&http).cleanup(&zone(), &handle).await;
         assert_eq!(outcome, Err(DnsError::Unavailable));
-        assert!(http.requests().is_empty());
+        assert!(http.requests().is_empty(), "{:?}", http.requests());
     }
 
     #[test]
@@ -186,5 +187,16 @@ mod tests {
         let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
         assert!(DigitalOcean::new(r#"{"x":1}"#, "do-token-1234", http.clone()).is_err());
         assert!(DigitalOcean::new("{}", "x", http).is_err());
+    }
+
+    #[test]
+    fn debug_output_names_the_provider_and_hides_the_token() {
+        let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
+        let shown = format!(
+            "{:?}",
+            DigitalOcean::new("", "do-token-1234", http).unwrap()
+        );
+        assert!(shown.contains("DigitalOcean"));
+        assert!(!shown.contains("token-1234"));
     }
 }

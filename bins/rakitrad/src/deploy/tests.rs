@@ -1606,6 +1606,36 @@ async fn an_unrecorded_failure_still_removes_the_next_instance() {
 }
 
 #[tokio::test]
+async fn an_unrecorded_failure_with_no_next_instance_removes_nothing() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    f.rollback(release.id).await;
+    let taken = f
+        .db()
+        .take_queued_deployment(f.app.id)
+        .await
+        .unwrap()
+        .unwrap();
+    f.db()
+        .force_deployment_state(taken.id, DeploymentState::Live)
+        .await
+        .unwrap();
+
+    f.deployer
+        .fail(&taken, (DeploymentFailure::StartFailed, "test".to_owned()))
+        .await;
+
+    assert!(
+        !f.driver()
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("remove web ")),
+        "{:?}",
+        f.driver().calls()
+    );
+}
+
+#[tokio::test]
 async fn cleanup_that_fails_after_going_live_is_only_logged() {
     let f = fixture().await;
     let old = f.live_release(f.app.id).await;
@@ -1734,6 +1764,12 @@ async fn until(mut done: impl AsyncFnMut() -> bool) {
     .unwrap();
 }
 
+/// The names of the apps still to be cleaned up after.
+async fn cleaning(db: &Database) -> Vec<AppName> {
+    let cleanups = db.app_cleanups().await.unwrap();
+    cleanups.into_iter().map(|cleanup| cleanup.name).collect()
+}
+
 #[tokio::test]
 async fn waking_the_worker_cleans_up_after_a_deleted_app() {
     let f = fixture().await;
@@ -1798,20 +1834,14 @@ async fn a_cleanup_that_fails_keeps_the_name_for_the_next_try() {
 
     assert!(!f.deployer.clean_up().await);
 
-    assert_eq!(
-        f.db().app_cleanups().await.unwrap(),
-        std::slice::from_ref(&f.app.name)
-    );
+    assert_eq!(cleaning(f.db()).await, std::slice::from_ref(&f.app.name));
     assert!(log.text().contains("removing web's data and user failed"));
     // Units that cannot be listed fail it too.
     let units = f.dir.path().join("units");
     fs::remove_dir(&units).unwrap();
     fs::write(&units, "").unwrap();
     f.deployer.clean_up().await;
-    assert_eq!(
-        f.db().app_cleanups().await.unwrap(),
-        std::slice::from_ref(&f.app.name)
-    );
+    assert_eq!(cleaning(f.db()).await, std::slice::from_ref(&f.app.name));
     fs::remove_file(&units).unwrap();
     fs::create_dir(&units).unwrap();
 
@@ -1846,10 +1876,7 @@ async fn a_cleanup_removes_only_its_apps_units_and_needs_all_of_them_gone() {
     assert!(calls.contains(&"remove web 20001".to_owned()), "{calls:?}");
     assert!(calls.contains(&"remove web 20002".to_owned()), "{calls:?}");
     assert!(!calls.iter().any(|c| c.contains("shop")), "{calls:?}");
-    assert_eq!(
-        f.db().app_cleanups().await.unwrap(),
-        std::slice::from_ref(&f.app.name)
-    );
+    assert_eq!(cleaning(f.db()).await, std::slice::from_ref(&f.app.name));
 }
 
 #[tokio::test]
@@ -1861,10 +1888,7 @@ async fn a_staged_env_file_that_cannot_go_keeps_the_cleanup() {
 
     assert!(!f.deployer.clean_up().await);
 
-    assert_eq!(
-        f.db().app_cleanups().await.unwrap(),
-        std::slice::from_ref(&f.app.name)
-    );
+    assert_eq!(cleaning(f.db()).await, std::slice::from_ref(&f.app.name));
 }
 
 #[test]
@@ -2437,4 +2461,124 @@ async fn a_switch_is_left_to_the_next_start_without_the_database() {
     f.deployer.finish(cut.id).await;
 
     assert!(!told.has_changed().unwrap());
+}
+
+/// Whichever database call fails while a rollback runs, the deployment is
+/// left queued, live or failed, never half way, and the engine goes on.
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_a_rollback_half_done() {
+    let mut walked = false;
+    for n in 0..200 {
+        let f = fixture().await;
+        let old = f.live_release(f.app.id).await;
+        let _newer = f.live_release(f.app.id).await;
+        let deployment = f.rollback(old.id).await;
+
+        f.db().fail_call(n);
+        f.deployer.drain().await;
+        if f.db().calls_made() <= n {
+            walked = true;
+            break;
+        }
+
+        let state = f.stored(&deployment).await.state;
+        assert!(
+            matches!(
+                state,
+                DeploymentState::Queued | DeploymentState::Live | DeploymentState::Failed
+            ),
+            "call {n} left the deployment {state:?}"
+        );
+    }
+    assert!(walked, "the rollback made more than 200 database calls");
+}
+
+/// Whichever database call fails while an upload is built and started, the
+/// deployment ends live, failed or still queued.
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_an_upload_half_done() {
+    let mut walked = false;
+    for n in 0..300 {
+        let f = fixture().await;
+        let deployment = f.node_upload().await;
+
+        f.db().fail_call(n);
+        f.deployer.drain().await;
+        if f.db().calls_made() <= n {
+            walked = true;
+            break;
+        }
+
+        let state = f.stored(&deployment).await.state;
+        assert!(
+            matches!(
+                state,
+                DeploymentState::Queued | DeploymentState::Live | DeploymentState::Failed
+            ),
+            "call {n} left the deployment {state:?}"
+        );
+    }
+    assert!(walked, "the upload made more than 300 database calls");
+}
+
+/// The same for an upload that needs no build.
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_a_binary_upload_half_done() {
+    let mut walked = false;
+    for n in 0..300 {
+        let f = fixture().await;
+        let deployment = f.binary_upload().await;
+
+        f.db().fail_call(n);
+        f.deployer.drain().await;
+        if f.db().calls_made() <= n {
+            walked = true;
+            break;
+        }
+
+        let state = f.stored(&deployment).await.state;
+        assert!(
+            matches!(
+                state,
+                DeploymentState::Queued | DeploymentState::Live | DeploymentState::Failed
+            ),
+            "call {n} left the deployment {state:?}"
+        );
+    }
+    assert!(walked, "the upload made more than 300 database calls");
+}
+
+/// Recovery goes through whatever database call fails, and a second round
+/// with a sound database finishes the job.
+#[tokio::test]
+async fn a_database_call_that_fails_does_not_stop_recovery_for_good() {
+    let mut walked = false;
+    for n in 0..300 {
+        let f = fixture().await;
+        let live = f.live_release(f.app.id).await;
+        let _other = f.live_release(f.app.id).await;
+        let cut = f.rollback(live.id).await;
+        f.db().take_queued_deployment(f.app.id).await.unwrap();
+        let _next = f.db().open_next_instance(cut.id).await.unwrap();
+        let stray = ReleaseId::generate();
+        fs::create_dir_all(f.release_dir(stray)).unwrap();
+
+        f.db().fail_call(n);
+        f.deployer.recover().await;
+        let reached = f.db().calls_made() > n;
+        f.deployer.recover().await;
+
+        let stored = f.stored(&cut).await;
+        assert_eq!(
+            stored.failure,
+            Some(DeploymentFailure::Interrupted),
+            "call {n}"
+        );
+        assert!(!f.release_dir(stray).exists(), "call {n}");
+        if !reached {
+            walked = true;
+            break;
+        }
+    }
+    assert!(walked, "recovery made more than 300 database calls");
 }

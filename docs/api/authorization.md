@@ -83,6 +83,9 @@ Kolom untuk role lain (`viewer`, `developer`, `admin`) dan untuk project lain me
 | POST | `/v1/environments/{id}/apps` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/hooks/{id}/github` | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized |
 | POST | `/v1/hooks/{id}/gitlab` | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized |
+| POST | `/v1/host/firewall` | unauthorized | unauthorized | unauthorized | ok | forbidden | forbidden | forbidden | csrf_failed |
+| POST | `/v1/host/firewall/confirm` | unauthorized | unauthorized | unauthorized | unavailable | forbidden | forbidden | forbidden | csrf_failed |
+| POST | `/v1/host/harden` | unauthorized | unauthorized | unauthorized | ok | forbidden | forbidden | forbidden | csrf_failed |
 | POST | `/v1/panel/confirm` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/projects` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/projects/{id}/environments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
@@ -95,6 +98,6 @@ Kolom untuk role lain (`viewer`, `developer`, `admin`) dan untuk project lain me
 | PUT | `/v1/apps/{id}/env/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | PUT | `/v1/apps/{id}/git` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | PUT | `/v1/apps/{id}/git/token` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
-| PUT | `/v1/panel/domain` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| PUT | `/v1/panel/domain` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/panel/mode` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/users/{id}/password` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |

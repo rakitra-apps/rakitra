@@ -2,6 +2,7 @@
 //! its endpoint signs for `us-east-1`. A record set holds all the values of
 //! its name, so each call reads the set, changes it and writes it back.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -188,15 +189,14 @@ impl Route53 {
         values: &[String],
         ttl: u32,
     ) -> Result<(), DnsError> {
-        let records: String = values
-            .iter()
-            .map(|v| {
-                format!(
-                    "<ResourceRecord><Value>{}</Value></ResourceRecord>",
-                    escape(v)
-                )
-            })
-            .collect();
+        let records = values.iter().fold(String::new(), |mut records, v| {
+            let _ = write!(
+                records,
+                "<ResourceRecord><Value>{}</Value></ResourceRecord>",
+                escape(v)
+            );
+            records
+        });
         let xml = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
 <ChangeResourceRecordSetsRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
@@ -364,7 +364,7 @@ fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
     )
 }
 
-/// The moment of a signature, in the two forms SigV4 writes it.
+/// The moment of a signature, in the two forms `SigV4` writes it.
 struct Stamp {
     /// `20150830T123600Z`.
     amz_date: String,
@@ -436,7 +436,7 @@ fn authorization(
 ) -> String {
     let mut canonical_headers = String::new();
     for (name, value) in headers {
-        canonical_headers.push_str(&format!("{name}:{value}\n"));
+        let _ = writeln!(canonical_headers, "{name}:{value}");
     }
     let signed: Vec<&str> = headers.iter().map(|(name, _)| *name).collect();
     let signed = signed.join(";");
@@ -448,7 +448,7 @@ fn authorization(
         stamp.amz_date,
         hex(&Sha256::digest(canonical.as_bytes()))
     );
-    let mut key = format!("AWS4").into_bytes();
+    let mut key = "AWS4".to_string().into_bytes();
     key.extend_from_slice(secret);
     let key = hmac(&key, stamp.date.as_bytes());
     let key = hmac(&key, REGION.as_bytes());
@@ -461,6 +461,7 @@ fn authorization(
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::FakeHttp;
@@ -493,10 +494,13 @@ mod tests {
 </HostedZones></ListHostedZonesResponse>";
 
     fn rrsets(values: &[&str]) -> String {
-        let records: String = values
-            .iter()
-            .map(|v| format!("<ResourceRecord><Value>{v}</Value></ResourceRecord>"))
-            .collect();
+        let records = values.iter().fold(String::new(), |mut records, v| {
+            let _ = write!(
+                records,
+                "<ResourceRecord><Value>{v}</Value></ResourceRecord>"
+            );
+            records
+        });
         format!(
             "<ListResourceRecordSetsResponse><ResourceRecordSets><ResourceRecordSet>\
 <Name>_acme-challenge.example.com.</Name><Type>TXT</Type><TTL>60</TTL>\
@@ -712,7 +716,7 @@ Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
                 "{text}"
             );
         }
-        assert!(http.requests().is_empty());
+        assert!(http.requests().is_empty(), "{:?}", http.requests());
     }
 
     #[tokio::test]
@@ -753,6 +757,13 @@ Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
         }
     }
 
+    #[tokio::test]
+    async fn a_429_is_rate_limiting_whatever_the_body_says() {
+        let http = Arc::new(FakeHttp::new().reply(429, ""));
+        let outcome = provider(&http).zones().await;
+        assert_eq!(outcome.unwrap_err(), DnsError::RateLimited);
+    }
+
     #[test]
     fn a_bad_setup_is_refused_without_echoing_the_secret() {
         let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
@@ -784,6 +795,73 @@ Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
         assert_eq!(tag("<A><B>x</B></A>", "B"), Some("x"));
         assert_eq!(tag("<A>", "B"), None);
         assert_eq!(tags("<V>1</V><V>2</V>", "V"), ["1", "2"]);
-        assert!(segments("<V>unclosed", "V").is_empty());
+        assert!(
+            segments("<V>unclosed", "V").is_empty(),
+            "{:?}",
+            segments("<V>unclosed", "V")
+        );
+    }
+
+    #[test]
+    fn the_real_clock_is_past_2020() {
+        assert!(unix_seconds() > 1_577_836_800);
+    }
+
+    #[test]
+    fn debug_output_names_the_key_id_but_not_the_secret() {
+        let http = Arc::new(FakeHttp::new());
+        let shown = format!("{:?}", provider(&http));
+        assert!(shown.contains("Route53"));
+        assert!(!shown.contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn a_call_that_fails_at_any_step_fails_present_and_cleanup() {
+        let none = "<ListResourceRecordSetsResponse><ResourceRecordSets/></ListResourceRecordSetsResponse>";
+        let both = rrsets(&["&quot;other&quot;", &format!("&quot;{VALUE}&quot;")]);
+        let handle =
+            RecordHandle::new(&format!("example.com|_acme-challenge.example.com|{VALUE}")).unwrap();
+        let steps = [ZONES, none, "<x/>"];
+        for ok in 0..steps.len() {
+            let mut http = FakeHttp::new();
+            for step in &steps[..ok] {
+                http = http.reply(200, step);
+            }
+            let http = Arc::new(http.fail(crate::HttpError::Timeout));
+            assert!(
+                provider(&http)
+                    .present(&zone(), &name(), &value())
+                    .await
+                    .is_err(),
+                "present after {ok}"
+            );
+        }
+        let steps = [ZONES, &both, "<x/>"];
+        for ok in 0..steps.len() {
+            let mut http = FakeHttp::new();
+            for step in &steps[..ok] {
+                http = http.reply(200, step);
+            }
+            let http = Arc::new(http.fail(crate::HttpError::Timeout));
+            assert!(
+                provider(&http).cleanup(&zone(), &handle).await.is_err(),
+                "cleanup after {ok}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hosted_zone_with_an_empty_or_odd_id_is_not_listed() {
+        let zone =
+            |id: &str| format!("<HostedZone><Id>{id}</Id><Name>example.com.</Name></HostedZone>");
+        let text = format!(
+            "<HostedZones>{}{}{}</HostedZones>",
+            zone("/hostedzone/"),
+            zone("/hostedzone/Z-1"),
+            zone("/hostedzone/Z9"),
+        );
+        let found = hosted_zones(&text);
+        let ids: Vec<&str> = found.iter().map(|(_, id)| id.as_str()).collect();
+        assert_eq!(ids, ["Z9"]);
     }
 }

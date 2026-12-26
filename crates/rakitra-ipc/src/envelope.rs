@@ -768,12 +768,12 @@ mod tests {
     async fn receive_passes_on_frame_and_decode_errors() {
         let closed = receive::<_, Message>(&mut &b""[..], largest()).await;
         let wrong_version =
-            receive::<_, Message>(&mut &b"\0\0\0\x08{\"v\":13}"[..], largest()).await;
+            receive::<_, Message>(&mut &b"\0\0\0\x08{\"v\":14}"[..], largest()).await;
 
         assert!(matches!(closed, Err(IpcError::Closed)));
         assert!(matches!(
             wrong_version,
-            Err(IpcError::VersionMismatch { theirs: 13, .. })
+            Err(IpcError::VersionMismatch { theirs: 14, .. })
         ));
     }
 

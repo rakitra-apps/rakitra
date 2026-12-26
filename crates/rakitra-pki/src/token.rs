@@ -24,15 +24,17 @@ impl JoinToken {
     ///
     /// [`PkiError::Random`] when the random source fails.
     pub fn generate() -> Result<Self, PkiError> {
-        let mut bytes = zeroize::Zeroizing::new([0_u8; BODY_HEX_LEN / 2]);
-        getrandom::fill(bytes.as_mut_slice()).map_err(PkiError::Random)?;
+        random_bytes().map(|bytes| Self::from_bytes(&bytes))
+    }
+
+    /// The token whose body is `bytes` in hex.
+    fn from_bytes(bytes: &[u8; BODY_HEX_LEN / 2]) -> Self {
         let mut text = String::with_capacity(TOKEN_PREFIX.len().saturating_add(BODY_HEX_LEN));
         text.push_str(TOKEN_PREFIX);
-        for byte in bytes.iter() {
-            text.push(hex_digit(byte >> 4));
-            text.push(hex_digit(byte & 0x0f));
+        for byte in bytes {
+            push_hex(&mut text, *byte);
         }
-        Ok(Self(SecretString::from(text)))
+        Self(SecretString::from(text))
     }
 
     /// Reads a token a worker sent; `None` unless it has the exact shape,
@@ -67,17 +69,52 @@ impl std::fmt::Debug for JoinToken {
     }
 }
 
-const fn hex_digit(nibble: u8) -> char {
-    match nibble {
-        0..=9 => (b'0' + nibble) as char,
-        _ => (b'a' + nibble - 10) as char,
-    }
+/// Random bytes for a token body. The system source fails only when the
+/// kernel has none, which the tests cannot cause.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn random_bytes() -> Result<zeroize::Zeroizing<[u8; BODY_HEX_LEN / 2]>, PkiError> {
+    let mut bytes = zeroize::Zeroizing::new([0_u8; BODY_HEX_LEN / 2]);
+    getrandom::fill(bytes.as_mut_slice()).map_err(PkiError::Random)?;
+    Ok(bytes)
+}
+
+fn push_hex(text: &mut String, byte: u8) {
+    text.push(hex_digit(byte >> 4));
+    text.push(hex_digit(byte & 0x0f));
+}
+
+fn hex_digit(nibble: u8) -> char {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    DIGITS
+        .get(usize::from(nibble))
+        .copied()
+        .map_or('0', char::from)
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_lives_15_minutes() {
+        assert_eq!(JOIN_TOKEN_TTL_SECS, 900);
+    }
+
+    #[test]
+    fn a_byte_is_two_lowercase_hex_digits_high_nibble_first() {
+        for (byte, text) in [
+            (0x00, "00"),
+            (0x1f, "1f"),
+            (0xa5, "a5"),
+            (0xf0, "f0"),
+            (0xff, "ff"),
+        ] {
+            let mut out = String::new();
+            push_hex(&mut out, byte);
+            assert_eq!(out, text);
+        }
+    }
 
     #[test]
     fn a_generated_token_has_the_shape_and_parses_back() {

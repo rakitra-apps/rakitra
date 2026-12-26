@@ -50,7 +50,7 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> CgroupError {
 pub fn ensure_unified(root: &Path) -> Result<(), CgroupError> {
     let stat = rustix::fs::statfs(root)
         .map_err(|errno| io_error(format!("looking at {}", root.display()))(errno.into()))?;
-    if i64::try_from(stat.f_type) == Ok(CGROUP2_MAGIC) {
+    if stat.f_type == CGROUP2_MAGIC {
         Ok(())
     } else {
         Err(CgroupError::NotUnified(root.display().to_string()))
@@ -112,15 +112,19 @@ pub fn apply(root: &Path, plan: &Plan) -> Result<(), CgroupError> {
     delegate(&parent)?;
     let instance = parent.join(plan.cgroup.file_name().unwrap_or_default());
     make_dir(&instance)?;
-    write_control(
-        &instance.join("memory.max"),
-        &plan
-            .memory_max
-            .map_or_else(|| "max".to_owned(), |bytes| bytes.to_string()),
-    )?;
-    write_control(&instance.join("cpu.max"), &plan.cpu_max)?;
-    write_control(&instance.join("pids.max"), &plan.pids_max.to_string())?;
-    write_control(&instance.join("cgroup.procs"), "0")
+    let memory = plan
+        .memory_max
+        .map_or_else(|| "max".to_owned(), |bytes| bytes.to_string());
+    let pids = plan.pids_max.to_string();
+    for (file, text) in [
+        ("memory.max", memory.as_str()),
+        ("cpu.max", plan.cpu_max.as_str()),
+        ("pids.max", pids.as_str()),
+        ("cgroup.procs", "0"),
+    ] {
+        write_control(&instance.join(file), text)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -157,7 +161,13 @@ mod tests {
         ] {
             let path = dir.join(name);
             if !path.exists() {
-                fs::write(path, "cpu memory pids io").unwrap();
+                // The kernel's cgroup.procs lists processes: empty here.
+                let text = if name == "cgroup.procs" {
+                    ""
+                } else {
+                    "cpu memory pids io"
+                };
+                fs::write(path, text).unwrap();
             }
         }
         if with_limits {
@@ -250,5 +260,59 @@ mod tests {
             ensure_unified(&dir.path().join("none")),
             Err(CgroupError::Io { .. })
         ));
+    }
+
+    #[test]
+    fn every_control_file_that_cannot_be_written_stops_the_launch() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for broken in ["memory.max", "cpu.max", "pids.max", "cgroup.procs"] {
+            let root = fake_root("cpu memory pids");
+            let parent = root.path().join("rakitra");
+            let instance = parent.join("web--20001");
+            populate(&parent, false);
+            populate(&instance, true);
+            // A directory cannot be opened for writing.
+            fs::remove_file(instance.join(broken)).unwrap();
+            fs::create_dir(instance.join(broken)).unwrap();
+
+            let error = apply(root.path(), &plan("null", "null")).unwrap_err();
+
+            assert!(
+                matches!(&error, CgroupError::Io { what, .. } if what.contains(broken)),
+                "{broken}: {error}"
+            );
+        }
+
+        // The parent without its controllers file, and one that closed.
+        let root = fake_root("cpu memory pids");
+        let parent = root.path().join("rakitra");
+        fs::create_dir(&parent).unwrap();
+        let error = apply(root.path(), &plan("null", "null")).unwrap_err();
+        assert!(
+            matches!(&error, CgroupError::Io { what, .. } if what.contains("cgroup.controllers")),
+            "{error}"
+        );
+        populate(&parent, false);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
+        let error = apply(root.path(), &plan("null", "null")).unwrap_err();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(&error, CgroupError::Io { what, .. } if what.contains("creating")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_parent_that_cannot_be_made_stops_the_launch() {
+        let root = fake_root("cpu memory pids");
+        fs::write(root.path().join("rakitra"), "").unwrap();
+
+        let error = apply(root.path(), &plan("null", "null")).unwrap_err();
+
+        // An existing name is taken for the cgroup, and the next step fails.
+        assert!(matches!(error, CgroupError::Io { .. }), "{error}");
+        let gone = root.path().join("sub");
+        assert!(make_dir(&gone.join("deeper")).is_err());
     }
 }

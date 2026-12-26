@@ -28,6 +28,30 @@ impl Registry {
         self.providers.is_empty()
     }
 
+    /// The deepest zone that contains `name` among the providers that take a
+    /// delegated challenge (acme-dns), with its provider. A provider that
+    /// fails to list its zones is skipped.
+    pub async fn choose_delegated(
+        &self,
+        name: &RecordName,
+    ) -> Option<(Arc<dyn DnsProvider>, ZoneName)> {
+        let mut best: Option<(Arc<dyn DnsProvider>, ZoneName)> = None;
+        for provider in self.providers.iter().filter(|p| p.delegated()) {
+            let Ok(zones) = provider.zones().await else {
+                continue;
+            };
+            for zone in zones.into_iter().filter(|zone| zone.contains(name)) {
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, held)| zone.depth() > held.depth())
+                {
+                    best = Some((Arc::clone(provider), zone));
+                }
+            }
+        }
+        best
+    }
+
     /// The provider whose zone is the deepest one that contains `name`, and
     /// that zone. `Ok(None)` when no provider has a zone for the name.
     ///
@@ -86,6 +110,43 @@ mod tests {
         ))
     }
 
+    fn delegating(zones: &[&str]) -> Arc<FakeProvider> {
+        Arc::new(
+            FakeProvider::new(zones.iter().map(|z| ZoneName::parse(z).unwrap()).collect())
+                .delegating(),
+        )
+    }
+
+    #[tokio::test]
+    async fn only_a_provider_that_takes_delegations_is_chosen_for_one() {
+        let mut registry = Registry::new();
+        registry.add(provider(&["example.com"]));
+        let target = name("_acme-challenge.example.com");
+        assert!(registry.choose_delegated(&target).await.is_none());
+
+        let failing = delegating(&["example.com"]);
+        failing.fail_zones(DnsError::Unavailable);
+        registry.add(failing);
+        assert!(registry.choose_delegated(&target).await.is_none());
+
+        registry.add(delegating(&["example.com", "sub.example.com"]));
+        // A shallower zone found later does not replace a deeper one.
+        registry.add(delegating(&["sub.example.com", "example.com"]));
+        let (_, zone) = registry.choose_delegated(&target).await.unwrap();
+        assert_eq!(zone.as_str(), "example.com");
+        let (_, zone) = registry
+            .choose_delegated(&name("_acme-challenge.x.sub.example.com"))
+            .await
+            .unwrap();
+        assert_eq!(zone.as_str(), "sub.example.com");
+        assert!(
+            registry
+                .choose_delegated(&name("_acme-challenge.example.org"))
+                .await
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn an_empty_registry_finds_nothing() {
         let registry = Registry::new();
@@ -104,6 +165,7 @@ mod tests {
     async fn the_deepest_zone_wins_inside_one_provider() {
         let mut registry = Registry::new();
         registry.add(provider(&["example.com", "sub.example.com"]));
+        assert!(!registry.is_empty());
         let (_, zone) = registry
             .choose(&name("_acme-challenge.x.sub.example.com"))
             .await

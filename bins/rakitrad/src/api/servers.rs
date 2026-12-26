@@ -28,8 +28,13 @@ pub(super) async fn join(State(app): State<App>, request: Request) -> Response {
         warn!("a join was turned away: {MAX_JOIN_READS} are being read");
         return failure(ErrorCode::Unavailable);
     };
+    let client = request.extensions().get::<Peer>().and_then(|p| p.client());
+    let own = client.map(|client| app.receivers.joining.take(client));
+    if matches!(own, Some(None)) {
+        return failure(ErrorCode::Unavailable);
+    }
     let read = super::body::<JoinRequest>(request).await;
-    drop(place);
+    drop((place, own));
     let joining = match read {
         Ok(joining) => joining,
         Err(refused) => {
@@ -144,6 +149,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_joins_once_with_its_token_and_gets_a_certificate() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -179,6 +185,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_certificate_names_the_worker_not_the_request() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -196,6 +203,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_or_malformed_token_is_refused_alike() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -214,6 +222,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_bad_request_leaves_the_token_unspent() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -228,6 +237,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_bad_box_key_is_refused_and_leaves_the_token_unspent() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -252,8 +262,123 @@ mod tests {
         assert_eq!(good.status, 200, "{good:?}");
     }
 
+    /// A join as `proxy` would pass it on from the network.
+    fn panel_join(body: &Value) -> axum::extract::Request {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(AGENT_JOIN_PATH)
+            .header("Content-Type", "application/json")
+            .extension(crate::access::Peer::new(1000).on_panel("203.0.113.7".parse().unwrap()))
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn through_panel(f: &Fixture, body: &Value) -> u16 {
+        super::join(axum::extract::State(f.app.clone()), panel_join(body))
+            .await
+            .status()
+            .as_u16()
+    }
+
+    #[tokio::test]
+    async fn a_join_from_the_network_that_fails_is_counted_against_its_client() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let token = token_of(&add(&f, &auth, "edge-1").await);
+        let unknown = format!("rjt1_{}", "0".repeat(64));
+        let bad_body = json!({"token": "t", "csr_pem": "c", "box_public_key": 7});
+        let unknown_token =
+            json!({"token": unknown, "csr_pem": csr("edge-1"), "box_public_key": BOX_KEY});
+        let bad_csr =
+            json!({"token": token, "csr_pem": "not a request", "box_public_key": BOX_KEY});
+        let good = json!({"token": token, "csr_pem": csr("edge-1"), "box_public_key": BOX_KEY});
+
+        let statuses = [
+            through_panel(&f, &bad_body).await,
+            through_panel(&f, &unknown_token).await,
+            through_panel(&f, &bad_csr).await,
+            through_panel(&f, &good).await,
+        ];
+
+        assert_eq!(statuses[..3], [400, 401, 400]);
+        // Failures so far make this client wait, even with the right token.
+        assert!(matches!(statuses[3], 200 | 429), "{statuses:?}");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_keeps_failing_to_join_from_the_network_is_made_to_wait() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let token = token_of(&add(&f, &auth, "edge-1").await);
+        let unknown = format!("rjt1_{}", "0".repeat(64));
+        let wrong = json!({"token": unknown, "csr_pem": csr("edge-1"), "box_public_key": BOX_KEY});
+        let good = json!({"token": token, "csr_pem": csr("edge-1"), "box_public_key": BOX_KEY});
+
+        let mut turned_away = false;
+        for _ in 0..40 {
+            if through_panel(&f, &wrong).await == 429 {
+                turned_away = true;
+                break;
+            }
+        }
+
+        assert!(turned_away, "a client that fails over and over waits");
+        assert_eq!(through_panel(&f, &good).await, 429);
+        // On the local socket nobody is a client to make wait.
+        for _ in 0..40 {
+            let local = join(&f, &unknown, &csr("edge-1")).await;
+            assert_eq!(local.status, 401, "{local:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_join_is_turned_away_while_all_places_are_taken() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let held = f
+            .app
+            .receivers
+            .joins
+            .try_acquire_many(u32::try_from(super::MAX_JOIN_READS).unwrap())
+            .unwrap();
+
+        let answer = f
+            .send("POST", AGENT_JOIN_PATH, &[], Some(&json!({"token": "t"})))
+            .await;
+        drop(held);
+
+        assert_eq!(answer.status, 503, "{answer:?}");
+    }
+
+    #[tokio::test]
+    async fn one_client_cannot_take_every_place_for_joins() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let body = json!({"token": "t"});
+        let client = panel_join(&body)
+            .extensions()
+            .get::<crate::server::Peer>()
+            .and_then(|peer| peer.client())
+            .unwrap();
+        let held = [
+            f.app.receivers.joining.take(client),
+            f.app.receivers.joining.take(client),
+        ];
+
+        let answer = through_panel(&f, &body).await;
+        drop(held);
+
+        assert_eq!(answer, 503);
+        assert_ne!(through_panel(&f, &body).await, 503);
+    }
+
     #[tokio::test]
     async fn a_join_without_a_box_key_is_refused() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let body = json!({"token": "t", "csr_pem": "c"});
 
@@ -264,6 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_join_body_with_more_than_it_takes_is_refused() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let body = json!({"token": "t", "csr_pem": "c", "box_public_key": BOX_KEY, "name": "x"});
 
@@ -274,6 +400,7 @@ mod tests {
 
     #[tokio::test]
     async fn removing_a_worker_cancels_its_token() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -292,6 +419,7 @@ mod tests {
 
     #[tokio::test]
     async fn removing_a_joined_worker_revokes_its_certificate() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -303,12 +431,23 @@ mod tests {
         f.send("DELETE", &SERVER_PATH.replace("{id}", &id), &auth, None)
             .await;
 
-        assert!(f.app.database.workers().await.unwrap().is_empty());
+        assert!(
+            f.app.database.workers().await.unwrap().is_empty(),
+            "{:?}",
+            f.app.database.workers().await.unwrap()
+        );
     }
 
     #[tokio::test]
     async fn the_main_server_cannot_be_removed() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
+        // The fixture starts without a server, as before the first start.
+        assert!(
+            crate::workloads::register_main(&f.app.database)
+                .await
+                .unwrap()
+        );
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
         let listed = f.send("GET", SERVERS_PATH, &auth, None).await;
@@ -326,6 +465,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_taken_or_bad_name_is_refused_and_nothing_is_added() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -341,16 +481,22 @@ mod tests {
 
     #[tokio::test]
     async fn adding_a_worker_without_a_session_is_refused() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
         let anonymous = add(&f, &[], "edge-1").await;
 
         assert_eq!(anonymous.status, 401, "{anonymous:?}");
-        assert!(f.app.database.workers().await.unwrap().is_empty());
+        assert!(
+            f.app.database.workers().await.unwrap().is_empty(),
+            "{:?}",
+            f.app.database.workers().await.unwrap()
+        );
     }
 
     #[tokio::test]
     async fn the_token_is_shown_in_the_answer_and_listed_only_as_an_end_time() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -365,5 +511,91 @@ mod tests {
         assert!(!text.contains(&token));
         let worker = named(&listed, "edge-1");
         assert!(worker["token_expires_at_unix_ms"].is_i64());
+    }
+
+    /// The most database calls any of the walks below makes.
+    const WALK_LIMIT: u64 = 60;
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_leaves_a_worker_without_a_token() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..WALK_LIMIT {
+            let f = fixture().await;
+            let signed = f.signed_in("bearer").await;
+            let auth = [bearer(&signed)];
+            f.app.database.fail_call(n);
+
+            let added = add(&f, &auth, "edge-1").await;
+
+            let made = added.status == 201;
+            if !made {
+                // A refused call is not a half-made worker.
+                let workers = f.app.database.workers().await.unwrap();
+                assert!(workers.is_empty(), "{n}: {added:?} {workers:?}");
+            }
+            if f.app.database.calls_made() <= n {
+                assert!(made, "{n}: {added:?}");
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked);
+    }
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_spends_a_token_for_nothing() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..WALK_LIMIT {
+            let f = fixture().await;
+            let signed = f.signed_in("bearer").await;
+            let auth = [bearer(&signed)];
+            let token = token_of(&add(&f, &auth, "edge-1").await);
+            f.app.database.fail_call(n);
+
+            let joined = join(&f, &token, &csr("edge-1")).await;
+
+            if f.app.database.calls_made() > n {
+                assert_ne!(joined.status, 200, "{n}: {joined:?}");
+                // The same token still opens the door once the database
+                // is back.
+                let again = join(&f, &token, &csr("edge-1")).await;
+                assert_eq!(again.status, 200, "{n}: {again:?}");
+            } else {
+                assert_eq!(joined.status, 200, "{n}: {joined:?}");
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked);
+    }
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_half_removes_a_worker() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..WALK_LIMIT {
+            let f = fixture().await;
+            let signed = f.signed_in("bearer").await;
+            let auth = [bearer(&signed)];
+            let added = add(&f, &auth, "edge-1").await;
+            let id = added.json()["server"]["id"].as_str().unwrap().to_owned();
+            let path = SERVER_PATH.replace("{id}", &id);
+            f.app.database.fail_call(n);
+
+            let removed = f.send("DELETE", &path, &auth, None).await;
+
+            if f.app.database.calls_made() > n {
+                assert_ne!(removed.status, 204, "{n}: {removed:?}");
+                let again = f.send("DELETE", &path, &auth, None).await;
+                assert_eq!(again.status, 204, "{n}: {again:?}");
+            } else {
+                assert_eq!(removed.status, 204, "{n}: {removed:?}");
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked);
     }
 }

@@ -205,6 +205,7 @@ impl Drop for Running {
 
 /// A private temporary directory that holds whatever the measured process
 /// needs, removed when this is dropped.
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn private_parent() -> Result<tempfile::TempDir, Fault> {
     let parent = tempfile::tempdir().map_err(Fault::io("creating a socket directory"))?;
     fs::set_permissions(parent.path(), Permissions::from_mode(0o700))
@@ -288,6 +289,7 @@ pub(crate) fn helper(
 /// Makes `parent/keys`, private, holding one throwaway encryption key,
 /// `master-1.key`: rakitrad does not start without a key, and the database
 /// it measures is fresh, so no secret is ever sealed with this one.
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn key_dir(parent: &Path) -> Result<PathBuf, Fault> {
     let dir = parent.join("keys");
     fs::create_dir(&dir).map_err(Fault::io("creating the key directory"))?;

@@ -34,7 +34,7 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 release=$(dirname -- "$here")
 root=''
 start=yes
-role=main
+role=''
 init=''
 
 while [ $# -gt 0 ]; do
@@ -94,6 +94,30 @@ sysusers=$root/usr/lib/sysusers.d
 tmpfiles=$root/usr/lib/tmpfiles.d
 keys=$root/etc/rakitra/keys
 
+# Without --role an installed host keeps the one it has: an upgrade must not
+# give a worker a rakitrad and a master key of its own.
+# The role is written down at install, because with --no-start no service is
+# enabled yet to tell it by.
+role_file=$root/etc/rakitra/role
+worker_host() {
+    if [ -f "$role_file" ]; then
+        [ "$(cat -- "$role_file")" = worker ]
+        return
+    fi
+    [ -z "$root" ] || return 1
+    if [ "$init" = systemd ]; then
+        systemctl is-enabled --quiet rakitra-agent.service 2>/dev/null &&
+            ! systemctl is-enabled --quiet rakitrad.service 2>/dev/null
+    else
+        [ -e /etc/runlevels/default/rakitra-agent ] && [ ! -e /etc/runlevels/default/rakitrad ]
+    fi
+}
+if worker_host; then
+    [ "$role" != main ] || die "this host is a worker and does not become a main server"
+    role=worker
+fi
+role=${role:-main}
+
 for file in rakitrad rakitra-helper rakitra-proxy rakitra; do
     [ -f "$release/$file" ] || die "$release/$file is missing: not an unpacked release"
 done
@@ -106,6 +130,7 @@ if [ "$init" = systemd ]; then
         [ -f "$release/$file" ] || die "$release/$file is missing: not an unpacked release"
     done
 else
+    [ -f "$release/rakitra-run" ] || die "$release/rakitra-run is missing: not an unpacked release"
     for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
         [ -f "$release/packaging/openrc/$name" ] || die "$release/packaging/openrc/$name is missing: not an unpacked release"
     done
@@ -120,6 +145,25 @@ if [ -z "$root" ]; then
         for tool in systemd-sysusers systemd-tmpfiles systemctl; do
             command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
         done
+        # What Rakitra needs from the distro: git for the apps' sources, nft
+        # for the firewall, and libatomic for the Node toolchain (25 and up).
+        # A clean server image of Debian has none of them. Without the network
+        # the install goes on: only the features that need them would fail.
+        if command -v apt-get >/dev/null 2>&1; then
+            missing=''
+            command -v git >/dev/null 2>&1 || missing="git"
+            command -v nft >/dev/null 2>&1 || missing="$missing nftables"
+            ldconfig -p | grep -q 'libatomic\.so\.1' || missing="$missing libatomic1"
+            if [ -n "$missing" ]; then
+                echo "installing $missing"
+                export DEBIAN_FRONTEND=noninteractive
+                # shellcheck disable=SC2086  # one word per package
+                apt-get install -y --no-install-recommends $missing >/dev/null 2>&1 ||
+                    { apt-get update >/dev/null 2>&1 &&
+                        apt-get install -y --no-install-recommends $missing >/dev/null 2>&1; } ||
+                    echo "warning: could not install $missing; install it before deploying apps" >&2
+            fi
+        fi
         # One host is one role: a main server does not become a worker by
         # running this again, because its database and keys would be left behind.
         if [ "$role" = worker ] && systemctl is-enabled --quiet rakitrad.service 2>/dev/null; then
@@ -137,7 +181,7 @@ if [ -z "$root" ]; then
                 break
             }
         done
-        for tool in rc-service rc-update checkpath addgroup adduser setcap nft su-exec git; do
+        for tool in rc-service rc-update addgroup adduser setcap nft su-exec git; do
             command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
         done
         # rakitra-run needs cgroup v2 at /sys/fs/cgroup, and OpenRC mounts
@@ -147,7 +191,11 @@ if [ -z "$root" ]; then
         else
             printf '\nrc_cgroup_mode="unified"\n' >>/etc/rc.conf
         fi
-        if [ "$(stat -f -c %T /sys/fs/cgroup 2>/dev/null)" != cgroup2fs ]; then
+        # The setting is read by the `cgroups` service, which not every image
+        # has in a runlevel.
+        rc-update add cgroups sysinit >/dev/null || die "cannot enable the cgroups service"
+        # /proc/mounts, because busybox `stat` has no name for cgroup2.
+        if ! grep -q ' /sys/fs/cgroup cgroup2 ' /proc/mounts; then
             echo "  /etc/rc.conf now sets rc_cgroup_mode=\"unified\"; REBOOT this host once so that"
             echo "  apps can start (rakitra-run needs cgroup v2 at /sys/fs/cgroup)."
         fi
@@ -171,6 +219,8 @@ put "$release/rakitrad" "$libexec/rakitrad" 0755
 put "$release/rakitra-helper" "$libexec/rakitra-helper" 0755
 put "$release/rakitra-proxy" "$libexec/rakitra-proxy" 0755
 put "$release/rakitra" "$bindir/rakitra" 0755
+# Only OpenRC starts apps through the launcher; systemd does it in the units.
+[ "$init" != openrc ] || put "$release/rakitra-run" "$libexec/rakitra-run" 0755
 
 echo "users and directories"
 if [ "$init" = systemd ]; then
@@ -194,9 +244,11 @@ else
         user_exists rakitra-proxy || adduser -S -D -H -h /nonexistent -s /sbin/nologin -G rakitra-proxy -g "Rakitra proxy" rakitra-proxy
         owner_rakitrad=rakitrad:rakitrad
         owner_proxy=rakitra-proxy:rakitra-proxy
+        owner_proxy_parent=root:rakitra-proxy
     else
         owner_rakitrad=''
         owner_proxy=''
+        owner_proxy_parent=''
     fi
     # dir MODE OWNER PATH
     dir() {
@@ -210,9 +262,15 @@ else
     dir 0755 "$owner_rakitrad" "$root/srv/rakitra/apps"
     dir 0755 "$owner_rakitrad" "$root/srv/rakitra/toolchains"
     dir 0700 "$owner_rakitrad" "$root/var/lib/rakitra"
-    dir 0700 "$owner_proxy" "$root/var/lib/rakitra-proxy"
+    # Root's parent, so that no other local user reaches what the proxy wrote.
+    dir 0750 "$owner_proxy_parent" "$root/var/lib/rakitra-proxy"
+    dir 0700 "$owner_proxy" "$root/var/lib/rakitra-proxy/state"
     dir 0700 "$owner_rakitrad" "$root/var/lib/rakitra-agent"
 fi
+
+mkdir -p -- "$root/etc/rakitra"
+printf '%s\n' "$role" >"$role_file"
+chmod 0644 "$role_file"
 
 # The master key (ADR 0008). It is made once and never replaced: a new one
 # would make every secret already stored unreadable.
@@ -278,6 +336,10 @@ else
 fi
 
 echo "services"
+# The helper installs env files from where its caller stages them: rakitrad's
+# data directory, or on a worker the agent's state directory.
+env_staging=/var/lib/rakitra/env-staging
+[ "$role" != worker ] || env_staging=/var/lib/rakitra-agent/env-staging
 if [ -z "$root" ]; then
     rakitrad_uid=$(id -u rakitrad)
     rakitrad_gid=$(id -g rakitrad)
@@ -295,6 +357,7 @@ if [ "$init" = openrc ]; then
             -e "s|@RAKITRAD_UID@|$rakitrad_uid|g" \
             -e "s|@RAKITRAD_GID@|$rakitrad_gid|g" \
             -e "s|@PROXY_UID@|$proxy_uid|g" \
+            -e "s|@ENV_STAGING_DIR@|$env_staging|g" \
             "$release/packaging/openrc/$name" >"$scripts/$name.new"
         chmod 0755 "$scripts/$name.new"
         mv -f -- "$scripts/$name.new" "$scripts/$name"
@@ -308,6 +371,7 @@ for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall
         -e "s|@RAKITRAD_GID@|$rakitrad_gid|g" \
         -e "s|@PROXY_UID@|$proxy_uid|g" \
         -e "s|@MASTER_KEY_CREDENTIAL@|$credential|g" \
+        -e "s|@ENV_STAGING_DIR@|$env_staging|g" \
         "$release/packaging/systemd/$name.service" >"$units/$name.service.new"
     chmod 0644 "$units/$name.service.new"
     mv -f -- "$units/$name.service.new" "$units/$name.service"
@@ -325,16 +389,28 @@ if [ -z "$root" ] && [ "$init" = openrc ]; then
         fi
         rc-update add rakitra-helper default >/dev/null
         rc-update add rakitra-proxy default >/dev/null
+        # Stopping the helper stops the services that need it, and waits for
+        # them; `restart` would start those again in the background, where
+        # the next command collides with them.
         if [ "$role" = worker ]; then
             rc-update add rakitra-agent default >/dev/null
-            rc-service rakitra-helper restart
-            rc-service rakitra-proxy restart
+            agent=no
+            if rc-service rakitra-agent status >/dev/null 2>&1; then
+                agent=yes
+            fi
+            rc-service rakitra-helper stop
+            rc-service rakitra-helper start
+            rc-service rakitra-proxy start
+            if [ "$agent" = yes ]; then
+                rc-service rakitra-agent start
+            fi
             echo "rakitra-helper and rakitra-proxy are running; rakitra-agent starts after the join"
         else
             rc-update add rakitrad default >/dev/null
-            rc-service rakitra-helper restart
-            rc-service rakitra-proxy restart
-            rc-service rakitrad restart
+            rc-service rakitra-helper stop
+            rc-service rakitra-helper start
+            rc-service rakitra-proxy start
+            rc-service rakitrad start
             echo "rakitra-helper, rakitra-proxy and rakitrad are running"
         fi
     fi

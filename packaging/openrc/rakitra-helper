@@ -6,9 +6,11 @@ description="Rakitra helper (the only part of Rakitra that runs as root)"
 
 supervisor=supervise-daemon
 command=/usr/local/libexec/rakitra/rakitra-helper
-command_args="--allowed-uid @RAKITRAD_UID@ --allowed-gid @RAKITRAD_GID@ --env-staging-dir /var/lib/rakitra/env-staging"
+command_args="--allowed-uid @RAKITRAD_UID@ --allowed-gid @RAKITRAD_GID@ --env-staging-dir @ENV_STAGING_DIR@"
 respawn_delay=2
 respawn_max=0
+# No core dumps: a dump would hold keys and secrets in the clear.
+rc_ulimit="-c 0"
 # A request can run two programs one after the other and rakitrad waits 150
 # seconds for the answer (ADR 0010): a stop must not cut one short.
 retry="TERM/180/KILL/5"

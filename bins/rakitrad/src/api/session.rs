@@ -306,7 +306,7 @@ pub(super) mod tests {
     use crate::session::{ABSOLUTE_TIMEOUT_MS, AuthError, SUDO_WINDOW_MS};
     use crate::throttle::RetryAfter;
 
-    pub(crate) const NOW: i64 = 1_796_947_200_000;
+    pub(crate) const NOW: i64 = 4_102_444_800_000;
     pub(crate) const MINUTE_MS: i64 = 60_000;
 
     pub(crate) struct Fixture {
@@ -396,6 +396,7 @@ pub(super) mod tests {
         served: crate::server::Settings,
         shape: impl FnOnce(App) -> App,
     ) -> Fixture {
+        rakitra_testkit::log::init();
         let turn = TURN.lock().await;
         let clock = Arc::new(AtomicI64::new(NOW));
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
@@ -626,6 +627,37 @@ pub(super) mod tests {
             .send("DELETE", SESSION_PATH, &[bearer(&signed)], None)
             .await;
         assert_error(&again, ErrorCode::Unauthorized);
+    }
+
+    #[tokio::test]
+    async fn a_database_that_fails_at_any_step_does_not_sign_out_and_says_so() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..30 {
+            let f = fixture().await;
+            let signed = f.signed_in("bearer").await;
+            f.app.database.fail_call(n);
+
+            let answer = f
+                .send("DELETE", SESSION_PATH, &[bearer(&signed)], None)
+                .await;
+
+            if f.app.database.calls_made() <= n {
+                assert_eq!(answer.status, 204, "{n}: {answer:?}");
+                walked = true;
+                break;
+            }
+            assert_ne!(
+                answer.status, 204,
+                "call {n} failed and the sign-out did not"
+            );
+            assert_eq!(
+                f.current(&[bearer(&signed)]).await.status,
+                200,
+                "{n}: the session is still there"
+            );
+        }
+        assert!(walked);
     }
 
     #[tokio::test]

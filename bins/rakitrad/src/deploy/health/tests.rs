@@ -38,6 +38,7 @@ async fn asked(response: &'static str) -> (String, Result<(), String>) {
 
 #[tokio::test]
 async fn without_a_path_a_connection_is_enough() {
+    rakitra_testkit::log::init();
     let (_listener, address) = listener().await;
 
     assert_eq!(check(address, None).await, Ok(()));
@@ -45,6 +46,7 @@ async fn without_a_path_a_connection_is_enough() {
 
 #[tokio::test]
 async fn a_port_nothing_listens_on_fails() {
+    rakitra_testkit::log::init();
     let (listener, address) = listener().await;
     drop(listener);
 
@@ -55,6 +57,7 @@ async fn a_port_nothing_listens_on_fails() {
 
 #[tokio::test]
 async fn success_and_redirects_pass() {
+    rakitra_testkit::log::init();
     for response in [
         "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n",
         "HTTP/1.1 204 No Content\r\n\r\n",
@@ -71,6 +74,7 @@ async fn success_and_redirects_pass() {
 
 #[tokio::test]
 async fn an_error_status_fails_and_says_only_the_status() {
+    rakitra_testkit::log::init();
     for (response, status) in [
         (
             "HTTP/1.1 404 Not Found\r\ncontent-length: 6\r\n\r\nsecret",
@@ -88,6 +92,7 @@ async fn an_error_status_fails_and_says_only_the_status() {
 
 #[tokio::test]
 async fn an_answer_that_is_not_http_fails() {
+    rakitra_testkit::log::init();
     let (_, found) = asked("SSH-2.0-OpenSSH\r\n\r\n").await;
 
     let failure = found.unwrap_err();
@@ -96,6 +101,7 @@ async fn an_answer_that_is_not_http_fails() {
 
 #[tokio::test]
 async fn an_attempt_with_no_answer_ends() {
+    rakitra_testkit::log::init();
     let found = within(Duration::ZERO, std::future::pending()).await;
 
     assert_eq!(

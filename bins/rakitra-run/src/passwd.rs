@@ -88,6 +88,11 @@ pub fn parse(text: &str, user: &str) -> Result<Account, AccountError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_passwd_file_is_read_up_to_a_mebibyte() {
+        assert_eq!(MAX_PASSWD_LEN, 1_048_576);
+    }
+
     const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh\nrk-web:x:101:102::/var/lib/rakitra-apps/web:/sbin/nologin\nrk-web2:x:103:104::/nonexistent:/sbin/nologin\n";
 
     #[test]
@@ -147,6 +152,20 @@ mod tests {
         fs::write(&path, PASSWD).unwrap();
 
         assert_eq!(lookup(&path, "rk-web").unwrap().gid, 102);
+        assert!(matches!(
+            lookup(&dir.path().join("none"), "rk-web"),
+            Err(AccountError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn a_passwd_path_that_cannot_be_read_is_an_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(matches!(
+            lookup(dir.path(), "rk-web"),
+            Err(AccountError::Io(_))
+        ));
         assert!(matches!(
             lookup(&dir.path().join("none"), "rk-web"),
             Err(AccountError::Io(_))

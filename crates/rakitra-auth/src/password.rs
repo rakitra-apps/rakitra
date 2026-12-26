@@ -3,8 +3,8 @@
 //!
 //! A stored hash is 49 bytes: a version byte, a 16-byte random salt and a
 //! 32-byte Argon2id tag of the password's NFKC form. Version 1 means NFKC
-//! and m = 12 MiB, t = 3, p = 1, the parameters chosen for rakitrad's 25 MB
-//! budget (owner decision 2026-12-11). No hash was stored before NFKC came
+//! and m = 12 MiB, t = 3, p = 1, the parameters chosen for rakitrad's RAM
+//! budget, then 25 MB (owner decision 2026-12-11). No hash was stored before NFKC came
 //! in (step 2.1b; accounts arrive in 2.1c), so version 1 has only ever
 //! meant this. The parameters are not stored, so bytes changed outside
 //! Rakitra can never make a verification take more memory or time.

@@ -1,5 +1,5 @@
 //! Standard base64 (RFC 4648 section 4), decoding only: the TSIG secrets
-//! that BIND, Knot and PowerDNS print are written in it.
+//! that BIND, Knot and `PowerDNS` print are written in it.
 
 /// The decoded bytes, or `None` for text that is not canonical base64:
 /// a character outside the alphabet, bad padding, or a length that is not
@@ -10,16 +10,16 @@ pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
     if text.is_empty() || !text.len().is_multiple_of(4) {
         return None;
     }
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let chunks = text.chunks_exact(4);
+    let mut out = Vec::with_capacity(text.len().saturating_div(4).saturating_mul(3));
+    let (chunks, _) = text.as_chunks::<4>();
     let last = chunks.len().checked_sub(1)?;
-    for (index, chunk) in chunks.enumerate() {
+    for (index, chunk) in chunks.iter().enumerate() {
         let mut bits = 0_u32;
         let mut pad = 0_usize;
         for &byte in chunk {
             bits <<= 6;
             if byte == b'=' {
-                pad += 1;
+                pad = pad.saturating_add(1);
             } else {
                 // Data after padding is not canonical.
                 if pad > 0 {
@@ -33,23 +33,28 @@ pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
         }
         let bytes = bits.to_be_bytes();
         out.extend_from_slice(bytes.get(1..4_usize.checked_sub(pad)?)?);
-        // The unused bits of the last symbol must be zero.
-        if pad > 0 && bits & ((1 << (pad * 2)) - 1) != 0 {
+        // The unused bits of the last symbol, just above the padding's own
+        // zero bits, must be zero: two bits for one `=`, four for two.
+        let unused = match pad {
+            1 => 0x0000_00C0,
+            2 => 0x0000_F000,
+            _ => 0,
+        };
+        if bits & unused != 0 {
             return None;
         }
     }
     Some(out)
 }
 
+const STANDARD_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
 fn value(byte: u8) -> Option<u8> {
-    match byte {
-        b'A'..=b'Z' => Some(byte - b'A'),
-        b'a'..=b'z' => Some(byte - b'a' + 26),
-        b'0'..=b'9' => Some(byte - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    }
+    let index = STANDARD_ALPHABET
+        .iter()
+        .position(|&symbol| symbol == byte)?;
+    u8::try_from(index).ok()
 }
 
 const URL_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -59,10 +64,8 @@ const URL_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst
 pub(crate) fn encode_url(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
     for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk.first().copied().unwrap_or(0));
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let bits = (b0 << 16) | (b1 << 8) | b2;
+        let byte = |at: usize| chunk.get(at).copied().unwrap_or(0);
+        let bits = u32::from_be_bytes([0, byte(0), byte(1), byte(2)]);
         let symbols = chunk.len().saturating_add(1);
         for index in 0..symbols {
             let shift = 18_u32.saturating_sub(u32::try_from(index).unwrap_or(0).saturating_mul(6));
@@ -117,6 +120,8 @@ mod tests {
             "Zm9=",
             "Zm 9v",
             "Zm9_",
+            "Zm9vY",
+            "Zg==Zm9v",
             "Zm9\u{e9}",
         ] {
             assert_eq!(decode(text), None, "{text:?}");

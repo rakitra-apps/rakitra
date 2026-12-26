@@ -1229,3 +1229,25 @@ async fn the_panel_domain_counts_against_the_domain_limit() {
         "{full:?}"
     );
 }
+
+#[tokio::test]
+async fn removing_a_worker_drops_what_it_still_had_to_clean_up() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let worker =
+        f.db.add_server(&owner(), &server_name("worker"), ServerRole::Worker)
+            .await
+            .unwrap();
+    let app =
+        f.db.create_app(&owner(), &new_app(&t.environment, &worker, "api"))
+            .await
+            .unwrap();
+    f.db.delete_app(&owner(), app.id).await.unwrap();
+    let waiting = f.db.app_cleanups().await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].server_id, Some(worker.id));
+
+    f.db.remove_server(&owner(), worker.id).await.unwrap();
+
+    assert_eq!(f.db.app_cleanups().await.unwrap(), []);
+}

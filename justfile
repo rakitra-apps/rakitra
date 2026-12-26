@@ -108,7 +108,8 @@ build arch=`uname -m`:
     cargo build --locked --profile release-helper -p rakitra-helper --target {{arch}}-unknown-linux-musl
     cargo build --locked --release -p rakitra-proxy --target {{arch}}-unknown-linux-musl
     cargo build --locked --release -p rakitra --target {{arch}}-unknown-linux-musl
-    for bin in target/{{arch}}-unknown-linux-musl/release/rakitrad target/{{arch}}-unknown-linux-musl/release-helper/rakitra-helper target/{{arch}}-unknown-linux-musl/release/rakitra-proxy target/{{arch}}-unknown-linux-musl/release/rakitra; do \
+    cargo build --locked --release -p rakitra-run --target {{arch}}-unknown-linux-musl
+    for bin in target/{{arch}}-unknown-linux-musl/release/rakitrad target/{{arch}}-unknown-linux-musl/release-helper/rakitra-helper target/{{arch}}-unknown-linux-musl/release/rakitra-proxy target/{{arch}}-unknown-linux-musl/release/rakitra target/{{arch}}-unknown-linux-musl/release/rakitra-run; do \
         if readelf --program-headers --wide "$bin" | grep -q INTERP; then \
             echo "$bin is not static: it needs a program interpreter"; exit 1; \
         fi; \
@@ -159,7 +160,6 @@ h2spec:
 # The binaries the system tests run in the VM: those that ship, and the
 # test app the deploy scenario deploys, also static.
 system-build: (build "x86_64")
-    cargo build --locked --release -p rakitra-run --target x86_64-unknown-linux-musl
     cargo build --locked --release -p rakitra-vm --bin rakitra-vm-app --target x86_64-unknown-linux-musl
     if readelf --program-headers --wide target/x86_64-unknown-linux-musl/release/rakitra-vm-app | grep -q INTERP; then \
         echo "rakitra-vm-app is not static: it needs a program interpreter"; exit 1; \

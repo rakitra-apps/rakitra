@@ -187,6 +187,7 @@ async fn rest(mut stream: UnixStream) -> String {
 
 #[tokio::test]
 async fn a_read_shows_the_last_entries_and_where_to_go_on() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(BRIEF).await;
     script(&f, [Ok(page(&["one", "two"], Some("s=1;i=2")))]);
     let answer = f.send("GET", &logs_of(&id, ""), &[auth], None).await;
@@ -202,6 +203,7 @@ async fn a_read_shows_the_last_entries_and_where_to_go_on() {
 
 #[tokio::test]
 async fn a_read_takes_a_count_and_an_escaped_cursor() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(BRIEF).await;
     script(&f, [Ok(page(&[], None))]);
     let answer = f
@@ -235,6 +237,7 @@ async fn a_read_takes_a_count_and_an_escaped_cursor() {
 
 #[tokio::test]
 async fn a_bad_query_is_refused_before_any_read() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(BRIEF).await;
     for query in [
         "?lines=0",
@@ -270,6 +273,7 @@ async fn a_bad_query_is_refused_before_any_read() {
 
 #[tokio::test]
 async fn an_unknown_app_has_no_log() {
+    rakitra_testkit::log::init();
     let (f, _, auth) = served(BRIEF).await;
     let other = AppId::generate().to_string();
     for target in [logs_of(&other, ""), stream_of(&other, "")] {
@@ -284,6 +288,7 @@ async fn an_unknown_app_has_no_log() {
 
 #[tokio::test]
 async fn without_a_runtime_the_log_is_unavailable() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served_at(false, settings(), BRIEF).await;
     for target in [logs_of(&id, ""), stream_of(&id, "")] {
         let answer = f
@@ -296,6 +301,7 @@ async fn without_a_runtime_the_log_is_unavailable() {
 
 #[tokio::test]
 async fn a_refused_read_answers_by_its_cause() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(BRIEF).await;
     let cases = [
         (HelperFailure::InUse, "", ErrorCode::Unavailable),
@@ -329,6 +335,7 @@ async fn a_refused_read_answers_by_its_cause() {
 
 #[tokio::test]
 async fn a_stream_sends_the_log_as_events_until_it_is_old() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(BRIEF).await;
     script(
         &f,
@@ -376,6 +383,7 @@ async fn a_stream_sends_the_log_as_events_until_it_is_old() {
 
 #[tokio::test]
 async fn a_quiet_stream_sends_a_comment_now_and_then() {
+    rakitra_testkit::log::init();
     let timing = LogTiming {
         poll: ms(10),
         keep_alive: ms(40),
@@ -392,6 +400,7 @@ async fn a_quiet_stream_sends_a_comment_now_and_then() {
 
 #[tokio::test]
 async fn a_stream_goes_on_after_a_comment() {
+    rakitra_testkit::log::init();
     let timing = LogTiming {
         poll: ms(10),
         keep_alive: ms(40),
@@ -414,6 +423,7 @@ async fn a_stream_goes_on_after_a_comment() {
 
 #[tokio::test]
 async fn a_comment_waits_for_a_quiet_keep_alive() {
+    rakitra_testkit::log::init();
     let timing = LogTiming {
         poll: ms(10),
         keep_alive: ms(250),
@@ -430,6 +440,7 @@ async fn a_comment_waits_for_a_quiet_keep_alive() {
 
 #[tokio::test]
 async fn a_cursor_header_goes_before_the_query() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(BRIEF).await;
     // The first read finds no cursor, so the next goes on from the asked
     // one; then a read without a cursor keeps the last.
@@ -462,6 +473,7 @@ async fn a_cursor_header_goes_before_the_query() {
 
 #[tokio::test]
 async fn a_bad_stream_request_is_refused() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(BRIEF).await;
     let cases: [(&str, &[(&str, &str)]); 5] = [
         ("?lines=5", &[]),
@@ -486,6 +498,7 @@ async fn a_bad_stream_request_is_refused() {
 
 #[tokio::test]
 async fn a_busy_helper_skips_a_read_and_a_failed_one_ends_the_stream() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(LASTING).await;
     script(
         &f,
@@ -514,6 +527,7 @@ async fn a_busy_helper_skips_a_read_and_a_failed_one_ends_the_stream() {
 
 #[tokio::test]
 async fn a_stream_ends_with_an_idle_session() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(LASTING).await;
     let (stream, head) = open(&f, &stream_of(&id, ""), std::slice::from_ref(&auth)).await;
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
@@ -530,6 +544,7 @@ async fn a_stream_ends_with_an_idle_session() {
 
 #[tokio::test]
 async fn a_stream_ends_with_a_signed_out_session() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(LASTING).await;
     let (stream, _) = open(&f, &stream_of(&id, ""), std::slice::from_ref(&auth)).await;
     let answer = f
@@ -544,6 +559,7 @@ async fn a_stream_ends_with_a_signed_out_session() {
 
 #[tokio::test]
 async fn a_stream_ends_when_its_session_cannot_be_read() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(LASTING).await;
     let (stream, _) = open(&f, &stream_of(&id, ""), &[auth]).await;
     f.app.database.clone().close().await.unwrap();
@@ -552,6 +568,7 @@ async fn a_stream_ends_when_its_session_cannot_be_read() {
 
 #[tokio::test]
 async fn a_stream_ends_with_its_app() {
+    rakitra_testkit::log::init();
     let (f, id, auth) = served(LASTING).await;
     let (stream, _) = open(&f, &stream_of(&id, ""), &[auth]).await;
     let actor = Actor::new("owner", "socket").unwrap();
@@ -568,6 +585,7 @@ async fn a_stream_ends_with_its_app() {
 
 #[tokio::test]
 async fn a_stream_ends_when_its_client_stops_reading() {
+    rakitra_testkit::log::init();
     let timing = LogTiming {
         poll: ms(10),
         keep_alive: ms(200),
@@ -588,6 +606,7 @@ async fn a_stream_ends_when_its_client_stops_reading() {
 
 #[tokio::test]
 async fn at_most_four_streams_are_open_at_once() {
+    rakitra_testkit::log::init();
     let wide = Settings {
         max_connections: 8,
         ..settings()
@@ -631,6 +650,7 @@ async fn at_most_four_streams_are_open_at_once() {
 
 #[tokio::test]
 async fn a_stream_outlives_its_connection_deadline() {
+    rakitra_testkit::log::init();
     // Long enough for a sign-in to hash its password.
     let short = Settings {
         connection_timeout: Duration::from_secs(2),
@@ -651,6 +671,7 @@ async fn a_stream_outlives_its_connection_deadline() {
 
 #[test]
 fn escapes_are_decoded_strictly() {
+    rakitra_testkit::log::init();
     assert_eq!(unescape("s%3D1%3bi%3D2").as_deref(), Some("s=1;i=2"));
     assert_eq!(unescape("plain").as_deref(), Some("plain"));
     assert_eq!(unescape("").as_deref(), Some(""));
@@ -662,6 +683,7 @@ fn escapes_are_decoded_strictly() {
 
 #[test]
 fn a_query_asks_for_the_last_lines_by_default() {
+    rakitra_testkit::log::init();
     let default = LogQuery {
         after: None,
         lines: LogLines::DEFAULT,
@@ -685,6 +707,7 @@ fn a_query_asks_for_the_last_lines_by_default() {
 
 #[test]
 fn an_entry_cannot_break_out_of_its_event() {
+    rakitra_testkit::log::init();
     let mut text = String::new();
     let hostile = entry("a\n\nevent: admin\r\ndata: x\nid: evil");
     event(&mut text, &hostile, None);
@@ -696,6 +719,7 @@ fn an_entry_cannot_break_out_of_its_event() {
 
 #[test]
 fn streams_keep_the_pace_adr_0015_sets() {
+    rakitra_testkit::log::init();
     assert_eq!(
         LogTiming::default(),
         LogTiming {

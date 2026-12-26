@@ -98,7 +98,7 @@ Pilihan A2, B2, C2, dan D2, dengan aturan berikut.
 
 ### Config terakhir di disk
 
-- File `routes.json` di `--state-dir` (default `/var/lib/rakitra-proxy`, milik `rakitra-proxy`, mode `0700`, dibuat unit service di 6.1; proxy membuatnya sendiri bila belum ada). Proxy menolak start kalau direktori itu bukan miliknya, dicapai lewat symlink, atau terbuka untuk grup atau user lain, dengan cek jalur yang sama seperti direktori socket. Isinya route table persis seperti di IPC, dengan mode `0600`.
+- File `routes.json` di `--state-dir` (default `/var/lib/rakitra-proxy/state`, milik `rakitra-proxy`, mode `0700`, di bawah induk `root:rakitra-proxy` `0750`, dibuat unit service di 6.1; proxy membuatnya sendiri bila belum ada). Proxy menolak start kalau direktori itu bukan miliknya, dicapai lewat symlink, atau terbuka untuk grup atau user lain, dengan cek jalur yang sama seperti direktori socket. Isinya route table persis seperti di IPC, dengan mode `0600`.
 - Ditulis sebelum table baru dipakai: file sementara di direktori yang sama, `fsync`, `rename`, lalu `fsync` direktori. Kalau penulisan gagal, table baru tetap tidak dipakai dan `rakitrad` mendapat `"failed"`. Proxy tidak pernah memakai table yang belum ada di disk. Satu-satunya selisih terjadi bila `fsync` direktori gagal setelah `rename`: file sudah berisi table baru sementara memori masih table lama. Karena itu, setelah penulisan gagal, table berikutnya selalu ditulis walau rutenya sama dengan table aktif, dan revisinya ikut dipakai, sehingga file dan memori kembali sama.
 - Saat start, proxy membaca file itu tanpa mengikuti symlink, menolak yang bukan file biasa milik proxy atau lebih besar dari 1 MiB, lalu memvalidasinya dengan parser yang sama.
 - File yang tidak ada berarti proxy belum punya table. File yang rusak dicatat sebagai error dan juga diperlakukan sebagai belum punya table, tanpa dihapus (supaya bisa diperiksa). Proxy tetap start, karena menolak start justru mematikan semua situs.
@@ -265,3 +265,9 @@ Keterbatasan:
 - Yang diukur adalah byte yang diterima kernel, bukan yang sudah dibaca pengunjung. Jawaban yang muat di buffer kernel dianggap terkirim, dan kernel yang mengurus sisanya setelah koneksi ditutup.
 - Client yang baru membaca jawaban setelah selesai mengirim body besar diputus bila app sudah menjawab lebih banyak daripada yang muat di buffer, dan client itu tidak membaca selama 60 detik.
 - WebSocket tidak terkena aturan ini; batasnya tetap 1 jam tanpa trafik dan 512 tunnel.
+
+## Tambahan 2026-12-25: induk state milik root
+
+Unit `rakitra-proxy` tidak bisa memakai `RestrictSUIDSGID=`: systemd lalu menjawab `openat2` dengan `ENOSYS`, padahal situs statis dibuka dengan `openat2`. Tanpa direktif itu, proxy yang sudah dikuasai penyerang bisa membuat file setuid di direktori state-nya, dan user lokal lain yang menjalankannya mendapat uid `rakitra-proxy` (termasuk private key TLS). Karena itu state dipindah ke `/var/lib/rakitra-proxy/state`, dan induknya milik `root:rakitra-proxy` mode `0750`: user lain tidak bisa masuk, dan proxy tidak bisa mengubah mode induknya. System test `units` memeriksa kedua mode itu.
+
+Yang tidak tercakup: di OpenRC tidak ada sandbox, jadi proxy yang dikuasai masih bisa menulis file setuid di `/tmp` atau `/var/tmp`, seperti service lain tanpa sandbox.

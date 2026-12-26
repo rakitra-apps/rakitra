@@ -1,5 +1,5 @@
 //! The universal provider: RFC 2136 dynamic updates signed with TSIG
-//! (RFC 8945) against BIND, Knot, PowerDNS or any server that speaks them
+//! (RFC 8945) against BIND, Knot, `PowerDNS` or any server that speaks them
 //! (ADR 0042).
 
 use std::net::SocketAddr;
@@ -163,8 +163,8 @@ impl Rfc2136 {
             .ok_or(DnsError::Rejected)?;
         let mut wire = message;
         // ARCOUNT counts the TSIG record.
-        if let Some(count) = wire.get_mut(10..12) {
-            count.copy_from_slice(&1_u16.to_be_bytes());
+        for (to, from) in wire.iter_mut().skip(10).zip(1_u16.to_be_bytes()) {
+            *to = from;
         }
         wire.extend_from_slice(&record);
         // TCP: an update is not sent twice by a lost datagram.
@@ -181,9 +181,10 @@ impl Rfc2136 {
     /// What the answer says, after it is shown to come from the server
     /// that holds the key.
     fn outcome(&self, answer: &[u8], id: u16, mac: &[u8], now: u64) -> Result<(), DnsError> {
-        let header = answer.get(..12).ok_or(DnsError::Unavailable)?;
-        let answered = u16::from_be_bytes([header[0], header[1]]);
-        let flags = u16::from_be_bytes([header[2], header[3]]);
+        let &[id0, id1, flags0, flags1, ..] =
+            answer.first_chunk::<12>().ok_or(DnsError::Unavailable)?;
+        let answered = u16::from_be_bytes([id0, id1]);
+        let flags = u16::from_be_bytes([flags0, flags1]);
         if answered != id || flags & 0x8000 == 0 || (flags >> 11) & 0xF != 5 {
             return Err(DnsError::Unavailable);
         }
@@ -302,4 +303,5 @@ impl DnsProvider for Rfc2136 {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests;

@@ -11,6 +11,8 @@ command_user="rakitrad:rakitrad"
 umask=0077
 respawn_delay=2
 respawn_max=0
+# No core dumps: a dump would hold keys and secrets in the clear.
+rc_ulimit="-c 0"
 
 depend() {
 	need net rakitra-helper

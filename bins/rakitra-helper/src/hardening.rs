@@ -45,16 +45,16 @@ pub(crate) struct HostPaths {
     pub(crate) fstab: PathBuf,
     /// The program of automatic updates, which must be installed.
     pub(crate) unattended: PathBuf,
-    /// OpenRC: the script `crond` runs daily for automatic updates,
+    /// `OpenRC`: the script `crond` runs daily for automatic updates,
     /// `/etc/periodic/daily/rakitra-security-updates`.
     pub(crate) periodic: PathBuf,
-    /// OpenRC: the program that runs the daily scripts, `/usr/sbin/crond`,
+    /// `OpenRC`: the program that runs the daily scripts, `/usr/sbin/crond`,
     /// which must be installed.
     pub(crate) crond: PathBuf,
-    /// OpenRC: the script that puts the old firewall rules back,
+    /// `OpenRC`: the script that puts the old firewall rules back,
     /// `/run/rakitra/firewall-revert.sh`.
     pub(crate) revert_script: PathBuf,
-    /// OpenRC: the pid file of that script while it waits,
+    /// `OpenRC`: the pid file of that script while it waits,
     /// `/run/rakitra/firewall-revert.pid`.
     pub(crate) revert_pid: PathBuf,
 }
@@ -84,16 +84,16 @@ const REVERT_TIMER: &str = "rakitra-firewall-revert.timer";
 /// The unit that loads the saved rules at boot.
 const BOOT_UNIT: &str = "rakitra-firewall.service";
 
-/// The OpenRC script that does the same.
+/// The `OpenRC` script that does the same.
 const OPENRC_FIREWALL: &str = "rakitra-firewall";
 
-/// OpenRC's program that starts a process in the background and keeps its pid.
+/// `OpenRC`'s program that starts a process in the background and keeps its pid.
 const START_STOP_DAEMON: &str = "/sbin/start-stop-daemon";
 
-/// The shell that runs the way back under OpenRC: it runs one fixed script.
+/// The shell that runs the way back under `OpenRC`: it runs one fixed script.
 const SH: &str = "/bin/sh";
 
-/// The script `crond` runs every day under OpenRC (Alpine has no
+/// The script `crond` runs every day under `OpenRC` (Alpine has no
 /// `unattended-upgrades`). `apk` has no security-only upgrade: every package
 /// is brought to the version of its release branch.
 const PERIODIC_SCRIPT: &str = "\
@@ -168,6 +168,7 @@ table inet rakitra {{
 \t\tct state established,related accept
 \t\ttcp dport {first}-{last} drop
 \t\tmeta l4proto ipv6-icmp accept
+\t\tip6 saddr fe80::/10 udp dport 546 accept
 \t\ticmp type echo-request limit rate 10/second accept
 \t\ttcp dport {{ 80, 443, {ssh} }} accept
 \t}}
@@ -260,7 +261,7 @@ async fn cancel_revert<R: Runner>(system: &System<R>) -> Result<(), RunError> {
 }
 
 /// Schedules `nft args` to run in [`FIREWALL_CONFIRM_WINDOW`], so that it
-/// happens even if the helper dies. systemd: a transient timer. OpenRC: a
+/// happens even if the helper dies. systemd: a transient timer. `OpenRC`: a
 /// fixed script, started in the background by `start-stop-daemon`.
 async fn schedule_revert<R: Runner>(
     system: &System<R>,
@@ -383,6 +384,15 @@ async fn load<R: Runner>(system: &System<R>, saved: &Path, pending: &Path) -> Re
     Ok(())
 }
 
+/// Flushes the directory of `path`, so a rename into it survives a crash.
+fn sync_parent(path: &Path) -> Result<(), Failure> {
+    path.parent().map_or(Ok(()), |dir| {
+        std::fs::File::open(dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(Failure::io_with("flushing", dir))
+    })
+}
+
 /// Saves the rules that are on probation and cancels the way back.
 pub(crate) async fn confirm_firewall<R: Runner>(system: &System<R>) -> Result<(), Failure> {
     let saved = system.paths.host.firewall.clone();
@@ -397,10 +407,7 @@ pub(crate) async fn confirm_firewall<R: Runner>(system: &System<R>) -> Result<()
         let (saved, pending) = (saved.clone(), pending.clone());
         blocking(move || {
             std::fs::rename(&pending, &saved).map_err(Failure::io_with("renaming over", &saved))?;
-            match saved.parent().map(std::fs::File::open) {
-                Some(Ok(dir)) => dir.sync_all().map_err(Failure::io_with("flushing", &saved)),
-                _ => Ok(()),
-            }
+            sync_parent(&saved)
         })
         .await?;
     }
@@ -451,7 +458,7 @@ async fn sysctl<R: Runner>(system: &System<R>) -> Result<(), Failure> {
         .map_err(|error| Failure::run("sysctl -p", &error))
 }
 
-/// OpenRC: a daily `apk upgrade` through `crond`, which is made sure to run.
+/// `OpenRC`: a daily `apk upgrade` through `crond`, which is made sure to run.
 async fn auto_updates_openrc<R: Runner>(system: &System<R>) -> Result<(), Failure> {
     if !exists(system.paths.host.crond.clone()).await? {
         return Err(Failure::new(
@@ -727,6 +734,8 @@ mod tests {
 
         assert!(rules.contains("policy drop;"));
         assert!(rules.contains("tcp dport { 80, 443, 2222 } accept"));
+        // Without the DHCPv6 answers a host loses its address when the lease ends.
+        assert!(rules.contains("ip6 saddr fe80::/10 udp dport 546 accept"));
         // The apps' ports are dropped before any accept can reach them, and
         // the loopback is accepted before that.
         let lo = rules.find("iif \"lo\" accept").unwrap();
@@ -1204,6 +1213,321 @@ mod tests {
         );
     }
 
+    fn openrc() -> Fixture {
+        let mut fixture = Fixture::new();
+        fixture.system.init = Init::OpenRc;
+        fixture
+    }
+
+    fn with_firewall_window(fixture: Fixture) -> Fixture {
+        fixture.runner().fail_next(TIMER, Some(3));
+        fixture
+    }
+
+    fn pending_rules(fixture: Fixture) -> Fixture {
+        let pending = pending_path(&fixture.system.paths.host.firewall);
+        std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+        std::fs::write(&pending, "rules").unwrap();
+        fixture
+    }
+
+    fn saved_rules(fixture: Fixture) -> Fixture {
+        std::fs::write(&fixture.system.paths.host.firewall, "old").unwrap();
+        with_firewall_window(fixture)
+    }
+
+    fn openrc_window() -> Fixture {
+        let fixture = openrc();
+        fixture
+            .runner()
+            .fail_next("/sbin/start-stop-daemon", Some(3));
+        fixture
+    }
+
+    fn with_login() -> Fixture {
+        let fixture = Fixture::new();
+        login(&fixture, 1000, "/bin/bash", Some("ssh-ed25519 AAAA me\n"));
+        fixture
+    }
+
+    fn openrc_login() -> Fixture {
+        let mut fixture = with_login();
+        fixture.system.init = Init::OpenRc;
+        fixture
+    }
+
+    fn with_unattended() -> Fixture {
+        let fixture = Fixture::new();
+        std::fs::write(&fixture.system.paths.host.unattended, "").unwrap();
+        fixture
+    }
+
+    fn with_crond() -> Fixture {
+        let fixture = openrc();
+        std::fs::write(&fixture.system.paths.host.crond, "").unwrap();
+        fixture.runner().fail_next("/sbin/rc-service", Some(3));
+        fixture
+    }
+
+    fn with_fstab() -> Fixture {
+        let fixture = Fixture::new();
+        std::fs::write(
+            &fixture.system.paths.host.fstab,
+            "UUID=x / ext4 defaults 0 1",
+        )
+        .unwrap();
+        fixture
+    }
+
+    /// A request goes through the same steps on a clean run and when any
+    /// one command fails to start, exits with a code or times out: it
+    /// stops with an answer, never with `Done`, except for the commands
+    /// that only ask a question the request is built to hear "no" to.
+    #[tokio::test]
+    async fn a_failing_command_stops_every_step_that_depends_on_it() {
+        type Case = (
+            &'static str,
+            Box<dyn Fn() -> Fixture>,
+            HelperRequest,
+            Option<&'static str>,
+        );
+        let step = |step| harden_request(step);
+        let cases: Vec<Case> = vec![
+            (
+                "apply",
+                Box::new(|| with_firewall_window(Fixture::new())),
+                apply(22),
+                Some("is-active"),
+            ),
+            (
+                "apply-saved",
+                Box::new(|| saved_rules(Fixture::new())),
+                apply(22),
+                Some("is-active"),
+            ),
+            (
+                "apply-openrc",
+                Box::new(openrc_window),
+                apply(22),
+                Some("--status"),
+            ),
+            (
+                "confirm",
+                Box::new(|| pending_rules(Fixture::new())),
+                HelperRequest::ConfirmFirewall,
+                None,
+            ),
+            (
+                "confirm-openrc",
+                Box::new(|| pending_rules(openrc())),
+                HelperRequest::ConfirmFirewall,
+                None,
+            ),
+            (
+                "sysctl",
+                Box::new(Fixture::new),
+                step(HardenStep::Sysctl),
+                None,
+            ),
+            (
+                "sysctl-openrc",
+                Box::new(openrc),
+                step(HardenStep::Sysctl),
+                None,
+            ),
+            (
+                "updates",
+                Box::new(with_unattended),
+                step(HardenStep::AutoUpdates),
+                None,
+            ),
+            (
+                "updates-openrc",
+                Box::new(with_crond),
+                step(HardenStep::AutoUpdates),
+                Some("crond status"),
+            ),
+            ("swap", Box::new(with_fstab), step(HardenStep::Swap), None),
+            ("ssh", Box::new(with_login), step(HardenStep::Ssh), None),
+            (
+                "ssh-openrc",
+                Box::new(openrc_login),
+                step(HardenStep::Ssh),
+                None,
+            ),
+        ];
+        for (name, setup, request, question) in cases {
+            let (clean, walked) = Fixture::walk(setup, &request).await;
+            assert_eq!(clean, HelperResponse::Done, "{name}");
+            assert!(!walked.is_empty(), "{name}");
+            for (line, response) in walked {
+                let asks = question.is_some_and(|q| line.contains(q));
+                assert_eq!(
+                    response == HelperResponse::Done,
+                    asks,
+                    "{name}: {line}: {response:?}"
+                );
+            }
+        }
+    }
+
+    /// A path below a regular file: every look at it fails with an error
+    /// that is not "not found".
+    fn below_a_file(fixture: &Fixture) -> PathBuf {
+        let file = fixture.dir.path().join("a-file");
+        std::fs::write(&file, "").unwrap();
+        file.join("below")
+    }
+
+    #[tokio::test]
+    async fn a_path_that_cannot_be_looked_at_is_an_error_not_an_absence() {
+        let mut fixture = Fixture::new();
+        let path = below_a_file(&fixture);
+
+        let error = exists(path.clone()).await.unwrap_err();
+        assert!(error.detail.contains("looking at"), "{error:?}");
+
+        fixture.system.paths.host.sshd.clone_from(&path);
+        login(&fixture, 1000, "/bin/bash", Some("ssh-ed25519 AAAA me\n"));
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+        assert_eq!(response, failed(HelperFailure::Io));
+        assert_eq!(fixture.ran(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_path_without_a_directory_or_name_is_refused_everywhere() {
+        let root = Path::new("/");
+        let error = write_text(root, String::new(), 0o600).await.unwrap_err();
+        assert!(error.detail.contains("no directory or name"), "{error:?}");
+        // Taking a file back that has no place is a no-op.
+        restore(root, Some(b"old".to_vec())).await.unwrap();
+        // A file that was not there and is not now cannot be removed.
+        let fixture = Fixture::new();
+        let missing = fixture.dir.path().join("none");
+        restore(&missing, None).await.unwrap_err();
+        let below = below_a_file(&fixture);
+        let error = write_text(&below, String::new(), 0o600).await.unwrap_err();
+        assert!(error.detail.contains("creating"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn fstab_is_made_read_and_appended_to_whatever_it_holds() {
+        for (before, expected) in [
+            (None, "SWAP none swap sw 0 0\n"),
+            (Some("a\n"), "a\nSWAP none swap sw 0 0\n"),
+            (Some("a"), "a\nSWAP none swap sw 0 0\n"),
+        ] {
+            let fixture = Fixture::new();
+            let fstab = fixture.system.paths.host.fstab.clone();
+            if let Some(text) = before {
+                std::fs::write(&fstab, text).unwrap();
+            }
+            add_to_fstab(&fixture.system, PathBuf::from("SWAP"))
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&fstab).unwrap(), expected);
+        }
+        let mut fixture = Fixture::new();
+        fixture.system.paths.host.fstab = PathBuf::from("/");
+        let error = add_to_fstab(&fixture.system, PathBuf::from("SWAP"))
+            .await
+            .unwrap_err();
+        assert!(error.detail.contains("reading"), "{error:?}");
+        fixture.system.paths.host.fstab = PathBuf::new();
+        let error = add_to_fstab(&fixture.system, PathBuf::from("SWAP"))
+            .await
+            .unwrap_err();
+        assert!(error.detail.contains("no directory"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_swap_file_without_a_directory_is_made_where_it_is() {
+        let mut fixture = Fixture::new();
+        fixture.system.paths.host.swap = PathBuf::from("rakitra-test-swap-never-made");
+        std::fs::write(&fixture.system.paths.host.fstab, "").unwrap();
+        fixture.runner().fail_next("fallocate", Some(1));
+        let response = fixture.ask(harden_request(HardenStep::Swap)).await;
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+    }
+
+    #[tokio::test]
+    async fn a_way_back_that_cannot_be_stopped_does_not_hide_the_failed_load() {
+        let fixture = Fixture::new();
+        fixture.runner().fail_next(TIMER, Some(3));
+        fixture.runner().fail_next("nft -f", Some(1));
+        fixture.runner().fail_next(STOP, Some(1));
+
+        let response = fixture.ask(apply(22)).await;
+
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+    }
+
+    #[tokio::test]
+    async fn a_firewall_already_added_to_the_runlevel_is_not_added_again() {
+        let fixture = pending_rules(openrc());
+        let link = fixture.system.paths.runlevel.join(OPENRC_FIREWALL);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::write(link, "").unwrap();
+
+        let response = fixture.ask(HelperRequest::ConfirmFirewall).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert!(!fixture.ran().iter().any(|line| line.contains("rc-update")));
+    }
+
+    #[tokio::test]
+    async fn crond_that_runs_and_is_added_needs_neither_add_nor_start() {
+        let fixture = openrc();
+        std::fs::write(&fixture.system.paths.host.crond, "").unwrap();
+        let link = fixture.system.paths.runlevel.join("crond");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::write(link, "").unwrap();
+
+        let response = fixture.ask(harden_request(HardenStep::AutoUpdates)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert_eq!(fixture.ran(), ["/sbin/rc-service crond status"]);
+    }
+
+    #[tokio::test]
+    async fn only_real_logins_with_a_readable_key_file_count() {
+        let fixture = Fixture::new();
+        let home = |name: &str, keys: Option<&str>| {
+            let home = fixture.dir.path().join(name);
+            std::fs::create_dir_all(home.join(".ssh")).unwrap();
+            if let Some(keys) = keys {
+                std::fs::write(home.join(".ssh/authorized_keys"), keys).unwrap();
+            }
+            home
+        };
+        let unreadable = home("unreadable", Some("ssh-ed25519 AAAA me\n"));
+        std::fs::set_permissions(
+            unreadable.join(".ssh/authorized_keys"),
+            std::fs::Permissions::from_mode(0o0),
+        )
+        .unwrap();
+        let good = home("good", Some("ecdsa-sha2-nistp256 AAAA me\n"));
+        let relative = "rel";
+        fixture.passwd(&format!(
+            "short:x:1\nnobody:x:abc:1::{0}:/bin/bash\nrel:x:1000:1000::{relative}:/bin/bash\n\
+             u:x:1001:1001::{1}:/bin/bash\nroot:x:0:0::{2}:/bin/bash\n",
+            good.display(),
+            unreadable.display(),
+            good.display()
+        ));
+
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+    }
+
+    #[tokio::test]
+    async fn a_passwd_that_cannot_be_read_stops_the_ssh_step() {
+        let fixture = Fixture::new();
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+        assert_eq!(response, failed(HelperFailure::Io));
+    }
+
     #[tokio::test]
     async fn openrc_uses_the_paths_of_alpine() {
         let mut fixture = Fixture::new();
@@ -1229,5 +1553,38 @@ mod tests {
             pending_path(&host.firewall),
             Path::new("/etc/rakitra/firewall.nft.pending")
         );
+    }
+
+    #[tokio::test]
+    async fn a_key_far_down_a_long_authorized_keys_file_is_still_found() {
+        let fixture = Fixture::new();
+        // Past 2 KiB of comments, well inside the 64 KiB that are read.
+        let keys = format!("{}ssh-ed25519 AAAA me\n", "# note\n".repeat(400));
+        login(&fixture, 1000, "/bin/bash", Some(&keys));
+
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+    }
+
+    #[tokio::test]
+    async fn an_sshd_config_that_cannot_be_read_stops_the_ssh_step() {
+        let fixture = Fixture::new();
+        login(&fixture, 1000, "/bin/bash", Some("ssh-ed25519 AAAA me\n"));
+        // A directory where the file goes: reading it is an error, not absence.
+        std::fs::create_dir_all(&fixture.system.paths.host.sshd).unwrap();
+
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+        assert_eq!(response, failed(HelperFailure::Io));
+        assert!(fixture.ran().is_empty(), "{:?}", fixture.ran());
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_flushed_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        sync_parent(&dir.path().join("file")).unwrap();
+        assert!(sync_parent(&dir.path().join("gone/file")).is_err());
+        assert!(sync_parent(Path::new("/")).is_ok());
     }
 }

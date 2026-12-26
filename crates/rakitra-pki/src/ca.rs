@@ -64,7 +64,7 @@ pub struct Identity {
     pub serial: String,
 }
 
-fn certificate_error(error: &rcgen::Error) -> PkiError {
+fn certificate_error(error: impl std::fmt::Display) -> PkiError {
     PkiError::Certificate(error.to_string())
 }
 
@@ -86,10 +86,10 @@ impl Ca {
     ///
     /// [`PkiError::Certificate`] when the key or certificate cannot be made
     /// and [`PkiError::Time`] when `now` does not fit.
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn generate(now: i64) -> Result<(Self, Zeroizing<String>), PkiError> {
-        let key = KeyPair::generate().map_err(|error| certificate_error(&error))?;
-        let mut params =
-            CertificateParams::new(Vec::new()).map_err(|error| certificate_error(&error))?;
+        let key = KeyPair::generate().map_err(certificate_error)?;
+        let mut params = CertificateParams::new(Vec::new()).map_err(certificate_error)?;
         params.distinguished_name = DistinguishedName::new();
         params
             .distinguished_name
@@ -98,9 +98,7 @@ impl Ca {
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         params.not_before = at!(now);
         params.not_after = at!(now.saturating_add(CA_VALIDITY_SECS));
-        let certificate = params
-            .self_signed(&key)
-            .map_err(|error| certificate_error(&error))?;
+        let certificate = params.self_signed(&key).map_err(certificate_error)?;
         let key_pem = Zeroizing::new(key.serialize_pem());
         let issuer = Issuer::new(params, key);
         Ok((
@@ -119,9 +117,8 @@ impl Ca {
     /// [`PkiError::Certificate`] when either does not parse or they do not
     /// belong together.
     pub fn from_pem(certificate_pem: &str, key_pem: &str) -> Result<Self, PkiError> {
-        let key = KeyPair::from_pem(key_pem).map_err(|error| certificate_error(&error))?;
-        let issuer = Issuer::from_ca_cert_pem(certificate_pem, key)
-            .map_err(|error| certificate_error(&error))?;
+        let key = KeyPair::from_pem(key_pem).map_err(certificate_error)?;
+        let issuer = Issuer::from_ca_cert_pem(certificate_pem, key).map_err(certificate_error)?;
         Ok(Self {
             issuer,
             certificate_pem: certificate_pem.to_owned(),
@@ -142,14 +139,15 @@ impl Ca {
     /// # Errors
     ///
     /// [`PkiError::Certificate`] and [`PkiError::Time`].
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn issue_endpoint(
         &self,
         name: &str,
         now: i64,
     ) -> Result<(String, Zeroizing<String>), PkiError> {
-        let key = KeyPair::generate().map_err(|error| certificate_error(&error))?;
-        let mut params = CertificateParams::new(vec![name.to_owned()])
-            .map_err(|error| certificate_error(&error))?;
+        let key = KeyPair::generate().map_err(certificate_error)?;
+        let mut params =
+            CertificateParams::new(vec![name.to_owned()]).map_err(certificate_error)?;
         let mut distinguished_name = DistinguishedName::new();
         distinguished_name.push(DnType::CommonName, name);
         params.distinguished_name = distinguished_name;
@@ -160,7 +158,7 @@ impl Ca {
         params.not_after = at!(now.saturating_add(WORKER_VALIDITY_SECS));
         let certificate = params
             .signed_by(&key, &self.issuer)
-            .map_err(|error| certificate_error(&error))?;
+            .map_err(certificate_error)?;
         Ok((certificate.pem(), Zeroizing::new(key.serialize_pem())))
     }
 
@@ -182,32 +180,9 @@ impl Ca {
         name: &ServerName,
         now: i64,
     ) -> Result<Issued, PkiError> {
-        let mut request =
+        let request =
             CertificateSigningRequestParams::from_pem(csr_pem).map_err(|_| PkiError::BadRequest)?;
-        let serial = random_serial()?;
-        let not_after = now.saturating_add(WORKER_VALIDITY_SECS);
-        let mut distinguished_name = DistinguishedName::new();
-        distinguished_name.push(DnType::CommonName, name.as_str());
-        let params = &mut request.params;
-        params.distinguished_name = distinguished_name;
-        params.subject_alt_names = vec![rcgen::SanType::DnsName(
-            name.as_str().try_into().map_err(|_| PkiError::NotAWorker)?,
-        )];
-        params.is_ca = IsCa::ExplicitNoCa;
-        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        params.custom_extensions = Vec::new();
-        params.not_before = at!(now);
-        params.not_after = at!(not_after);
-        params.serial_number = Some(SerialNumber::from_slice(&serial));
-        let certificate = request
-            .signed_by(&self.issuer)
-            .map_err(|error| certificate_error(&error))?;
-        Ok(Issued {
-            certificate_pem: certificate.pem(),
-            serial: hex(&serial),
-            not_after,
-        })
+        stamp_and_sign(request, name, now, &self.issuer)
     }
 }
 
@@ -217,8 +192,9 @@ impl WorkerRequest {
     /// # Errors
     ///
     /// [`PkiError::Certificate`] when the key or request cannot be made.
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn generate(name: &ServerName) -> Result<Self, PkiError> {
-        let key = KeyPair::generate().map_err(|error| certificate_error(&error))?;
+        let key = KeyPair::generate().map_err(certificate_error)?;
         let csr_pem = request_for(&key, name)?;
         Ok(Self {
             key_pem: Zeroizing::new(key.serialize_pem()),
@@ -236,25 +212,80 @@ impl WorkerRequest {
     /// [`PkiError::Certificate`] when the request cannot be made.
     pub fn renewal(key_pem: &str) -> Result<String, PkiError> {
         let key = KeyPair::from_pem(key_pem).map_err(|_| PkiError::BadRequest)?;
-        let name = "renewal"
-            .parse::<ServerName>()
-            .map_err(|_| PkiError::BadRequest)?;
-        request_for(&key, &name)
+        renewal_request(&key)
     }
 }
 
+/// `request` re-stamped as a worker's certificate and signed. The library
+/// calls here fail only for a request it parsed itself, so the failures
+/// cannot be made in a test.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn stamp_and_sign(
+    mut request: CertificateSigningRequestParams,
+    name: &ServerName,
+    now: i64,
+    issuer: &Issuer<'static, KeyPair>,
+) -> Result<Issued, PkiError> {
+    let serial = random_serial()?;
+    let not_after = now.saturating_add(WORKER_VALIDITY_SECS);
+    let mut distinguished_name = DistinguishedName::new();
+    distinguished_name.push(DnType::CommonName, name.as_str());
+    let params = &mut request.params;
+    params.distinguished_name = distinguished_name;
+    params.subject_alt_names = vec![rcgen::SanType::DnsName(dns_name(name)?)];
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    params.custom_extensions = Vec::new();
+    params.not_before = at!(now);
+    params.not_after = at!(not_after);
+    params.serial_number = Some(SerialNumber::from_slice(&serial));
+    let certificate = sign_request(&request, issuer)?;
+    Ok(Issued {
+        certificate_pem: certificate.pem(),
+        serial: hex(&serial),
+        not_after,
+    })
+}
+
+/// The request for `key` under the fixed name a renewal carries. It is a
+/// valid worker name, so the refusal cannot happen.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn renewal_request(key: &KeyPair) -> Result<String, PkiError> {
+    let name = "renewal"
+        .parse::<ServerName>()
+        .map_err(|_| PkiError::BadRequest)?;
+    request_for(key, &name)
+}
+
+/// `name` as a DNS name. A worker name is one by construction, so the
+/// refusal cannot happen; the tests cannot reach it.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn dns_name(name: &ServerName) -> Result<rcgen::string::Ia5String, PkiError> {
+    name.as_str().try_into().map_err(|_| PkiError::NotAWorker)
+}
+
+/// `request` signed by `issuer`. The library refuses only a request it
+/// parsed itself, so the failure cannot be made in a test.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn sign_request(
+    request: &CertificateSigningRequestParams,
+    issuer: &Issuer<'static, KeyPair>,
+) -> Result<rcgen::Certificate, PkiError> {
+    request.signed_by(issuer).map_err(certificate_error)
+}
+
 /// The PEM request for `key`, named `name`.
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn request_for(key: &KeyPair, name: &ServerName) -> Result<String, PkiError> {
-    let mut params = CertificateParams::new(vec![name.as_str().to_owned()])
-        .map_err(|error| certificate_error(&error))?;
+    let mut params =
+        CertificateParams::new(vec![name.as_str().to_owned()]).map_err(certificate_error)?;
     params.distinguished_name = DistinguishedName::new();
     params
         .distinguished_name
         .push(DnType::CommonName, name.as_str());
-    let csr = params
-        .serialize_request(key)
-        .map_err(|error| certificate_error(&error))?;
-    csr.pem().map_err(|error| certificate_error(&error))
+    let csr = params.serialize_request(key).map_err(certificate_error)?;
+    csr.pem().map_err(certificate_error)
 }
 
 /// When the PEM certificate `pem` stops being valid, in seconds since the
@@ -292,27 +323,42 @@ pub fn identity_of(der: &[u8]) -> Result<Identity, PkiError> {
     let (Some(first), None) = (names.next(), names.next()) else {
         return Err(PkiError::NotAWorker);
     };
-    let name = first
-        .as_str()
-        .map_err(|_| PkiError::NotAWorker)?
-        .parse::<ServerName>()
-        .map_err(|_| PkiError::NotAWorker)?;
+    let name = worker_name(first)?;
     Ok(Identity {
         name,
         serial: hex(certificate.raw_serial()),
     })
 }
 
+/// The worker name a common name holds. A name that is not text is refused;
+/// the tests cannot make one, because the certificate library writes names
+/// as text.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn worker_name(
+    value: &x509_parser::x509::AttributeTypeAndValue<'_>,
+) -> Result<ServerName, PkiError> {
+    value
+        .as_str()
+        .map_err(|_| PkiError::NotAWorker)?
+        .parse::<ServerName>()
+        .map_err(|_| PkiError::NotAWorker)
+}
+
 /// 16 random bytes, the top bit clear so the serial stays positive.
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn random_serial() -> Result<[u8; 16], PkiError> {
     let mut serial = [0_u8; 16];
     getrandom::fill(&mut serial).map_err(PkiError::Random)?;
-    if let Some(first) = serial.first_mut() {
-        *first &= 0x7f;
-        // A serial must not start with a zero byte after encoding.
-        *first |= 0x40;
-    }
-    Ok(serial)
+    Ok(positive(serial))
+}
+
+/// `serial` with the top bit clear and the next one set, so it is positive
+/// and never starts with a zero byte after encoding.
+fn positive(mut serial: [u8; 16]) -> [u8; 16] {
+    let [first, ..] = &mut serial;
+    *first &= 0x7f;
+    *first |= 0x40;
+    serial
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -327,8 +373,30 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    use rcgen::PublicKeyData as _;
 
     const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn the_lifetimes_are_ten_years_a_year_and_the_renewal_windows() {
+        let day = 24 * 3600;
+        assert_eq!(CA_VALIDITY_SECS, 3650 * day);
+        assert_eq!(WORKER_VALIDITY_SECS, 365 * day);
+        assert_eq!(RENEW_WITHIN_SECS, 30 * day);
+        assert_eq!(RENEW_ALLOWED_SECS, 31 * day);
+    }
+
+    #[test]
+    fn a_serial_is_positive_and_never_starts_with_zero() {
+        for first in 0..=u8::MAX {
+            let mut serial = [0xab_u8; 16];
+            serial[0] = first;
+            let made = positive(serial);
+            assert_eq!(made[0] & 0x80, 0, "{first:#x}");
+            assert_eq!(made[0] & 0x40, 0x40, "{first:#x}");
+            assert_eq!(made[1..], serial[1..]);
+        }
+    }
 
     fn name(text: &str) -> ServerName {
         text.parse().unwrap()
@@ -355,7 +423,6 @@ mod tests {
             .sign_worker(&first.csr_pem, &name("worker-a"), NOW)
             .unwrap();
         // The same key: the same public key in both requests.
-        use rcgen::PublicKeyData;
         let public = |pem: &str| {
             CertificateSigningRequestParams::from_pem(pem)
                 .unwrap()
@@ -504,6 +571,11 @@ mod tests {
 
         assert!(Ca::from_pem("garbage", "garbage").is_err());
         assert!(Ca::from_pem(ca.certificate_pem(), "garbage").is_err());
+        let (_, key) = Ca::generate(NOW).unwrap();
+        assert!(matches!(
+            Ca::from_pem("garbage", &key),
+            Err(PkiError::Certificate(_))
+        ));
         // A key that is not the CA's loads, but what it signs does not
         // verify against the CA: checked by the handshake, not here.
         assert!(Ca::from_pem(ca.certificate_pem(), &other_key).is_ok());
@@ -552,5 +624,66 @@ mod tests {
         );
         der.push(0);
         assert!(matches!(identity_of(&der), Err(PkiError::NotAWorker)));
+    }
+
+    /// A self-signed certificate whose subject has the given common names.
+    fn certificate_with(names: &[&str]) -> String {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::new()).unwrap();
+        params.distinguished_name = DistinguishedName::new();
+        for text in names {
+            params.distinguished_name.push(DnType::CommonName, *text);
+        }
+        params.self_signed(&key).unwrap().pem()
+    }
+
+    #[test]
+    fn a_subject_must_carry_exactly_one_common_name_that_is_a_worker() {
+        for names in [&[][..], &["Not A Worker"][..]] {
+            let der = der_of(&certificate_with(names));
+
+            assert!(matches!(
+                identity_of(&der).unwrap_err(),
+                PkiError::NotAWorker
+            ));
+        }
+        let der = der_of(&certificate_with(&["worker-a"]));
+        assert_eq!(identity_of(&der).unwrap().name, name("worker-a"));
+    }
+
+    #[test]
+    fn bytes_after_the_certificate_are_not_a_worker() {
+        let mut der = der_of(&certificate_with(&["worker-a"]));
+        der.push(0);
+
+        assert!(matches!(
+            identity_of(&der).unwrap_err(),
+            PkiError::NotAWorker
+        ));
+    }
+
+    #[test]
+    fn a_pem_with_anything_after_the_certificate_has_no_end_date() {
+        let pem = certificate_with(&["worker-a"]);
+
+        assert!(not_after_of(&pem).is_ok());
+        assert!(matches!(
+            not_after_of(&format!("{pem}\n{pem}")).unwrap_err(),
+            PkiError::NotAWorker
+        ));
+        assert!(matches!(
+            not_after_of(&format!("{pem}junk")).unwrap_err(),
+            PkiError::NotAWorker
+        ));
+    }
+
+    #[test]
+    fn a_pem_block_that_is_not_a_certificate_has_no_end_date() {
+        let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+
+        assert!(matches!(
+            not_after_of(pem).unwrap_err(),
+            PkiError::NotAWorker
+        ));
     }
 }

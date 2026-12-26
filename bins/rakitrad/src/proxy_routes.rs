@@ -435,8 +435,10 @@ impl Sender {
             .filter(|served| self.scope.holds(served.worker.as_ref()))
             .map(|served| &served.domain.host)
             .collect();
+        // A host is one domain, so it is on one server: the main server
+        // keeps what no worker serves, a worker what is served on it.
         stored.retain(|certificate| match &self.scope {
-            Scope::Home => !others.contains(&certificate.host) || ours.contains(&certificate.host),
+            Scope::Home => !others.contains(&certificate.host),
             Scope::Worker(_) => ours.contains(&certificate.host),
         });
         // The panel's certificate waits in the database while the panel is
@@ -594,20 +596,22 @@ pub(crate) async fn keep_in_step(
 }
 
 /// How often [`keep_workers_in_step`] looks for workers that came or went.
-const WORKER_WATCH: Duration = Duration::from_secs(5);
+pub(crate) const WORKER_WATCH: Duration = Duration::from_secs(5);
 
 /// Keeps the proxy of each connected worker in step with the database, with
 /// a [`Sender`] for each (ADR 0034): the table of the apps placed on it and
 /// the certificates of their domains, nothing else.
 ///
 /// A worker that is not connected has no sender; one that connects again
-/// gets a new one, which sends everything afresh. Ends only when aborted.
+/// gets a new one, which sends everything afresh. Looks for such changes
+/// every `watch`. Ends only when aborted.
 pub(crate) async fn keep_workers_in_step(
     database: Database,
     keyring: Arc<Keyring>,
     fleet: Arc<Fleet>,
     routes: RoutesChanged,
     pace: Pace,
+    watch: Duration,
 ) {
     let mut keeping: HashMap<ServerName, (ServerId, Stopping)> = HashMap::new();
     loop {
@@ -619,7 +623,7 @@ pub(crate) async fn keep_workers_in_step(
                 .collect::<Vec<_>>(),
             Err(error) => {
                 warn!(%error, "listing the workers failed; keeping the ones in step as they are");
-                tokio::time::sleep(WORKER_WATCH).await;
+                tokio::time::sleep(watch).await;
                 continue;
             }
         };
@@ -647,7 +651,7 @@ pub(crate) async fn keep_workers_in_step(
             ));
             keeping.insert(server.name, (server.id, Stopping(task)));
         }
-        tokio::time::sleep(WORKER_WATCH).await;
+        tokio::time::sleep(watch).await;
     }
 }
 
@@ -772,6 +776,7 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     enum Answer {
         Applied,
+        Unchanged,
         Failed,
         Status,
         Certificates,
@@ -827,6 +832,10 @@ mod tests {
                         Answer::Applied | Answer::OtherId => ProxyResponse::Applied {
                             revision: table.revision(),
                             changed: true,
+                        },
+                        Answer::Unchanged => ProxyResponse::Applied {
+                            revision: table.revision(),
+                            changed: false,
                         },
                         Answer::Failed => ProxyResponse::Failed,
                         Answer::Status => ProxyResponse::Status {
@@ -1310,6 +1319,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_table_the_proxy_already_has_is_not_logged_as_new() {
+        let log = rakitra_testkit::log::capture();
+        let f = fixture().await;
+        f.add_domain("a.test").await;
+        let mut proxy = FakeProxy::start(vec![Answer::Applied, Answer::Unchanged]);
+        let mut sender = Sender::new(proxy.link(), ring(&[1]), PACE);
+        let changed = RoutesChanged::default().subscribe();
+
+        proxy.round(&mut sender, &f.database, &changed).await;
+        let first = log.text().matches("applied a new route table").count();
+        proxy.round(&mut sender, &f.database, &changed).await;
+
+        assert_eq!(first, 1, "{}", log.text());
+        assert_eq!(
+            log.text().matches("applied a new route table").count(),
+            1,
+            "{}",
+            log.text()
+        );
+    }
+
+    #[tokio::test]
     async fn a_run_of_failures_warns_once_and_the_recovery_is_logged() {
         let log = rakitra_testkit::log::capture();
         let f = fixture().await;
@@ -1460,6 +1491,89 @@ mod tests {
         assert_eq!(certificates.lists[2], [left]);
     }
 
+    #[tokio::test]
+    async fn the_proxy_here_is_not_given_the_certificate_of_a_domain_on_a_worker() {
+        let f = fixture().await;
+        let near = f.add_domain("near.test").await;
+        f.certify(near, 1).await;
+        far_worker(&f).await;
+        let far = f
+            .database
+            .served_domains()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|served| served.domain.host.to_string() == "far.test")
+            .unwrap()
+            .domain
+            .id;
+        f.certify(far, 1).await;
+        let mut proxy = FakeProxy::start(Vec::new());
+        let mut sender = Sender::new(proxy.link(), ring(&[1]), TOLD);
+        let changed = RoutesChanged::default().subscribe();
+
+        proxy.round(&mut sender, &f.database, &changed).await;
+
+        assert_eq!(proxy.puts(), ["near.test"]);
+    }
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_only_delays_the_round() {
+        let mut walked = false;
+        for n in 0..60 {
+            let f = fixture().await;
+            let shop = f.add_domain("shop.test").await;
+            let panel = f
+                .database
+                .set_panel_domain(&owner(), &"panel.test".parse().unwrap())
+                .await
+                .unwrap();
+            f.certify(shop, 1).await;
+            f.certify(panel.id, 1).await;
+            go_public(&f).await;
+            let proxy = FakeProxy::start(Vec::new());
+            let mut sender = Sender::new(proxy.link(), ring(&[1]), TOLD);
+            let changed = RoutesChanged::default().subscribe();
+            f.database.fail_call(n);
+
+            let wait = sender.round(&f.database, &changed).await;
+
+            if f.database.calls_made() <= n {
+                assert_eq!(wait, TOLD.period, "{n}");
+                walked = true;
+                break;
+            }
+            // A failed call is retried soon, not at the period.
+            assert_eq!(wait, TOLD.first_retry, "{n}");
+        }
+        assert!(walked);
+    }
+
+    /// A worker whose proxy is not there makes the round fail, and say why.
+    #[tokio::test]
+    async fn a_worker_whose_proxy_is_unavailable_is_retried() {
+        let f = fixture().await;
+        far_worker(&f).await;
+        let fleet = Fleet::new();
+        let (_link, mut incoming) = fleet.register(&"edge-1".parse().unwrap());
+        tokio::spawn(async move {
+            while let Some(call) = incoming.recv().await {
+                call.finish_proxy(rakitra_link::ProxyOutcome::Unavailable);
+            }
+        });
+        let id = f.database.servers().await.unwrap().last().unwrap().id;
+        let target = Target::Worker {
+            fleet,
+            name: "edge-1".parse().unwrap(),
+        };
+        let mut sender = Sender::scoped(target, ring(&[1]), TOLD, Scope::Worker(id));
+        let changed = RoutesChanged::default().subscribe();
+
+        let wait = sender.round(&f.database, &changed).await;
+
+        assert_eq!(wait, TOLD.first_retry);
+    }
+
     async fn go_public(f: &Fixture) {
         let key: rakitra_db::SettingKey = panel::MODE_KEY.parse().unwrap();
         f.database.set_setting(&key, "public").await.unwrap();
@@ -1509,11 +1623,251 @@ mod tests {
 
         assert_eq!(hosts_of(Scope::Home).await, ["home.test"]);
         assert_eq!(hosts_of(Scope::Worker(worker.id)).await, ["far.test"]);
-        assert!(
-            hosts_of(Scope::Worker(ServerId::generate()))
-                .await
-                .is_empty()
-        );
+        let elsewhere = hosts_of(Scope::Worker(ServerId::generate())).await;
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
+    }
+
+    /// A worker, `edge-1`, with the app `far` serving `far.test`.
+    async fn far_worker(f: &Fixture) {
+        let actor = owner();
+        let worker = f
+            .database
+            .add_server(&actor, &"edge-1".parse().unwrap(), ServerRole::Worker)
+            .await
+            .unwrap();
+        let project = f
+            .database
+            .create_project(&actor, &"edge".parse().unwrap())
+            .await
+            .unwrap();
+        let environment = f
+            .database
+            .create_environment(&actor, project.id, &"production".parse().unwrap())
+            .await
+            .unwrap();
+        let new = NewApp {
+            environment_id: environment.id,
+            server_id: worker.id,
+            name: "far".parse().unwrap(),
+            memory: None,
+            cpu: None,
+        };
+        let far = f.database.create_app(&actor, &new).await.unwrap();
+        let host: DomainHost = "far.test".parse().unwrap();
+        f.database.add_domain(&actor, far.id, &host).await.unwrap();
+    }
+
+    /// Connects `edge-1` to `fleet`; the tables its proxy is given arrive
+    /// on the returned channel.
+    fn connect_edge(
+        fleet: &Arc<Fleet>,
+    ) -> (
+        crate::fleet::Registration,
+        mpsc::UnboundedReceiver<RouteTable>,
+    ) {
+        let (registration, mut incoming) = fleet.register(&"edge-1".parse().unwrap());
+        let (tables, received) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(call) = incoming.recv().await {
+                let answer = match &call.task {
+                    crate::fleet::Task::Proxy(ProxyRequest::ApplyRoutes(table)) => {
+                        tables.send(table.clone()).ok();
+                        ProxyResponse::Applied {
+                            revision: table.revision(),
+                            changed: true,
+                        }
+                    }
+                    crate::fleet::Task::Proxy(ProxyRequest::Certificates(_)) => {
+                        ProxyResponse::Certificates {
+                            missing: Vec::new(),
+                        }
+                    }
+                    _ => ProxyResponse::Stored,
+                };
+                call.finish_proxy(rakitra_link::ProxyOutcome::Answered { response: answer });
+            }
+        });
+        (registration, received)
+    }
+
+    #[tokio::test]
+    async fn a_connected_worker_is_sent_its_table_again_after_it_reconnects() {
+        let f = fixture().await;
+        far_worker(&f).await;
+        let fleet = Fleet::new();
+        let changed = RoutesChanged::default();
+        let keeping = tokio::spawn(keep_workers_in_step(
+            f.database.clone(),
+            ring(&[1]),
+            Arc::clone(&fleet),
+            changed,
+            TOLD,
+            Duration::from_millis(5),
+        ));
+
+        let (link, mut tables) = connect_edge(&fleet);
+        let first = soon(tables.recv()).await.unwrap();
+        assert_eq!(hosts(&first), ["far.test"]);
+
+        // It goes away, and the watch ends what kept it in step...
+        drop(link);
+        let held = Arc::strong_count(&fleet);
+        soon(async {
+            while Arc::strong_count(&fleet) >= held {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        // ...and comes back: a new sender starts from revision 1.
+        let (_link, mut tables) = connect_edge(&fleet);
+        let again = soon(tables.recv()).await.unwrap();
+        assert_eq!(hosts(&again), ["far.test"]);
+        assert_eq!(again.revision(), 1);
+        keeping.abort();
+    }
+
+    #[tokio::test]
+    async fn a_worker_replaced_by_one_of_the_same_name_is_sent_its_own_table() {
+        let f = fixture().await;
+        far_worker(&f).await;
+        let fleet = Fleet::new();
+        let (_link, mut tables) = connect_edge(&fleet);
+        let changed = RoutesChanged::default();
+        let keeping = tokio::spawn(keep_workers_in_step(
+            f.database.clone(),
+            ring(&[1]),
+            Arc::clone(&fleet),
+            changed.clone(),
+            TOLD,
+            Duration::from_millis(5),
+        ));
+        let first = soon(tables.recv()).await.unwrap();
+        assert_eq!(hosts(&first), ["far.test"]);
+        // While it stays the same worker, its keeper is left alone: no
+        // table is sent again.
+        let again = tokio::time::timeout(Duration::from_millis(100), tables.recv()).await;
+        assert!(again.is_err(), "{again:?}");
+
+        // The worker is removed and another is made with its name, while
+        // its channel stays open.
+        let actor = owner();
+        let old = f
+            .database
+            .servers()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|server| server.role == ServerRole::Worker)
+            .unwrap();
+        let project = f
+            .database
+            .projects()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|project| project.name.to_string() == "edge")
+            .unwrap();
+        let environment = f.database.environments(project.id).await.unwrap().remove(0);
+        for app in f.database.apps(environment.id).await.unwrap() {
+            for domain in f.database.domains(app.id).await.unwrap() {
+                f.database.remove_domain(&actor, domain.id).await.unwrap();
+            }
+            f.database.delete_app(&actor, app.id).await.unwrap();
+        }
+        f.database.remove_server(&actor, old.id).await.unwrap();
+        let new = f
+            .database
+            .add_server(&actor, &"edge-1".parse().unwrap(), ServerRole::Worker)
+            .await
+            .unwrap();
+        let placed = NewApp {
+            environment_id: environment.id,
+            server_id: new.id,
+            name: "near".parse().unwrap(),
+            memory: None,
+            cpu: None,
+        };
+        let app = f.database.create_app(&actor, &placed).await.unwrap();
+        let host: DomainHost = "again.test".parse().unwrap();
+        f.database.add_domain(&actor, app.id, &host).await.unwrap();
+
+        // The watch may have seen the new worker before its domain was
+        // added, so its first table can lack the domain: tell it to send
+        // again; the table that holds the domain is the new worker's own.
+        // Its revision is not asserted: the old keeper may still answer the
+        // notice before it is stopped.
+        changed.notify();
+        let again = soon(async {
+            loop {
+                let table = tables.recv().await.unwrap();
+                if hosts(&table) == ["again.test"] {
+                    break table;
+                }
+            }
+        })
+        .await;
+        assert_eq!(hosts(&again), ["again.test"]);
+        keeping.abort();
+    }
+
+    #[tokio::test]
+    async fn a_database_that_cannot_list_the_servers_is_waited_out() {
+        let f = fixture().await;
+        let fleet = Fleet::new();
+        let changed = RoutesChanged::default();
+        let log = rakitra_testkit::log::capture();
+        f.database.clone().close().await.unwrap();
+        let keeping = tokio::spawn(keep_workers_in_step(
+            f.database.clone(),
+            ring(&[1]),
+            fleet,
+            changed,
+            TOLD,
+            Duration::from_millis(1),
+        ));
+
+        soon(async {
+            while !log.text().contains("listing the workers failed") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        keeping.abort();
+    }
+
+    #[tokio::test]
+    async fn a_worker_keeper_ends_when_the_change_channel_closes() {
+        let f = fixture().await;
+        far_worker(&f).await;
+        let fleet = Fleet::new();
+        let (_link, mut tables) = connect_edge(&fleet);
+        let changed = RoutesChanged::default();
+        let receiver = changed.subscribe();
+        let id = f
+            .database
+            .servers()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|server| server.role == ServerRole::Worker)
+            .unwrap()
+            .id;
+        let keeper = tokio::spawn(keep_worker(
+            f.database.clone(),
+            ring(&[1]),
+            Target::Worker {
+                fleet,
+                name: "edge-1".parse().unwrap(),
+            },
+            id,
+            receiver,
+            TOLD,
+        ));
+        soon(tables.recv()).await.unwrap();
+
+        drop(changed);
+
+        soon(keeper).await.unwrap();
     }
 
     #[tokio::test]

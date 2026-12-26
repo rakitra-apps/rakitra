@@ -223,6 +223,7 @@ mod tests {
 
     #[test]
     fn plans_round_trip_the_wire() {
+        rakitra_testkit::log::init();
         let plans = [
             Planned::Site { dir: None },
             Planned::Site {
@@ -243,7 +244,43 @@ mod tests {
     }
 
     #[test]
+    fn a_program_to_build_round_trips_the_wire_and_is_checked_again() {
+        rakitra_testkit::log::init();
+        let build = rakitra_ipc::helper::BuildSpec {
+            app: "web".parse().unwrap(),
+            deployment: rakitra_core::DeploymentId::generate(),
+            toolchain: "node@24.24.0".parse().unwrap(),
+            steps: vec![rakitra_ipc::helper::BuildStep::NpmCi]
+                .try_into()
+                .unwrap(),
+        };
+        let plan = Planned::Program {
+            build: build.clone(),
+            start: start(true),
+            health: Some("/health".parse().unwrap()),
+        };
+
+        assert_eq!(Planned::from_wire(&plan.to_wire()), Ok(plan));
+
+        let bad_site = WirePlan::Site {
+            dir: Some("/abs".to_owned()),
+        };
+        assert!(Planned::from_wire(&bad_site).is_err());
+        let bad_start = WirePlan::Program {
+            build,
+            start: WireStart {
+                in_toolchain: true,
+                program: "/abs".to_owned(),
+                args: vec![],
+            },
+            health: None,
+        };
+        assert!(Planned::from_wire(&bad_start).is_err());
+    }
+
+    #[test]
     fn a_wire_plan_that_does_not_parse_is_refused() {
+        rakitra_testkit::log::init();
         let bad_path = WirePlan::Site {
             dir: Some("../etc".to_owned()),
         };

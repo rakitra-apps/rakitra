@@ -172,6 +172,7 @@ mod tests {
 
     #[test]
     fn errors_say_what_went_wrong_and_come_from_the_database() {
+        rakitra_testkit::log::init();
         let cases = [
             (
                 DbError::NotFound { what: "app" },

@@ -1333,6 +1333,39 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn dns_provider_credentials_on_a_key_that_is_not_loaded_are_warned_about() {
+        let parent = private();
+        let dir = parent.path().join("keys");
+        let (database, _app) = database_with_app(parent.path()).await;
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        database
+            .add_dns_provider(
+                &actor,
+                &keyring(&[2]),
+                rakitra_db::NewDnsProvider {
+                    id: rakitra_core::DnsProviderId::generate(),
+                    name: "main".to_owned(),
+                    kind: "cloudflare".to_owned(),
+                    config: "{}".to_owned(),
+                    credentials: zeroize::Zeroizing::new("a-token-long-enough".to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        let log = rakitra_testkit::log::capture();
+
+        let warned = check_in_use(&database, &keyring(&[3]), &dir).await;
+        database.close().await.unwrap();
+
+        assert!(warned.unwrap());
+        let text = log.text();
+        assert!(
+            text.contains("DNS provider credentials are sealed with a key that is not loaded; wildcard and DNS-01 orders through them fail until the providers are added again key=2 count=1"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
     async fn certificate_keys_are_checked_as_webhook_secrets_are() {
         let parent = private();
         let dir = parent.path().join("keys");
@@ -1690,5 +1723,57 @@ pub(crate) mod tests {
             text.contains("WARN rakitrad::keys: re-sealing secrets with the active key failed; the next start tries again, so keep the old keys what=\"env vars\" error=\"sealing or opening a secret failed: encryption key 1 is not loaded\""),
             "{text}"
         );
+    }
+
+    /// Walks `check_in_use` over a database that fails its `n`th call, for
+    /// every `n` it makes: a failed call is an error, never a pass.
+    async fn walk_check(database: &Database, ring: &Keyring, dir: &Path, passes: bool) {
+        let mut walked = false;
+        for n in 0..200 {
+            database.fail_call(n);
+
+            let checked = check_in_use(database, ring, dir).await;
+
+            if database.calls_made() <= n {
+                assert_eq!(checked.is_ok(), passes, "{n}: {checked:?}");
+                walked = true;
+                break;
+            }
+            assert!(checked.is_err(), "{n}: a failed call let the check pass");
+        }
+        assert!(walked);
+    }
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_lets_the_check_of_the_keys_pass() {
+        rakitra_testkit::log::init();
+        let parent = private();
+        let (database, app) = database_with_app(parent.path()).await;
+        let ring = keyring(&[1]);
+        add_env_var(&database, &ring, app).await;
+        add_git_token(&database, &ring, app).await;
+        add_webhook(&database, &ring, app).await;
+        add_certificate(&database, &ring, app).await;
+        add_totp(&database, &ring).await;
+        let dir = parent.path().join("keys");
+
+        walk_check(&database, &ring, &dir, true).await;
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_hides_the_users_a_missing_key_strands() {
+        rakitra_testkit::log::init();
+        let parent = private();
+        let database = Database::open(&parent.path().join("data")).unwrap();
+        add_totp(&database, &keyring(&[2])).await;
+        let dir = parent.path().join("keys");
+
+        // Key 2 is not held: only TOTP secrets are sealed with it, so the
+        // start goes on and counts the users left without a way in.
+        walk_check(&database, &keyring(&[3]), &dir, true).await;
+
+        database.close().await.unwrap();
     }
 }

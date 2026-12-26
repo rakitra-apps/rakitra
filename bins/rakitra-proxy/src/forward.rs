@@ -984,6 +984,18 @@ impl Body for Reply {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod tests {
+    #[test]
+    fn the_agent_socket_is_what_it_was_given() {
+        let forwarder = Forwarder::new(Arc::new(Routes::new(None)), None, Limits::STANDARD);
+        assert_eq!(forwarder.agent_socket(), None);
+
+        let forwarder = forwarder.with_agent(std::path::PathBuf::from("/run/agent.sock"));
+        assert_eq!(
+            forwarder.agent_socket(),
+            Some(std::path::Path::new("/run/agent.sock"))
+        );
+    }
+
     use std::net::SocketAddr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;

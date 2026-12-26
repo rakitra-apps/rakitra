@@ -206,7 +206,7 @@ impl<'a> Reader<'a> {
                     let low = *self.msg.get(at).ok_or(WireError::Malformed)?;
                     at = at.checked_add(1).ok_or(WireError::Malformed)?;
                     resume.get_or_insert(at);
-                    let target = usize::from(len & 0x3F) << 8 | usize::from(low);
+                    let target = usize::from(u16::from_be_bytes([len & 0x3F, low]));
                     // Strictly backwards: a pointer can never loop.
                     if target >= start {
                         return Err(WireError::Malformed);
@@ -401,7 +401,7 @@ pub(crate) mod build {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use super::build::{header, name, question, record, txt};
+    use super::build::{header, name, question, record, record_at, txt};
     use super::*;
 
     const QR_AA: u16 = 0x8400;
@@ -458,6 +458,59 @@ mod tests {
     }
 
     #[test]
+    fn a_pointer_reaches_a_name_past_offset_255() {
+        let mut m = header(7, QR_AA, [1, 3, 0, 0]);
+        question(&mut m, "q.example.com", 16);
+        // A first record with a large rdata moves the next owner past 255.
+        let strings = ["a".repeat(200), "b".repeat(100)];
+        let big = txt(&[strings[0].as_str(), strings[1].as_str()]);
+        record(&mut m, 16, &big);
+        let owner_at = m.len();
+        assert!(owner_at > 300, "{owner_at}");
+        record_at(&mut m, "far.example.org", 16, &txt(&["x"]));
+        let mut pointer = Vec::new();
+        pointer.extend_from_slice(&(0xC000_u16 | u16::try_from(owner_at).unwrap()).to_be_bytes());
+        pointer.extend_from_slice(&16_u16.to_be_bytes());
+        pointer.extend_from_slice(&1_u16.to_be_bytes());
+        pointer.extend_from_slice(&60_u32.to_be_bytes());
+        pointer.extend_from_slice(&1_u16.to_be_bytes());
+        pointer.extend_from_slice(&txt(&[""]));
+        m.extend_from_slice(&pointer);
+
+        let r = decode_response(&m).unwrap();
+
+        assert_eq!(r.answers[2].name, "far.example.org");
+    }
+
+    #[test]
+    fn a_name_of_253_bytes_decodes_and_one_more_does_not() {
+        for (length, ok) in [(253_usize, true), (254, false)] {
+            // Three labels of 63, then the rest.
+            let rest = length - 3 * 63 - 3;
+            let text = format!(
+                "{}.{}.{}.{}",
+                "a".repeat(63),
+                "b".repeat(63),
+                "c".repeat(63),
+                "d".repeat(rest)
+            );
+            assert_eq!(text.len(), length);
+            let mut m = header(7, QR_AA, [1, 0, 0, 0]);
+            question(&mut m, &text, 16);
+            assert_eq!(decode_response(&m).is_ok(), ok, "{length}");
+        }
+    }
+
+    #[test]
+    fn a_message_of_exactly_the_most_bytes_is_decoded_and_one_more_is_too_large() {
+        let mut m = txt_response(&["abc"]);
+        m.resize(MESSAGE_MAX, 0);
+        assert!(decode_response(&m).is_ok());
+        m.push(0);
+        assert_eq!(decode_response(&m), Err(WireError::TooLarge));
+    }
+
+    #[test]
     fn an_empty_txt_record_is_empty_text() {
         let r = decode_response(&txt_response(&[])).unwrap();
         assert_eq!(r.answers[0].data, Data::Txt(String::new()));
@@ -491,6 +544,25 @@ mod tests {
         assert_eq!(r.answers[2].data, Data::Ns("ns1.example.net".into()));
         assert_eq!(r.answers[3].data, Data::Cname("ns1.example.net".into()));
         assert_eq!(r.authority[0].data, Data::Soa);
+    }
+
+    #[test]
+    fn a_soa_or_txt_that_does_not_fill_its_data_is_malformed() {
+        let mut soa = Vec::new();
+        name(&mut soa, "ns1.example.net");
+        name(&mut soa, "hostmaster.example.net");
+        soa.extend_from_slice(&[0; 22]);
+        let mut m = header(1, QR_AA, [1, 1, 0, 0]);
+        question(&mut m, "example.com", 16);
+        record(&mut m, 6, &soa);
+        assert_eq!(decode_response(&m), Err(WireError::Malformed));
+
+        // The string says 3 bytes but the data holds 1; the message goes on.
+        let mut m = header(1, QR_AA, [1, 1, 0, 0]);
+        question(&mut m, "example.com", 16);
+        record(&mut m, 16, &[3, b'a']);
+        m.extend_from_slice(b"bc");
+        assert_eq!(decode_response(&m), Err(WireError::Malformed));
     }
 
     #[test]
@@ -552,14 +624,14 @@ mod tests {
 
     #[test]
     fn two_pointers_cannot_loop() {
-        // The question is a pointer back to a label that points forward again.
-        let mut m = header(1, QR_AA, [1, 1, 0, 0]);
-        question(&mut m, "a.com", 16);
-        let at = m.len();
-        m.extend_from_slice(&[0xC0, 12]);
-        m.extend_from_slice(&[0, 16, 0, 1, 0, 0, 0, 1, 0, 0]);
-        m.extend_from_slice(&[0xC0, u8::try_from(at).unwrap()]);
-        assert!(decode_response(&m).is_err());
+        // A pointer is only followed backwards, so two pointers can never
+        // lead back to each other: the second one, aimed forward, is refused.
+        let mut m = header(1, QR_AA, [1, 0, 0, 0]);
+        let first = m.len();
+        m.extend_from_slice(&[0xC0, u8::try_from(first + 2).unwrap()]);
+        m.extend_from_slice(&[0xC0, u8::try_from(first).unwrap()]);
+        m.extend_from_slice(&[0, 16, 0, 1]);
+        assert_eq!(decode_response(&m), Err(WireError::Malformed));
     }
 
     #[test]

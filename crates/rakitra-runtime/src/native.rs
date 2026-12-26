@@ -7,7 +7,7 @@ use rakitra_ipc::helper::{
 
 use crate::{AppLog, HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, StatusSource};
 
-/// Runs apps as services of systemd or OpenRC through `rakitra-helper`
+/// Runs apps as services of systemd or `OpenRC` through `rakitra-helper`
 /// (ADR 0010, ADR 0040).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeDriver {

@@ -61,6 +61,7 @@ mod env;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod env_tests;
 mod error;
+mod faults;
 mod files;
 mod git;
 #[cfg(test)]
@@ -89,6 +90,7 @@ mod repository;
 mod repository_tests;
 mod retention;
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod schema_tests;
 mod sealed;
 mod sessions;
@@ -116,9 +118,9 @@ pub use certificates::{
 };
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use deploys::{
-    Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance, InstanceRole,
-    KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, ServedDomain, SiteLive,
-    StartCommand, StartProgram, WentLive,
+    AppCleanup, Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance,
+    InstanceRole, KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release,
+    ServedDomain, SiteLive, StartCommand, StartProgram, WentLive,
 };
 pub use dns_providers::{
     DnsProviderRecord, MAX_DNS_PROVIDER_CONFIG_LEN, MAX_DNS_PROVIDER_KIND_LEN,

@@ -274,80 +274,78 @@ fn command() -> Command {
         )
         .arg(panel_dir_arg())
         .arg(agent_dir_arg())
-        .arg(
-            Arg::new("audit-retention-days")
-                .long("audit-retention-days")
-                .value_name("DAYS")
-                .help("days the audit log keeps an event: 90 to 3650")
-                .default_value("365")
-                .value_parser(|text: &str| text.parse::<AuditRetention>()),
-        )
-        .arg(
-            Arg::new("key-dir")
-                .long("key-dir")
-                .value_name("DIR")
-                .help(
-                    "directory of master-<id>.key files: absolute, without . or ..; \
+        .args(service_args())
+        .args(acme_args())
+}
+
+/// The audit, key and proxy options.
+fn service_args() -> [Arg; 4] {
+    [
+        Arg::new("audit-retention-days")
+            .long("audit-retention-days")
+            .value_name("DAYS")
+            .help("days the audit log keeps an event: 90 to 3650")
+            .default_value("365")
+            .value_parser(|text: &str| text.parse::<AuditRetention>()),
+        Arg::new("key-dir")
+            .long("key-dir")
+            .value_name("DIR")
+            .help(
+                "directory of master-<id>.key files: absolute, without . or ..; \
                      defaults to $CREDENTIALS_DIRECTORY, set by systemd's LoadCredentialEncrypted=",
-                )
-                .value_parser(|text: &str| KeyDir::given(Path::new(text))),
-        )
-        .arg(
-            Arg::new("proxy-uid")
-                .long("proxy-uid")
-                .value_name("UID")
-                .help(
-                    "uid of rakitra-proxy, the only process given the route table (not 0); \
+            )
+            .value_parser(|text: &str| KeyDir::given(Path::new(text))),
+        Arg::new("proxy-uid")
+            .long("proxy-uid")
+            .value_name("UID")
+            .help(
+                "uid of rakitra-proxy, the only process given the route table (not 0); \
                      without it no table is sent",
-                )
-                .value_parser(value_parser!(u32).range(MIN_ID..=MAX_ID)),
-        )
-        .arg(
-            Arg::new("proxy-socket")
-                .long("proxy-socket")
-                .value_name("PATH")
-                .help("rakitra-proxy's socket: absolute, without . or ..")
-                .default_value(proxy_routes::DEFAULT_PROXY_SOCKET)
-                .value_parser(|text: &str| {
-                    SocketDir::new(Path::new(text)).map(|path| path.as_path().to_path_buf())
-                }),
-        )
-        .arg(
-            Arg::new("acme-terms-agreed")
-                .long("acme-terms-agreed")
-                .action(ArgAction::SetTrue)
-                .help(
-                    "agree to the CA's terms of service and order certificates (ADR 0019); \
+            )
+            .value_parser(value_parser!(u32).range(MIN_ID..=MAX_ID)),
+        Arg::new("proxy-socket")
+            .long("proxy-socket")
+            .value_name("PATH")
+            .help("rakitra-proxy's socket: absolute, without . or ..")
+            .default_value(proxy_routes::DEFAULT_PROXY_SOCKET)
+            .value_parser(|text: &str| {
+                SocketDir::new(Path::new(text)).map(|path| path.as_path().to_path_buf())
+            }),
+    ]
+}
+
+/// The ACME options.
+fn acme_args() -> [Arg; 4] {
+    [
+        Arg::new("acme-terms-agreed")
+            .long("acme-terms-agreed")
+            .action(ArgAction::SetTrue)
+            .help(
+                "agree to the CA's terms of service and order certificates (ADR 0019); \
                      without it nothing is ordered",
-                ),
-        )
-        .arg(
-            Arg::new("acme-directory")
-                .long("acme-directory")
-                .value_name("URL")
-                .requires("acme-terms-agreed")
-                .default_value(DEFAULT_ACME_DIRECTORY)
-                .help("the CA's ACME directory: an https:// URL; defaults to Let's Encrypt")
-                .value_parser(acme_directory),
-        )
-        .arg(
-            Arg::new("acme-email")
-                .long("acme-email")
-                .value_name("ADDRESS")
-                .requires("acme-terms-agreed")
-                .help("a contact address, sent to the CA only")
-                .value_parser(acme_email),
-        )
-        .arg(
-            Arg::new("acme-ca-file")
-                .long("acme-ca-file")
-                .value_name("PEM")
-                .requires("acme-terms-agreed")
-                .help("a root certificate to trust besides the system's: absolute, without . or ..")
-                .value_parser(|text: &str| {
-                    SocketDir::new(Path::new(text)).map(|path| path.as_path().to_path_buf())
-                }),
-        )
+            ),
+        Arg::new("acme-directory")
+            .long("acme-directory")
+            .value_name("URL")
+            .requires("acme-terms-agreed")
+            .default_value(DEFAULT_ACME_DIRECTORY)
+            .help("the CA's ACME directory: an https:// URL; defaults to Let's Encrypt")
+            .value_parser(acme_directory),
+        Arg::new("acme-email")
+            .long("acme-email")
+            .value_name("ADDRESS")
+            .requires("acme-terms-agreed")
+            .help("a contact address, sent to the CA only")
+            .value_parser(acme_email),
+        Arg::new("acme-ca-file")
+            .long("acme-ca-file")
+            .value_name("PEM")
+            .requires("acme-terms-agreed")
+            .help("a root certificate to trust besides the system's: absolute, without . or ..")
+            .value_parser(|text: &str| {
+                SocketDir::new(Path::new(text)).map(|path| path.as_path().to_path_buf())
+            }),
+    ]
 }
 
 /// Reads the settings from command-line arguments (without the program
@@ -626,7 +624,8 @@ async fn serve(
             config.layout.clone(),
         )?
         .with_routes(config.proxy.as_ref().map(|_| routes.clone()))
-        .with_fleet(Some(Arc::clone(&fleet))),
+        .with_fleet(Some(Arc::clone(&fleet)))
+        .with_worker_grace(deploy::WORKER_GRACE),
     );
     // Before the API opens: no upload of this run is under way yet.
     deployer
@@ -637,27 +636,7 @@ async fn serve(
     socket::prepare_dir(&config.socket_dir, uid, || {
         socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
     })?;
-    let bound = socket::bind(&config.socket_dir)?;
-    info!(socket = %bound.path().display(), "rakitrad listening");
-    // Only with a proxy to reach it: nothing else is given this socket.
-    let panel = match bind_panel(config, uid) {
-        Ok(panel) => panel,
-        Err(error) => {
-            // The socket just bound is not left behind.
-            let _ = bound.close();
-            return Err(error);
-        }
-    };
-    let agent = match bind_agent(config, uid) {
-        Ok(agent) => agent,
-        Err(error) => {
-            let _ = bound.close();
-            if let Some((panel, _)) = panel {
-                let _ = panel.close();
-            }
-            return Err(error);
-        }
-    };
+    let (bound, panel, agent) = bind_sockets(config, uid)?;
     retention::purge(&database, config.audit_retention).await;
     ready();
     let deploying = tokio::spawn(Arc::clone(&deployer).work());
@@ -668,6 +647,7 @@ async fn serve(
         Arc::clone(&fleet),
         routes.clone(),
         proxy_routes::PACE,
+        proxy_routes::WORKER_WATCH,
     ));
     let ordering = order_certificates(config, &database, &keys.keyring, &routes, Some(&fleet));
     let retaining = tokio::spawn(retention::keep(
@@ -683,28 +663,9 @@ async fn serve(
         now_unix_ms,
         panel::REVERT_CHECK_EVERY,
     ));
-    let resealing = keys.stale.then(|| {
-        let database = database.clone();
-        let keyring = Arc::clone(&keys.keyring);
-        tokio::spawn(async move {
-            let env = database.rekey_env(&keyring).await;
-            keys::report_rekey(&env, keyring.active(), keys::ENV_VARS);
-            let totp = database.rekey_totp(&keyring).await;
-            keys::report_rekey(&totp, keyring.active(), keys::TOTP_SECRETS);
-            let git = database.rekey_git_tokens(&keyring).await;
-            keys::report_rekey(&git, keyring.active(), keys::GIT_TOKENS);
-            let hooks = database.rekey_git_webhooks(&keyring).await;
-            keys::report_rekey(&hooks, keyring.active(), keys::WEBHOOK_SECRETS);
-            let certificates = database.rekey_certificates(&keyring).await;
-            keys::report_rekey(&certificates, keyring.active(), keys::CERTIFICATE_KEYS);
-            let dns = database.rekey_dns_providers(&keyring).await;
-            keys::report_rekey(&dns, keyring.active(), keys::DNS_PROVIDERS);
-            // Only when all went through; otherwise their warnings stand.
-            if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates, &dns]) {
-                info!(key = %keyring.active(), "rotation at start is done");
-            }
-        })
-    });
+    let resealing = keys
+        .stale
+        .then(|| tokio::spawn(reseal(database.clone(), Arc::clone(&keys.keyring))));
     let (link_halt, link_stopped) = tokio::sync::watch::channel(false);
     let linking = agent.map(|(bound, proxy_uid)| {
         let endpoint = Arc::new(agent_endpoint::Endpoint::new(
@@ -757,6 +718,61 @@ async fn serve(
     let panel = panel.map_or(Ok(()), |(panel, _)| panel.close());
     let api = bound.close();
     panel.and(api)
+}
+
+/// The API socket, and with a proxy to reach them the panel's and the
+/// workers'. When one fails to bind, the ones already bound are closed.
+fn bind_sockets(config: &Config, uid: u32) -> Result<Bound3> {
+    let bound = socket::bind(&config.socket_dir)?;
+    info!(socket = %bound.path().display(), "rakitrad listening");
+    // Only with a proxy to reach it: nothing else is given this socket.
+    let panel = match bind_panel(config, uid) {
+        Ok(panel) => panel,
+        Err(error) => {
+            // The socket just bound is not left behind.
+            let _ = bound.close();
+            return Err(error);
+        }
+    };
+    let agent = match bind_agent(config, uid) {
+        Ok(agent) => agent,
+        Err(error) => {
+            let _ = bound.close();
+            if let Some((panel, _)) = panel {
+                let _ = panel.close();
+            }
+            return Err(error);
+        }
+    };
+    Ok((bound, panel, agent))
+}
+
+/// The API socket, then the panel's and the workers', each with the uid of
+/// the proxy it is given to.
+type Bound3 = (
+    socket::Bound,
+    Option<(socket::Bound, u32)>,
+    Option<(socket::Bound, u32)>,
+);
+
+/// Re-seals every secret still on an older key, one kind after the other.
+async fn reseal(database: Database, keyring: Arc<Keyring>) {
+    let env = database.rekey_env(&keyring).await;
+    keys::report_rekey(&env, keyring.active(), keys::ENV_VARS);
+    let totp = database.rekey_totp(&keyring).await;
+    keys::report_rekey(&totp, keyring.active(), keys::TOTP_SECRETS);
+    let git = database.rekey_git_tokens(&keyring).await;
+    keys::report_rekey(&git, keyring.active(), keys::GIT_TOKENS);
+    let hooks = database.rekey_git_webhooks(&keyring).await;
+    keys::report_rekey(&hooks, keyring.active(), keys::WEBHOOK_SECRETS);
+    let certificates = database.rekey_certificates(&keyring).await;
+    keys::report_rekey(&certificates, keyring.active(), keys::CERTIFICATE_KEYS);
+    let dns = database.rekey_dns_providers(&keyring).await;
+    keys::report_rekey(&dns, keyring.active(), keys::DNS_PROVIDERS);
+    // Only when all went through; otherwise their warnings stand.
+    if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates, &dns]) {
+        info!(key = %keyring.active(), "rotation at start is done");
+    }
 }
 
 /// Binds `panel.sock` when there is a proxy to reach it, with the proxy's
@@ -1177,6 +1193,23 @@ mod tests {
         .unwrap_err();
 
         assert!(format!("{error:#}").contains("main"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn the_agent_socket_is_bound_only_with_a_proxy_and_serves_its_uid() {
+        let (parent, mut config) = fixture();
+        assert!(bind_agent(&config, own_uid()).unwrap().is_none());
+
+        let socket = parent.path().join("proxy.sock");
+        config.proxy = Some(proxy_routes::ProxyLink {
+            socket,
+            uid: own_uid().wrapping_add(1),
+        });
+        let (agent, only) = bind_agent(&config, own_uid()).unwrap().unwrap();
+
+        assert_eq!(only, own_uid().wrapping_add(1));
+        assert!(agent.path().exists());
+        assert!(agent.path().starts_with(config.agent_dir.as_path()));
     }
 
     #[tokio::test]
@@ -1615,6 +1648,12 @@ mod tests {
 
         stop_resealing(None).await;
         stop_resealing(Some(done)).await;
+        // A rotation that panicked was not cut short by anyone.
+        let panicked = tokio::spawn(async { panic!("the rotation failed") });
+        while !panicked.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        stop_resealing(Some(panicked)).await;
         assert!(!log.text().contains("re-sealing"), "{}", log.text());
         stop_resealing(Some(running)).await;
 

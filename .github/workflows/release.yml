@@ -131,6 +131,7 @@ jobs:
              "target/$ARCH-unknown-linux-musl/release-helper/rakitra-helper" \
              "target/$ARCH-unknown-linux-musl/release/rakitra-proxy" \
              "target/$ARCH-unknown-linux-musl/release/rakitra" \
+             "target/$ARCH-unknown-linux-musl/release/rakitra-run" \
              LICENSE CHANGELOG.md "dist/$name/"
           # install-files.sh and what it lays out (units, users, directories).
           cp -R packaging "dist/$name/packaging"

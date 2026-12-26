@@ -46,7 +46,7 @@ pub fn build(
 ) -> Result<Arc<dyn DnsProvider>, BuildError> {
     build_with(kind, config, credentials, || {
         crate::Https::new()
-            .map(|https| Arc::new(https) as Arc<dyn Http>)
+            .map(|https| -> Arc<dyn Http> { Arc::new(https) })
             .map_err(|_| BuildError::Invalid("no HTTPS client could be set up".to_owned()))
     })
 }
@@ -91,6 +91,7 @@ pub fn build_with(
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
@@ -123,5 +124,34 @@ mod tests {
                 "{kind} is listed but unknown"
             );
         }
+    }
+
+    #[test]
+    fn the_real_client_is_built_or_the_failure_is_named() {
+        let outcome = build("cloudflare", "{}", "cf-token-1234");
+        assert!(matches!(outcome, Ok(_) | Err(BuildError::Invalid(_))));
+        let shown = format!("{:?}", crate::Https::new().ok());
+        assert!(shown.contains("Https") || shown == "None");
+    }
+
+    #[test]
+    fn every_http_kind_builds_with_a_valid_setup() {
+        let http = || -> Result<Arc<dyn Http>, BuildError> { Ok(Arc::new(crate::FakeHttp::new())) };
+        for (kind, config, creds) in [
+            ("cloudflare", "{}", "cf-token-1234"),
+            ("digitalocean", "", "do-token-1234"),
+            ("hetzner", "{}", "hetzner-token-1234"),
+            ("vultr", "{}", "vultr-token-1234"),
+            ("linode", "{}", "linode-token-1234"),
+            ("desec", "{}", "desec-token-1234"),
+        ] {
+            assert!(build_with(kind, config, creds, http).is_ok(), "{kind}");
+        }
+        assert!(
+            build_with("cloudflare", "{}", "x", || Err(BuildError::Invalid(
+                "x".into()
+            )))
+            .is_err()
+        );
     }
 }

@@ -1,6 +1,6 @@
-//! The OpenRC script and spec of one instance of an app (ADR 0040).
+//! The `OpenRC` script and spec of one instance of an app (ADR 0040).
 //!
-//! OpenRC has no sandbox directives, so the script only starts
+//! `OpenRC` has no sandbox directives, so the script only starts
 //! `rakitra-run` under `supervise-daemon`, with the path of a spec as its
 //! one argument ([ADR 0039](../../../docs/adr/0039-rakitra-run.md)). The
 //! helper writes both from the typed [`UnitSpec`]: the script holds no
@@ -19,7 +19,7 @@ use crate::manager::ServiceManager;
 use crate::runner::{RC_SERVICE, RC_UPDATE, Runner, SystemCommand};
 use crate::system::{Failure, System, blocking, remove_if_present, write_atomic};
 
-/// Where OpenRC keeps its scripts.
+/// Where `OpenRC` keeps its scripts.
 pub(crate) const INIT_DIR: &str = "/etc/init.d";
 
 /// Where the specs `rakitra-run` reads are written: root's, `0700`.
@@ -42,9 +42,9 @@ pub(crate) const LOG_DIR: &str = "/var/log/rakitra";
 pub(crate) const DEGRADED_FLAG: &str = "/etc/rakitra/run.allow-degraded";
 
 /// The launcher the script runs.
-pub(crate) const LAUNCHER: &str = "/usr/libexec/rakitra/rakitra-run";
+pub(crate) const LAUNCHER: &str = "/usr/local/libexec/rakitra/rakitra-run";
 
-/// The name of an instance's script, which OpenRC also calls its service.
+/// The name of an instance's script, which `OpenRC` also calls its service.
 pub(crate) fn service_name(app: &AppName, port: AppPort) -> String {
     instance_name(app, port)
 }
@@ -117,7 +117,9 @@ pub(crate) async fn degraded_allowed<R: Runner>(system: &System<R>) -> Result<bo
     let flag = system.paths.degraded_flag.clone();
     let owner = system.helper_uid;
     blocking(move || match std::fs::symlink_metadata(&flag) {
-        Ok(meta) if meta.is_file() && meta.uid() == owner && meta.mode() & 0o077 == 0 => Ok(true),
+        Ok(meta) if meta.is_file() && meta.uid() == owner && meta.mode().trailing_zeros() >= 6 => {
+            Ok(true)
+        }
         Ok(_) => Err(Failure::new(
             HelperFailure::Io,
             format!(
@@ -131,7 +133,7 @@ pub(crate) async fn degraded_allowed<R: Runner>(system: &System<R>) -> Result<bo
     .await
 }
 
-/// OpenRC: one script and one spec per instance, run by `supervise-daemon`.
+/// `OpenRC`: one script and one spec per instance, run by `supervise-daemon`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OpenRc;
 
@@ -179,12 +181,13 @@ impl ServiceManager for OpenRc {
                 .run(&rc_service(&service, "stop"))
                 .await
                 .map_err(|error| Failure::run("rc-service stop", &error))?;
+            crate::job::kill_at(instance_cgroup(system, app, port)).await?;
         } else {
             info!(%service, "removing an instance whose script is gone");
         }
         disable(system, &service).await?;
         let spec = system.paths.run_specs.join(spec_name(app, port));
-        let cgroup = system.paths.cgroup.join(format!("{app}--{}", port.get()));
+        let cgroup = instance_cgroup(system, app, port);
         blocking(move || {
             remove_if_present(&script)?;
             remove_if_present(&spec)?;
@@ -215,17 +218,15 @@ impl ServiceManager for OpenRc {
                 run(system, rc_service(&service, "start"), "rc-service start").await
             }
             ServiceAction::Stop => {
-                run(system, rc_service(&service, "stop"), "rc-service stop").await?;
+                stop(system, app, port).await?;
                 disable(system, &service).await
             }
             ServiceAction::Restart => {
+                // Not `rc-service restart`: what the app left running would
+                // keep the port the new one needs.
+                stop(system, app, port).await?;
                 rotate_log(system, app).await?;
-                run(
-                    system,
-                    rc_service(&service, "restart"),
-                    "rc-service restart",
-                )
-                .await
+                run(system, rc_service(&service, "start"), "rc-service start").await
             }
         }
     }
@@ -259,6 +260,19 @@ impl ServiceManager for OpenRc {
 async fn rotate_log<R: Runner>(system: &System<R>, app: &AppName) -> Result<(), Failure> {
     let (dir, app) = (system.paths.log_dir.clone(), app.clone());
     blocking(move || crate::filelog::rotate(&dir, &app)).await
+}
+
+/// The cgroup `rakitra-run` puts an instance in.
+fn instance_cgroup<R>(system: &System<R>, app: &AppName, port: AppPort) -> PathBuf {
+    system.paths.cgroup.join(format!("{app}--{}", port.get()))
+}
+
+/// Stops the instance, then kills what the supervisor does not: the
+/// processes the app started itself.
+async fn stop<R: Runner>(system: &System<R>, app: &AppName, port: AppPort) -> Result<(), Failure> {
+    let service = service_name(app, port);
+    run(system, rc_service(&service, "stop"), "rc-service stop").await?;
+    crate::job::kill_at(instance_cgroup(system, app, port)).await
 }
 
 /// Runs `command`, naming it `what` when it fails.
@@ -297,13 +311,15 @@ async fn disable<R: Runner>(system: &System<R>, service: &str) -> Result<(), Fai
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
-    use rakitra_ipc::helper::{Program, UnitArgs};
+    use rakitra_ipc::helper::{HelperRequest, HelperResponse, Program, UnitArgs};
+
+    use crate::manager::Init;
 
     use super::*;
     use crate::system::tests::{Fixture, app, port};
 
     const RELEASE: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
-    const SERVICE: &str = "rakitra-shop--20001";
+    const SERVICE: &str = "rakitra-web--20001";
 
     fn spec() -> UnitSpec {
         UnitSpec {
@@ -317,7 +333,7 @@ mod tests {
         }
     }
 
-    /// A fixture with the places OpenRC adds.
+    /// A fixture with the places `OpenRC` adds.
     fn fixture() -> Fixture {
         let fixture = Fixture::new();
         std::fs::create_dir(&fixture.system.paths.init_d).unwrap();
@@ -332,7 +348,7 @@ mod tests {
     #[test]
     fn names_follow_the_app_and_the_port() {
         assert_eq!(service_name(&app(), port()), SERVICE);
-        assert_eq!(spec_name(&app(), port()), "shop--20001.json");
+        assert_eq!(spec_name(&app(), port()), "web--20001.json");
     }
 
     #[test]
@@ -340,10 +356,10 @@ mod tests {
         let script = render_script(&spec(), false);
         assert!(script.starts_with("#!/sbin/openrc-run\n"));
         assert!(script.contains("supervisor=supervise-daemon\n"));
-        assert!(script.contains("command=\"/usr/libexec/rakitra/rakitra-run\"\n"));
-        assert!(script.contains("command_args=\"/etc/rakitra/run/shop--20001.json\"\n"));
-        assert!(script.contains("output_log=\"/var/log/rakitra/shop.log\"\n"));
-        assert!(script.contains("error_log=\"/var/log/rakitra/shop.log\"\n"));
+        assert!(script.contains("command=\"/usr/local/libexec/rakitra/rakitra-run\"\n"));
+        assert!(script.contains("command_args=\"/etc/rakitra/run/web--20001.json\"\n"));
+        assert!(script.contains("output_log=\"/var/log/rakitra/web.log\"\n"));
+        assert!(script.contains("error_log=\"/var/log/rakitra/web.log\"\n"));
         assert!(script.contains("respawn_max=0\n"));
         assert!(script.contains("depend() {\n\tneed net\n}\n"));
         // Nothing of the app's own: no program, argument, release or limit.
@@ -356,8 +372,7 @@ mod tests {
     fn a_degraded_start_adds_the_flag_before_the_spec() {
         let script = render_script(&spec(), true);
         assert!(
-            script
-                .contains("command_args=\"--allow-degraded /etc/rakitra/run/shop--20001.json\"\n")
+            script.contains("command_args=\"--allow-degraded /etc/rakitra/run/web--20001.json\"\n")
         );
     }
 
@@ -373,23 +388,27 @@ mod tests {
             render_script(&spec(), false)
         );
         assert_eq!(mode(&script), 0o755);
-        let spec_path = paths.run_specs.join("shop--20001.json");
+        let spec_path = paths.run_specs.join("web--20001.json");
         let written: UnitSpec =
             serde_json::from_slice(&std::fs::read(&spec_path).unwrap()).unwrap();
         assert_eq!(written, spec());
         assert_eq!(mode(&spec_path), 0o600);
         assert_eq!(mode(&paths.run_specs), 0o700);
         assert_eq!(mode(&paths.log_dir), 0o700);
-        assert_eq!(mode(&paths.log_dir.join("shop.log")), 0o600);
+        assert_eq!(mode(&paths.log_dir.join("web.log")), 0o600);
         // Writing runs nothing: OpenRC reads scripts when it starts them.
-        assert!(fixture.system.runner.lines().is_empty());
+        assert!(
+            fixture.system.runner.lines().is_empty(),
+            "{:?}",
+            fixture.system.runner.lines()
+        );
     }
 
     #[tokio::test]
     async fn rewriting_keeps_what_the_log_holds() {
         let fixture = fixture();
         OpenRc.write(&fixture.system, &spec()).await.unwrap();
-        let log = fixture.system.paths.log_dir.join("shop.log");
+        let log = fixture.system.paths.log_dir.join("web.log");
         std::fs::write(&log, "one line\n").unwrap();
         OpenRc.write(&fixture.system, &spec()).await.unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "one line\n");
@@ -471,6 +490,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_kills_what_the_app_started_itself() {
+        let fixture = fixture();
+        let cgroup = fixture.system.paths.cgroup.join("web--20001");
+        std::fs::create_dir_all(&cgroup).unwrap();
+        std::fs::write(cgroup.join("cgroup.kill"), "").unwrap();
+        std::fs::write(cgroup.join("cgroup.procs"), "").unwrap();
+        OpenRc
+            .service(&fixture.system, &app(), port(), ServiceAction::Stop)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cgroup.join("cgroup.kill")).unwrap(),
+            "1"
+        );
+    }
+
+    #[tokio::test]
     async fn stop_leaves_a_service_that_is_not_added_alone() {
         let fixture = fixture();
         OpenRc
@@ -484,7 +520,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restart_only_restarts() {
+    async fn restart_stops_kills_what_is_left_and_starts() {
         let fixture = fixture();
         OpenRc
             .service(&fixture.system, &app(), port(), ServiceAction::Restart)
@@ -492,7 +528,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             fixture.system.runner.lines(),
-            [format!("/sbin/rc-service {SERVICE} restart")]
+            [
+                format!("/sbin/rc-service {SERVICE} stop"),
+                format!("/sbin/rc-service {SERVICE} start"),
+            ]
         );
     }
 
@@ -535,7 +574,7 @@ mod tests {
         OpenRc.write(&fixture.system, &spec()).await.unwrap();
         let paths = &fixture.system.paths;
         std::fs::write(paths.runlevel.join(SERVICE), "").unwrap();
-        let cgroup = paths.cgroup.join("shop--20001");
+        let cgroup = paths.cgroup.join("web--20001");
         std::fs::create_dir_all(&cgroup).unwrap();
 
         OpenRc
@@ -551,10 +590,10 @@ mod tests {
             ]
         );
         assert!(!paths.init_d.join(SERVICE).exists());
-        assert!(!paths.run_specs.join("shop--20001.json").exists());
+        assert!(!paths.run_specs.join("web--20001.json").exists());
         assert!(!cgroup.exists());
         // The log stays: it is the app's, not the instance's.
-        assert!(paths.log_dir.join("shop.log").exists());
+        assert!(paths.log_dir.join("web.log").exists());
     }
 
     #[tokio::test]
@@ -563,7 +602,7 @@ mod tests {
         let paths = &fixture.system.paths;
         std::fs::write(paths.runlevel.join(SERVICE), "").unwrap();
         std::fs::create_dir_all(&paths.run_specs).unwrap();
-        std::fs::write(paths.run_specs.join("shop--20001.json"), "{}").unwrap();
+        std::fs::write(paths.run_specs.join("web--20001.json"), "{}").unwrap();
 
         OpenRc
             .remove(&fixture.system, &app(), port())
@@ -575,7 +614,7 @@ mod tests {
             fixture.system.runner.lines(),
             [format!("/sbin/rc-update del {SERVICE} default")]
         );
-        assert!(!paths.run_specs.join("shop--20001.json").exists());
+        assert!(!paths.run_specs.join("web--20001.json").exists());
     }
 
     #[tokio::test]
@@ -593,7 +632,7 @@ mod tests {
                 .system
                 .paths
                 .run_specs
-                .join("shop--20001.json")
+                .join("web--20001.json")
                 .exists()
         );
     }
@@ -602,7 +641,7 @@ mod tests {
     async fn a_cgroup_that_cannot_be_removed_does_not_fail_the_removal() {
         let fixture = fixture();
         OpenRc.write(&fixture.system, &spec()).await.unwrap();
-        let cgroup = fixture.system.paths.cgroup.join("shop--20001");
+        let cgroup = fixture.system.paths.cgroup.join("web--20001");
         std::fs::create_dir_all(&cgroup).unwrap();
         // A directory that is not empty cannot be removed with `remove_dir`.
         std::fs::write(cgroup.join("busy"), "").unwrap();
@@ -618,10 +657,146 @@ mod tests {
         let fixture = fixture();
         assert!(!OpenRc.any_left(&fixture.system, &app()).await.unwrap());
         let init_d = &fixture.system.paths.init_d;
-        std::fs::write(init_d.join("rakitra-shopping--20001"), "").unwrap();
+        std::fs::write(init_d.join("rakitra-webping--20001"), "").unwrap();
         std::fs::write(init_d.join("networking"), "").unwrap();
         assert!(!OpenRc.any_left(&fixture.system, &app()).await.unwrap());
         std::fs::write(init_d.join(SERVICE), "").unwrap();
         assert!(OpenRc.any_left(&fixture.system, &app()).await.unwrap());
+    }
+
+    fn on_openrc() -> Fixture {
+        let mut fixture = fixture();
+        fixture.system.init = Init::OpenRc;
+        fixture
+    }
+
+    #[tokio::test]
+    async fn the_init_dispatch_reaches_openrc_for_every_operation() {
+        use rakitra_ipc::helper::ServiceAction;
+
+        let fixture = on_openrc();
+        let ask = |request| fixture.ask(request);
+        assert_eq!(
+            ask(HelperRequest::WriteUnit { spec: spec() }).await,
+            HelperResponse::Done
+        );
+        assert!(fixture.system.paths.init_d.join(SERVICE).exists());
+        for action in [
+            ServiceAction::Start,
+            ServiceAction::Stop,
+            ServiceAction::Restart,
+        ] {
+            let request = HelperRequest::Service {
+                app: app(),
+                port: port(),
+                action,
+            };
+            assert_eq!(ask(request).await, HelperResponse::Done, "{action:?}");
+        }
+        assert!(
+            Init::OpenRc
+                .any_left(&fixture.system, &app())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            ask(HelperRequest::RemoveUnit {
+                app: app(),
+                port: port()
+            })
+            .await,
+            HelperResponse::Done
+        );
+        assert!(
+            !Init::OpenRc
+                .any_left(&fixture.system, &app())
+                .await
+                .unwrap()
+        );
+    }
+
+    /// Every command of a write, a start and a removal that fails stops
+    /// that request.
+    #[tokio::test]
+    async fn a_failing_command_stops_each_openrc_request() {
+        use rakitra_ipc::helper::ServiceAction;
+
+        for (name, request) in [
+            (
+                "start",
+                HelperRequest::Service {
+                    app: app(),
+                    port: port(),
+                    action: ServiceAction::Start,
+                },
+            ),
+            (
+                "stop",
+                HelperRequest::Service {
+                    app: app(),
+                    port: port(),
+                    action: ServiceAction::Stop,
+                },
+            ),
+            (
+                "restart",
+                HelperRequest::Service {
+                    app: app(),
+                    port: port(),
+                    action: ServiceAction::Restart,
+                },
+            ),
+            (
+                "remove",
+                HelperRequest::RemoveUnit {
+                    app: app(),
+                    port: port(),
+                },
+            ),
+        ] {
+            let setup = || {
+                let fixture = on_openrc();
+                let system = &fixture.system;
+                std::fs::create_dir_all(&system.paths.run_specs).unwrap();
+                std::fs::write(system.paths.init_d.join(SERVICE), "").unwrap();
+                std::fs::write(system.paths.run_specs.join("web--20001.json"), "{}").unwrap();
+                std::fs::write(system.paths.runlevel.join(SERVICE), "").unwrap();
+                fixture
+            };
+            let (clean, walked) = Fixture::walk(setup, &request).await;
+            assert_eq!(clean, HelperResponse::Done, "{name}");
+            assert!(!walked.is_empty(), "{name}");
+            for (line, response) in walked {
+                assert_ne!(response, HelperResponse::Done, "{name}: {line}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_path_below_a_file_is_an_error_not_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(!exists(dir.path().join("gone")).await.unwrap());
+        assert!(exists(file.clone()).await.unwrap());
+        assert!(exists(file.join("below")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_start_and_a_restart_rotate_a_log_that_grew_too_large() {
+        for action in [ServiceAction::Start, ServiceAction::Restart] {
+            let fixture = fixture();
+            let dir = fixture.system.paths.log_dir.clone();
+            std::fs::create_dir_all(&dir).unwrap();
+            let log = std::fs::File::create(dir.join("web.log")).unwrap();
+            log.set_len(crate::filelog::MAX_LOG_FILE).unwrap();
+
+            OpenRc
+                .service(&fixture.system, &app(), port(), action)
+                .await
+                .unwrap();
+
+            assert!(dir.join("web.log.1").exists(), "{action:?}");
+        }
     }
 }

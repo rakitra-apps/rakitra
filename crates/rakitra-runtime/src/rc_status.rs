@@ -1,10 +1,10 @@
-//! An instance's status on OpenRC, read with `rc-service <name> status`
+//! An instance's status on `OpenRC`, read with `rc-service <name> status`
 //! (ADR 0040).
 //!
 //! Like `systemctl show`, reading a status needs no privilege, so
-//! `rakitrad` asks OpenRC itself rather than the root helper. OpenRC has no
+//! `rakitrad` asks `OpenRC` itself rather than the root helper. `OpenRC` has no
 //! restart counter and no sub-state: `restarts` is always 0 and the
-//! sub-state is OpenRC's own word.
+//! sub-state is `OpenRC`'s own word.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,7 +20,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most read from each of its two outputs: one short line.
 const MAX_OUTPUT: u64 = 4096;
 
-/// The longest word OpenRC prints after `status:`.
+/// The longest word `OpenRC` prints after `status:`.
 const MAX_WORD_LEN: usize = 16;
 
 /// The most a pid file is read: a pid is ten digits at most.
@@ -30,7 +30,7 @@ const MAX_PID_FILE: u64 = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RcService {
     program: PathBuf,
-    /// Where OpenRC keeps its scripts: a missing script is `not_found`.
+    /// Where `OpenRC` keeps its scripts: a missing script is `not_found`.
     init_d: PathBuf,
     /// Where the supervisor writes `<name>.pid`.
     run: PathBuf,
@@ -39,7 +39,7 @@ pub struct RcService {
 }
 
 impl Default for RcService {
-    /// `/sbin/rc-service`, with OpenRC's usual places.
+    /// `/sbin/rc-service`, with `OpenRC`'s usual places.
     fn default() -> Self {
         Self {
             program: PathBuf::from("/sbin/rc-service"),
@@ -120,7 +120,7 @@ fn state_of(word: &str) -> InstanceState {
 }
 
 /// The word after `status:` in what `rc-service` printed, from either of
-/// its outputs: OpenRC writes `crashed` to stderr and the rest to stdout.
+/// its outputs: `OpenRC` writes `crashed` to stderr and the rest to stdout.
 pub(crate) fn parse(text: &str) -> Result<&str, StatusError> {
     let word = text
         .lines()
@@ -186,7 +186,6 @@ async fn read_capped(pipe: impl tokio::io::AsyncRead + Unpin) -> Result<Vec<u8>,
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
 
@@ -243,13 +242,18 @@ mod tests {
                 std::fs::create_dir_all(dir.path().join(sub)).unwrap();
             }
             std::fs::write(dir.path().join("init.d/web"), "").unwrap();
-            let script = dir.path().join("rc-service");
-            std::fs::write(
-                &script,
-                format!("#!/bin/sh\nprintf '%s\\n' '{text}'\nexit {code}\n"),
+            // The script is in the repository, not written here: a file
+            // written by a test cannot be run while another thread forks.
+            std::os::unix::fs::symlink(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/fake-rc-service"
+                ),
+                dir.path().join("rc-service"),
             )
             .unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(dir.path().join("out"), format!("{text}\n")).unwrap();
+            std::fs::write(dir.path().join("code"), format!("{code}\n")).unwrap();
             Self { dir }
         }
 
@@ -335,6 +339,39 @@ mod tests {
         let mut service = fake.service();
         service.program = fake.dir.path().join("absent");
         let error = service.show("web").await.unwrap_err();
+        assert!(matches!(error, StatusError::Io(_)), "{error:?}");
+    }
+
+    #[test]
+    fn a_word_of_exactly_the_longest_is_read_and_one_more_is_not() {
+        let longest = "a".repeat(MAX_WORD_LEN);
+        assert_eq!(parse(&format!("status: {longest}")).unwrap(), longest);
+        assert!(matches!(
+            parse(&format!("status: {longest}a")),
+            Err(StatusError::Malformed(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn output_of_exactly_the_most_bytes_is_read_and_one_more_is_not() {
+        // The fake adds a newline.
+        let status = " * status: started";
+        let pad = |total: usize| format!("{status}{}", " ".repeat(total - status.len() - 1));
+        let fake = Fake::new(&pad(usize::try_from(MAX_OUTPUT).unwrap()), 0);
+        assert_eq!(
+            fake.service().show("web").await.unwrap().sub_state,
+            "started"
+        );
+        let fake = Fake::new(&pad(usize::try_from(MAX_OUTPUT).unwrap() + 1), 0);
+        let error = fake.service().show("web").await.unwrap_err();
+        assert!(matches!(error, StatusError::TooLarge), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_script_that_cannot_be_looked_at_is_an_error_not_a_missing_one() {
+        let fake = Fake::new(" * status: started", 0);
+        // `web` is a file, so nothing can be below it.
+        let error = fake.service().show("web/status").await.unwrap_err();
         assert!(matches!(error, StatusError::Io(_)), "{error:?}");
     }
 

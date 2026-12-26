@@ -63,6 +63,7 @@ const fn civil(days: i64) -> (i64, i64, i64) {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 

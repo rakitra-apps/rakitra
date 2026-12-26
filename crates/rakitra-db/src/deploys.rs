@@ -54,6 +54,16 @@ pub struct StartCommand {
     pub args: Vec<CommandArg>,
 }
 
+/// A deleted app that still has something on the server it ran on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AppCleanup {
+    /// Its name, which no new app gets before the cleanup is done.
+    pub name: rakitra_core::AppName,
+    /// Where it ran; `None` for a deletion older than migration 0024.
+    pub server_id: Option<ServerId>,
+}
+
 /// One build of an app, kept in its own directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -597,18 +607,28 @@ impl Database {
         .await
     }
 
-    /// The names of deleted apps whose units, data, user and directories
-    /// are still to be removed, oldest first.
+    /// The deleted apps whose units, data, user and directories are still
+    /// to be removed, oldest first.
     ///
     /// # Errors
     ///
     /// [`DbError::Corrupt`] for a row that does not decode, and the errors
     /// of reading.
-    pub async fn app_cleanups(&self) -> Result<Vec<rakitra_core::AppName>, DbError> {
+    pub async fn app_cleanups(&self) -> Result<Vec<AppCleanup>, DbError> {
         self.read(|conn| {
-            rows(conn, sql::APP_CLEANUPS, [], |(name,): (String,)| {
-                parse(&name, "app cleanup name")
-            })
+            rows(
+                conn,
+                sql::APP_CLEANUPS,
+                [],
+                |(name, server): (String, Option<String>)| {
+                    Ok(AppCleanup {
+                        name: parse(&name, "app cleanup name")?,
+                        server_id: server
+                            .map(|id| parse(&id, "app cleanup server"))
+                            .transpose()?,
+                    })
+                },
+            )
         })
         .await
     }

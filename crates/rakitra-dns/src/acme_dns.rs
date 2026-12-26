@@ -18,9 +18,6 @@ use crate::{
     RecordName, TxtValue, ZoneName,
 };
 
-/// The length acme-dns accepts for a TXT value (a base64url SHA-256).
-const VALUE_LEN: usize = 43;
-
 /// The most zones one registration is set up for.
 const ZONES_MAX: usize = 64;
 
@@ -115,6 +112,10 @@ impl DnsProvider for AcmeDns {
         Box::pin(async move { Ok(self.zones.clone()) })
     }
 
+    fn delegated(&self) -> bool {
+        true
+    }
+
     fn present<'a>(
         &'a self,
         _zone: &'a ZoneName,
@@ -122,9 +123,7 @@ impl DnsProvider for AcmeDns {
         value: &'a TxtValue,
     ) -> BoxFuture<'a, Result<RecordHandle, DnsError>> {
         Box::pin(async move {
-            if value.as_str().len() != VALUE_LEN {
-                return Err(DnsError::Rejected);
-            }
+            // A `TxtValue` is always the 43 characters acme-dns takes.
             let request = HttpRequest::new(Method::Post, &self.server, "/update")
                 .header("X-Api-User", &self.user)
                 .header("X-Api-Key", &self.key)

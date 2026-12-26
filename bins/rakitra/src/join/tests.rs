@@ -40,7 +40,7 @@ fn a_join_writes_every_credential_with_the_right_mode() {
 
     let seen = script.thread.join().unwrap();
     assert!(
-        seen[0].head.starts_with("POST /v1/agent/join"),
+        seen[0].head.starts_with("post /v1/agent/join"),
         "{}",
         seen[0].head
     );
@@ -128,6 +128,34 @@ fn only_a_certificate_passes() {
         "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n"
     ));
     assert!(!is_certificate("-----BEGIN CERTIFICATE-----\nAAAA\n"));
+}
+
+#[test]
+fn a_certificate_may_be_64_kib_and_not_a_byte_more() {
+    let frame = |len: usize| {
+        let (head, tail) = (
+            "-----BEGIN CERTIFICATE-----\n",
+            "\n-----END CERTIFICATE-----",
+        );
+        let fill = len - head.len() - tail.len();
+        format!("{head}{}{tail}", "A".repeat(fill))
+    };
+    assert!(is_certificate(&frame(64 * 1024)));
+    assert!(!is_certificate(&frame(64 * 1024 + 1)));
+}
+
+#[test]
+fn a_directory_that_cannot_be_read_is_not_made() {
+    let parent = rakitra_testkit::private_dir().unwrap();
+    let file = parent.path().join("file");
+    fs::write(&file, "x").unwrap();
+    // Below a file the error is "not a directory", not "not found".
+    let failure = check_dir(&file.join("agent")).unwrap_err();
+    assert!(
+        failure.message.contains("cannot read"),
+        "{}",
+        failure.message
+    );
 }
 
 #[test]

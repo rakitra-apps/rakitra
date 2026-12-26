@@ -43,7 +43,7 @@ impl Desec {
 
     fn request(&self, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target)
-            .header("Authorization", &format!("Token {}", &*self.token))
+            .header("Authorization", &format!("Token {}", *self.token))
     }
 
     /// The values and the TTL of the set; empty when there is none.
@@ -78,7 +78,7 @@ impl Desec {
         records: &[String],
         ttl: u64,
     ) -> Result<(), DnsError> {
-        let path = format!("/api/v1/domains/{zone}/rrsets/{}/TXT/", sub);
+        let path = format!("/api/v1/domains/{zone}/rrsets/{sub}/TXT/");
         if records.is_empty() {
             return send_delete(&*self.http, self.request(Method::Delete, &path)).await;
         }
@@ -117,7 +117,7 @@ impl DnsProvider for Desec {
     ) -> BoxFuture<'a, Result<RecordHandle, DnsError>> {
         Box::pin(async move {
             let sub = relative(zone, name);
-            let path = format!("/api/v1/domains/{zone}/rrsets/{}/TXT/", sub);
+            let path = format!("/api/v1/domains/{zone}/rrsets/{sub}/TXT/");
             let (mut records, ttl) = self.read(&path).await?;
             let quoted = quoted(value.as_str());
             if !records.contains(&quoted) {
@@ -138,7 +138,7 @@ impl DnsProvider for Desec {
             if !safe_sub(sub) {
                 return Err(DnsError::Rejected);
             }
-            let path = format!("/api/v1/domains/{zone}/rrsets/{}/TXT/", sub);
+            let path = format!("/api/v1/domains/{zone}/rrsets/{sub}/TXT/");
             let (mut records, ttl) = self.read(&path).await?;
             let quoted = quoted(value);
             let before = records.len();
@@ -152,6 +152,7 @@ impl DnsProvider for Desec {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::FakeHttp;
@@ -320,5 +321,13 @@ mod tests {
         let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
         assert!(Desec::new(r#"{"a":1}"#, "desec-token-1234", http.clone()).is_err());
         assert!(Desec::new("{}", "no", http).is_err());
+    }
+
+    #[test]
+    fn debug_output_names_the_provider_and_hides_the_token() {
+        let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
+        let shown = format!("{:?}", Desec::new("{}", "desec-token-1234", http).unwrap());
+        assert!(shown.contains("Desec"));
+        assert!(!shown.contains("token-1234"));
     }
 }

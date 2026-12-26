@@ -92,13 +92,7 @@ impl Keyring {
     ) -> Result<SecretString, CryptoError> {
         // Every size is checked before the key is looked up, so bytes that
         // cannot be a sealed value are `Malformed` whatever key they name.
-        let (id, header, rest) = split_header(sealed)?;
-        let (nonce, rest) = rest
-            .split_first_chunk::<NONCE_LEN>()
-            .ok_or(CryptoError::Malformed)?;
-        let (body, tag) = rest
-            .split_last_chunk::<TAG_LEN>()
-            .ok_or(CryptoError::Malformed)?;
+        let (id, header, nonce, body, tag) = split_sealed(sealed)?;
         if body.len() > MAX_ENV_VALUE_LEN {
             return Err(CryptoError::Malformed);
         }
@@ -158,6 +152,32 @@ pub(crate) fn split_header(
     }
     let id = KeyId::new(u32::from_be_bytes([a, b, c, d])).ok_or(CryptoError::Malformed)?;
     Ok((id, header, rest))
+}
+
+/// A sealed value cut into key id, header, nonce, body and tag.
+pub(crate) type Sealed<'a> = (
+    KeyId,
+    &'a [u8; HEADER_LEN],
+    &'a [u8; NONCE_LEN],
+    &'a [u8],
+    &'a [u8; TAG_LEN],
+);
+
+/// Cuts a sealed value into its parts.
+///
+/// # Errors
+///
+/// [`CryptoError::Malformed`] for a header that is not ours or a value too
+/// short to hold a nonce and a tag.
+pub(crate) fn split_sealed(sealed: &[u8]) -> Result<Sealed<'_>, CryptoError> {
+    let (id, header, rest) = split_header(sealed)?;
+    let (nonce, rest) = rest
+        .split_first_chunk::<NONCE_LEN>()
+        .ok_or(CryptoError::Malformed)?;
+    let (body, tag) = rest
+        .split_last_chunk::<TAG_LEN>()
+        .ok_or(CryptoError::Malformed)?;
+    Ok((id, header, nonce, body, tag))
 }
 
 /// The associated data binding a sealed value to its header, app and name.
@@ -380,6 +400,31 @@ mod tests {
                 };
                 assert!(expected, "byte {at} ^ {flip:#x}: {error:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_value_is_cut_into_its_parts_or_refused() {
+        let mut bytes = vec![VERSION, 0, 0, 0, 1];
+        bytes.extend_from_slice(&[7; NONCE_LEN]);
+        bytes.extend_from_slice(b"body");
+        bytes.extend_from_slice(&[9; TAG_LEN]);
+        let (id, header, nonce, body, tag) = split_sealed(&bytes).unwrap();
+        assert_eq!(id.get(), 1);
+        assert_eq!(header, &[VERSION, 0, 0, 0, 1]);
+        assert_eq!(nonce, &[7; NONCE_LEN]);
+        assert_eq!(body, b"body");
+        assert_eq!(tag, &[9; TAG_LEN]);
+        // A header only, a header and part of a nonce, and a nonce without a tag.
+        for len in [
+            HEADER_LEN,
+            HEADER_LEN + 5,
+            HEADER_LEN + NONCE_LEN + TAG_LEN - 1,
+        ] {
+            assert!(
+                matches!(split_sealed(&bytes[..len]), Err(CryptoError::Malformed)),
+                "{len}"
+            );
         }
     }
 

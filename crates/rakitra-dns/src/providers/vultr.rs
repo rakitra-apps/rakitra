@@ -38,7 +38,7 @@ impl Vultr {
 
     fn request(&self, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target)
-            .header("Authorization", &format!("Bearer {}", &*self.token))
+            .header("Authorization", &format!("Bearer {}", *self.token))
     }
 }
 
@@ -97,6 +97,7 @@ impl DnsProvider for Vultr {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::FakeHttp;
@@ -186,5 +187,13 @@ mod tests {
         let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
         assert!(Vultr::new("[1]", "vultr-token-1234", http.clone()).is_err());
         assert!(Vultr::new("{}", "", http).is_err());
+    }
+
+    #[test]
+    fn debug_output_names_the_provider_and_hides_the_token() {
+        let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
+        let shown = format!("{:?}", Vultr::new("{}", "vultr-token-1234", http).unwrap());
+        assert!(shown.contains("Vultr"));
+        assert!(!shown.contains("token-1234"));
     }
 }

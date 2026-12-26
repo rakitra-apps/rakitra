@@ -180,7 +180,7 @@ impl GoogleCloud {
         Ok(Zeroizing::new(token.to_owned()))
     }
 
-    fn request(&self, token: &str, method: Method, target: &str) -> HttpRequest {
+    fn request(token: &str, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target).header("Authorization", &format!("Bearer {token}"))
     }
 
@@ -191,7 +191,7 @@ impl GoogleCloud {
     /// The public managed zones: (`dnsName` without its dot, the zone's name).
     async fn managed_zones(&self, token: &str) -> Result<Vec<(ZoneName, String)>, DnsError> {
         let target = format!("{}/managedZones", self.base());
-        let body = send_json(&*self.http, self.request(token, Method::Get, &target)).await?;
+        let body = send_json(&*self.http, Self::request(token, Method::Get, &target)).await?;
         Ok(body
             .get("managedZones")
             .and_then(Value::as_array)
@@ -218,7 +218,7 @@ impl GoogleCloud {
             "{}/managedZones/{managed}/rrsets?name={fqdn}.&type=TXT",
             self.base()
         );
-        let body = send_json(&*self.http, self.request(token, Method::Get, &target)).await?;
+        let body = send_json(&*self.http, Self::request(token, Method::Get, &target)).await?;
         let wanted = format!("{fqdn}.");
         let set = body
             .get("rrsets")
@@ -266,9 +266,7 @@ impl GoogleCloud {
             body.insert("additions".to_owned(), json!([set(new, old.1)]));
         }
         let target = format!("{}/managedZones/{managed}/changes", self.base());
-        let request = self
-            .request(token, Method::Post, &target)
-            .json(&Value::Object(body));
+        let request = Self::request(token, Method::Post, &target).json(&Value::Object(body));
         send_json(&*self.http, request).await.map(|_| ())
     }
 
@@ -351,6 +349,7 @@ impl DnsProvider for GoogleCloud {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use aws_lc_rs::signature::{KeyPair, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 
@@ -410,7 +409,7 @@ mod tests {
         let decode = |text: &str| {
             // base64url back to bytes through the standard decoder.
             let mut std = text.replace('-', "+").replace('_', "/");
-            while std.len() % 4 != 0 {
+            while !std.len().is_multiple_of(4) {
                 std.push('=');
             }
             b64::decode(&std).unwrap()
@@ -594,7 +593,7 @@ mod tests {
                 "{text}"
             );
         }
-        assert!(http.requests().is_empty());
+        assert!(http.requests().is_empty(), "{:?}", http.requests());
     }
 
     #[tokio::test]
@@ -654,6 +653,8 @@ mod tests {
             json!({"client_email":"a@b","private_key":"not pem"}).to_string(),
             json!({"client_email":"","private_key":KEY}).to_string(),
             json!({"client_email":"a b@c","private_key":KEY}).to_string(),
+            json!({"client_email":"a\"@c","private_key":KEY}).to_string(),
+            json!({"client_email":format!("{}@c", "a".repeat(300)),"private_key":KEY}).to_string(),
             json!({"private_key":KEY}).to_string(),
         ];
         for creds in cases {
@@ -684,5 +685,73 @@ mod tests {
             None
         );
         assert_eq!(pem_der("Zm9v"), None);
+        assert_eq!(pem_der("-----BEGIN PRIVATE KEY----- Zm9v"), None);
+    }
+
+    #[test]
+    fn the_real_clock_is_past_2020() {
+        assert!(unix_seconds() > 1_577_836_800);
+    }
+
+    #[tokio::test]
+    async fn a_call_that_fails_at_any_step_fails_present_and_cleanup() {
+        let both = json!({"rrsets":[{"name":"_acme-challenge.example.com.","type":"TXT","ttl":60,
+            "rrdatas":["\"other\"", format!("\"{VALUE}\"")]}]})
+        .to_string();
+        let handle =
+            RecordHandle::new(&format!("public-one|_acme-challenge.example.com|{VALUE}")).unwrap();
+        let steps = [TOKEN, ZONES, r#"{"rrsets":[]}"#, "{}"];
+        for ok in 0..steps.len() {
+            let mut http = FakeHttp::new();
+            for step in &steps[..ok] {
+                http = http.reply(200, step);
+            }
+            let http = Arc::new(http.fail(crate::HttpError::Timeout));
+            assert!(
+                provider(&http)
+                    .present(&zone(), &name(), &value())
+                    .await
+                    .is_err(),
+                "present after {ok}"
+            );
+        }
+        let steps = [TOKEN, &both, "{}"];
+        for ok in 0..steps.len() {
+            let mut http = FakeHttp::new();
+            for step in &steps[..ok] {
+                http = http.reply(200, step);
+            }
+            let http = Arc::new(http.fail(crate::HttpError::Timeout));
+            assert!(
+                provider(&http).cleanup(&zone(), &handle).await.is_err(),
+                "cleanup after {ok}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_set_of_another_type_or_name_is_not_the_set_to_extend() {
+        let existing = json!({"rrsets":[
+            {"name":"_acme-challenge.example.com.","type":"CNAME","ttl":300,"rrdatas":["x.example.net."]},
+            {"name":"_acme-challenge.other.example.com.","type":"TXT","ttl":300,"rrdatas":["\"other\""]},
+        ]})
+        .to_string();
+        let http = Arc::new(
+            FakeHttp::new()
+                .reply(200, TOKEN)
+                .reply(200, ZONES)
+                .reply(200, &existing)
+                .reply(200, "{}"),
+        );
+        provider(&http)
+            .present(&zone(), &name(), &value())
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&http.requests()[3].body).unwrap();
+        assert!(body.get("deletions").is_none(), "{body}");
+        assert_eq!(
+            body["additions"][0]["rrdatas"],
+            json!([format!("\"{VALUE}\"")])
+        );
     }
 }

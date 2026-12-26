@@ -5,6 +5,7 @@
 //! The spec, the plan, `--check`, the cgroup, the identity, the mounts,
 //! Landlock, seccomp, and the exec. A step that fails stops the launch, so
 //! no app ever runs with half a sandbox.
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 pub mod cgroup;
 pub mod confine;
@@ -16,6 +17,10 @@ pub mod mounts;
 pub mod passwd;
 pub mod plan;
 pub mod spec;
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod nstests;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -206,6 +211,7 @@ fn run(options: &Options) -> Result<(), RunError> {
 }
 
 /// Confines the process as `plan` says and becomes the program.
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn launch(
     options: &Options,
     plan: &Plan,
@@ -291,5 +297,21 @@ mod tests {
             run(&options),
             Err(RunError::Spec(spec::SpecError::Io { .. }))
         ));
+    }
+
+    #[test]
+    fn help_and_version_succeed_and_a_usage_error_exits_with_two() {
+        assert_eq!(main_with_args(args(&["--help"])), ExitCode::SUCCESS);
+        assert_eq!(main_with_args(args(&["--version"])), ExitCode::SUCCESS);
+        assert_eq!(main_with_args(args(&[])), ExitCode::from(2));
+        assert_eq!(main_with_args(args(&["--shell", "x"])), ExitCode::from(2));
+    }
+
+    #[test]
+    fn a_launch_that_is_refused_exits_with_failure() {
+        assert_eq!(
+            main_with_args(args(&["--check", "/nonexistent/web--20001.json"])),
+            ExitCode::FAILURE
+        );
     }
 }

@@ -18,6 +18,8 @@
 //! key opens it, so a copy of main's database or a message meant for
 //! another worker is of no use.
 
+use std::fmt::Write as _;
+
 use aws_lc_rs::agreement::{self, PrivateKey, UnparsedPublicKey, X25519};
 use aws_lc_rs::encoding::{AsBigEndian, Curve25519SeedBin};
 use chacha20poly1305::{AeadInOut, Key, KeyInit, Tag, XChaCha20Poly1305, XNonce};
@@ -111,10 +113,14 @@ fn decode_hex(text: &str) -> Result<[u8; BOX_KEY_LEN], CryptoError> {
     {
         return Err(CryptoError::KeyLength);
     }
+    // Every byte is a lowercase hex digit, checked above.
+    let value = |digit: u8| match digit {
+        b'0'..=b'9' => digit.wrapping_sub(b'0'),
+        _ => digit.wrapping_sub(b'a').wrapping_add(10),
+    };
     let mut bytes = [0_u8; BOX_KEY_LEN];
-    for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
-        let digits = std::str::from_utf8(pair).map_err(|_| CryptoError::KeyLength)?;
-        *byte = u8::from_str_radix(digits, 16).map_err(|_| CryptoError::KeyLength)?;
+    for (byte, [high, low]) in bytes.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
+        *byte = value(*high).wrapping_mul(16).wrapping_add(value(*low));
     }
     Ok(bytes)
 }
@@ -152,7 +158,13 @@ impl WorkerPublicKey {
     /// The key as 64 lowercase hex digits.
     #[must_use]
     pub fn to_hex(&self) -> String {
-        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
+        self.0.iter().fold(
+            String::with_capacity(BOX_KEY_LEN.saturating_mul(2)),
+            |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            },
+        )
     }
 
     /// The 32 bytes.
@@ -376,6 +388,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sealed_value_is_exactly_as_long_as_the_format_says() {
+        let public = WorkerSecretKey::generate().unwrap().public().unwrap();
+        // Version, ephemeral key, nonce, the value, tag.
+        let fixed = 1 + 32 + 24 + 16;
+
+        assert_eq!(MIN_SEALED_BOX_LEN, fixed + 1);
+        assert_eq!(MAX_SEALED_BOX_LEN, fixed + MAX_ENV_VALUE_LEN);
+        assert_eq!(public.seal(&secret("v"), b"c").unwrap().len(), 74);
+        assert_eq!(public.seal(&secret("vv"), b"c").unwrap().len(), 75);
+    }
+
+    #[test]
     fn sizes_and_versions_outside_the_format_are_malformed() {
         let key = WorkerSecretKey::generate().unwrap();
         let sealed = key.public().unwrap().seal(&secret("v"), b"c").unwrap();
@@ -503,7 +527,10 @@ mod tests {
     #[test]
     fn a_secret_key_reads_back_from_hex() {
         let key = WorkerSecretKey::generate().unwrap();
-        let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let hex = key.to_bytes().iter().fold(String::new(), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        });
         let again = WorkerSecretKey::from_hex(&hex).unwrap();
         assert_eq!(again.to_bytes().as_slice(), key.to_bytes().as_slice());
         assert!(matches!(

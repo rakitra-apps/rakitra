@@ -68,7 +68,7 @@ use table::Routes;
 const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/proxy";
 
 /// Where the last route table and the certificates are kept unless `--state-dir` says otherwise.
-const DEFAULT_STATE_DIR: &str = "/var/lib/rakitra-proxy";
+const DEFAULT_STATE_DIR: &str = "/var/lib/rakitra-proxy/state";
 
 /// Where `rakitrad` listens for the panel unless `--panel-dir` says otherwise.
 const DEFAULT_PANEL_DIR: &str = "/run/rakitra/panel";
@@ -436,7 +436,7 @@ mod tests {
             config,
             Config {
                 socket_dir: CleanDir::new(Path::new("/run/rakitra/proxy")).unwrap(),
-                state_dir: CleanDir::new(Path::new("/var/lib/rakitra-proxy")).unwrap(),
+                state_dir: CleanDir::new(Path::new("/var/lib/rakitra-proxy/state")).unwrap(),
                 sites_dir: CleanDir::new(Path::new("/srv/rakitra/sites")).unwrap(),
                 panel_dir: CleanDir::new(Path::new("/run/rakitra/panel")).unwrap(),
                 agent_dir: CleanDir::new(Path::new("/run/rakitra/agent")).unwrap(),

@@ -1,12 +1,11 @@
 //! Hands the connections of workers to rakitrad (ADR 0027).
 //!
 //! Port 443 is the proxy's. A worker's connection is told apart from a
-//! visitor's by the ALPN of its ClientHello: `rakitra-agent/1`. The proxy
+//! visitor's by the ALPN of its `ClientHello`: `rakitra-agent/1`. The proxy
 //! only looks at the hello (it is not consumed) and, for a worker, connects
 //! the raw bytes to `agent.sock`. It never terminates that TLS, holds no
 //! key for it and reads no message of it: rakitrad checks the certificate.
 
-use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -33,17 +32,19 @@ const PEEK_PAUSE: Duration = Duration::from_millis(20);
 /// How long rakitrad has to accept the connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Whether the connection in `stream` opens with a ClientHello that offers
+/// Whether the connection in `stream` opens with a `ClientHello` that offers
 /// the worker ALPN. Nothing is read from the stream.
 pub(crate) async fn is_worker(stream: &TcpStream) -> bool {
-    let deadline = Instant::now() + PEEK_DEADLINE;
+    let Some(deadline) = Instant::now().checked_add(PEEK_DEADLINE) else {
+        return false;
+    };
     let mut buffer = [0_u8; PEEK_LIMIT];
     let mut seen = 0;
     loop {
         let Ok(Ok(len)) = tokio::time::timeout_at(deadline, stream.peek(&mut buffer)).await else {
             return false;
         };
-        match offers_worker_alpn(&buffer[..len]) {
+        match offers_worker_alpn(buffer.get(..len).unwrap_or_default()) {
             Some(answer) => return answer,
             // Not whole yet: only a longer peek can tell. A full buffer
             // that is still not a whole hello is not a worker's.
@@ -51,7 +52,10 @@ pub(crate) async fn is_worker(stream: &TcpStream) -> bool {
             None => {}
         }
         if len == seen {
-            if Instant::now() + PEEK_PAUSE >= deadline {
+            if Instant::now()
+                .checked_add(PEEK_PAUSE)
+                .is_none_or(|next| next >= deadline)
+            {
                 return false;
             }
             tokio::time::sleep(PEEK_PAUSE).await;
@@ -105,14 +109,12 @@ pub(crate) async fn bridge(
         }
     };
     tokio::select! {
-        copied = copy_bidirectional(&mut stream, &mut onward) => report(copied),
+        copied = copy_bidirectional(&mut stream, &mut onward) => {
+            if let Err(error) = copied {
+                debug!(%error, "a worker connection ended with an error");
+            }
+        }
         _ = stopping.wait_for(|stop| *stop) => {}
-    }
-}
-
-fn report(copied: io::Result<(u64, u64)>) {
-    if let Err(error) = copied {
-        debug!(%error, "a worker connection ended with an error");
     }
 }
 
@@ -120,6 +122,7 @@ fn report(copied: io::Result<(u64, u64)>) {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use rustls::{ClientConfig, RootCertStore};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -127,7 +130,7 @@ mod tests {
 
     use super::*;
 
-    /// The bytes of a ClientHello that offers `alpn`.
+    /// The bytes of a `ClientHello` that offers `alpn`.
     fn hello(alpn: &[&[u8]]) -> Vec<u8> {
         let mut config = ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
@@ -217,6 +220,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_full_buffer_of_half_a_hello_is_refused_at_once() {
+        let mut bytes = vec![0x16, 0x03, 0x01, 0x7f, 0xff, 0x01];
+        bytes.resize(PEEK_LIMIT + 100, 0);
+        let (server, _client) = connected(bytes).await;
+        let began = Instant::now();
+
+        assert!(!is_worker(&server).await);
+        assert!(began.elapsed() < PEEK_PAUSE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn half_a_hello_that_never_finishes_is_waited_for_until_the_deadline() {
+        let bytes = hello(&[ALPN]);
+        let (server, _client) = connected(bytes[..10].to_vec()).await;
+        let began = Instant::now();
+
+        assert!(!is_worker(&server).await);
+        assert!(began.elapsed() >= PEEK_DEADLINE.saturating_sub(PEEK_PAUSE));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_silent_connection_is_not_a_worker_after_the_deadline() {
         let (server, _client) = connected(Vec::new()).await;
 
@@ -241,8 +265,13 @@ mod tests {
         client.read_exact(&mut back).await.unwrap();
 
         assert_eq!((&got, &back), (b"to rakitrad", b"to worker"));
+        // Each side ends the copy only once the other has closed too.
         drop(client);
-        bridged.await.unwrap();
+        drop(inner);
+        tokio::time::timeout(Duration::from_secs(10), bridged)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

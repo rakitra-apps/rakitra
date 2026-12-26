@@ -537,22 +537,22 @@ fn rakitrad_over_its_size_budget_fails() {
 }
 
 #[test]
-fn rakitrad_default_budgets_are_25_and_12_mib() {
+fn rakitrad_default_budgets_are_30_and_15_mib() {
     let result = run(&["rakitrad", "--help"]);
 
     assert_eq!(result.code, Some(0));
     assert!(
-        result.stdout.contains("[default: 25600]"),
+        result.stdout.contains("[default: 30720]"),
         "{}",
         result.stdout
     );
     assert!(
-        result.stdout.contains("[default: 12288]"),
+        result.stdout.contains("[default: 15360]"),
         "{}",
         result.stdout
     );
 
-    // A debug build of the fixture is far larger than 12 MiB.
+    // A debug build of the fixture is far larger than 15 MiB.
     let result = run(&[
         "rakitrad",
         "--patience-ms",
@@ -566,7 +566,7 @@ fn rakitrad_default_budgets_are_25_and_12_mib() {
     assert_eq!(result.code, Some(1), "{}", result.stdout);
     assert!(
         result.stdout.ends_with(&format!(
-            "over budget: binary size {} KiB > 12288 KiB\n",
+            "over budget: binary size {} KiB > 15360 KiB\n",
             fixture_kib()
         )),
         "{}",
@@ -811,7 +811,7 @@ fn proxy_that_refuses_or_closes_fails_as_unanswered() {
     for reply in [
         &b""[..],
         &b"\0\0\0\x05ab"[..],
-        &b"\0\0\0\x25{\"v\":12,\"rejected\":\"invalid_message\"}"[..],
+        &b"\0\0\0\x25{\"v\":13,\"rejected\":\"invalid_message\"}"[..],
     ] {
         let fake = fake_proxy(reply);
 
@@ -899,6 +899,95 @@ fn agent_without_credentials_fails_before_it_is_ready() {
         empty.path().to_str().unwrap(),
         TOOL,
         "serve-rakitrad",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn agent_that_starts_but_never_dials_fails_after_the_patience() {
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        "300",
+        "/bin/sh",
+        "-c",
+        "echo 'rakitrad agent started' >&2; exec tail -f /dev/null",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn proxy_that_is_ready_without_saying_where_visitors_go_fails() {
+    let socket = tempfile::tempdir().unwrap();
+    let result = run(&[
+        "proxy",
+        "--patience-ms",
+        "2000",
+        "--socket-dir",
+        socket.path().to_str().unwrap(),
+        "/bin/sh",
+        "-c",
+        "echo 'rakitra-proxy listening' >&2; exec tail -f /dev/null",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn agent_whose_state_directory_cannot_be_made_fails() {
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        "2000",
+        "--socket-dir",
+        "/proc/no-such-parent/state",
+        "/bin/sh",
+        "-c",
+        "exit 0",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.contains("creating the state directory"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn agent_that_dials_without_speaking_tls_fails_the_handshake() {
+    // $4 is the state directory the tool passes after `--role agent --agent-state-dir`.
+    let script = r#"echo 'rakitrad agent started' >&2
+port=$(cut -d: -f2 "$4/main")
+exec 3<>/dev/tcp/127.0.0.1/$port
+echo 'not tls' >&3
+exec 3>&-
+exec tail -f /dev/null"#;
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        "5000",
+        "/bin/bash",
+        "-c",
+        script,
+        "bash",
     ]);
 
     assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);

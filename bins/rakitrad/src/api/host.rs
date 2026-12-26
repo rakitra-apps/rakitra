@@ -186,21 +186,72 @@ mod tests {
         answer.json()["token"].as_str().unwrap().to_owned()
     }
 
-    fn port(port: u16) -> Option<Value> {
-        Some(json!({"ssh_port": port}))
+    fn port(port: u16) -> Value {
+        json!({"ssh_port": port})
     }
 
-    fn step(step: &str) -> Option<Value> {
-        Some(json!({"step": step}))
+    fn step(step: &str) -> Value {
+        json!({"step": step})
+    }
+
+    #[tokio::test]
+    async fn a_change_that_is_made_is_answered_even_when_its_record_cannot_be_kept() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let actor = Actor::new("root", "socket").unwrap();
+
+        let recorded = finish(
+            &f.app,
+            &actor,
+            "host.harden",
+            "swap",
+            Ok(HelperResponse::Done),
+        )
+        .await;
+        assert_eq!(recorded.status(), StatusCode::NO_CONTENT);
+        assert!(
+            f.app
+                .database
+                .audit_events(0, 1000)
+                .await
+                .unwrap()
+                .iter()
+                .any(|event| event.action == "host.harden")
+        );
+
+        f.app.database.fail_call(0);
+        let unrecorded = finish(
+            &f.app,
+            &actor,
+            "host.firewall",
+            "22",
+            Ok(HelperResponse::Done),
+        )
+        .await;
+        assert_eq!(
+            unrecorded.status(),
+            StatusCode::NO_CONTENT,
+            "the change stands"
+        );
+        assert!(
+            f.app
+                .database
+                .audit_events(0, 1000)
+                .await
+                .unwrap()
+                .iter()
+                .all(|event| event.action != "host.firewall")
+        );
     }
 
     #[tokio::test]
     async fn root_without_a_session_reaches_the_helper_and_finds_it_missing() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
-        let firewall = ask(&f, Call::Firewall, Peer::new(0), None, port(22)).await;
+        let firewall = ask(&f, Call::Firewall, Peer::new(0), None, Some(port(22))).await;
         let confirm = ask(&f, Call::Confirm, Peer::new(0), None, None).await;
-        let harden = ask(&f, Call::Harden, Peer::new(0), None, step("swap")).await;
+        let harden = ask(&f, Call::Harden, Peer::new(0), None, Some(step("swap"))).await;
 
         for (status, body) in [firewall, confirm, harden] {
             assert_eq!(status, 503, "{body}");
@@ -217,12 +268,27 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_may_not_do_it_even_signed_in() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let token = token(&f).await;
 
-        let firewall = ask(&f, Call::Firewall, Peer::new(1000), Some(&token), port(22)).await;
+        let firewall = ask(
+            &f,
+            Call::Firewall,
+            Peer::new(1000),
+            Some(&token),
+            Some(port(22)),
+        )
+        .await;
         let confirm = ask(&f, Call::Confirm, Peer::new(1000), Some(&token), None).await;
-        let harden = ask(&f, Call::Harden, Peer::new(1000), Some(&token), step("ssh")).await;
+        let harden = ask(
+            &f,
+            Call::Harden,
+            Peer::new(1000),
+            Some(&token),
+            Some(step("ssh")),
+        )
+        .await;
 
         for (status, body) in [firewall, confirm, harden] {
             assert_eq!(status, 403, "{body}");
@@ -232,10 +298,11 @@ mod tests {
 
     #[tokio::test]
     async fn someone_other_than_root_without_a_session_is_turned_away() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
-        let firewall = ask(&f, Call::Firewall, Peer::new(1000), None, port(22)).await;
-        let harden = ask(&f, Call::Harden, Peer::new(1000), None, step("ssh")).await;
+        let firewall = ask(&f, Call::Firewall, Peer::new(1000), None, Some(port(22))).await;
+        let harden = ask(&f, Call::Harden, Peer::new(1000), None, Some(step("ssh"))).await;
 
         for (status, body) in [firewall, harden] {
             assert_eq!(status, 401, "{body}");
@@ -245,25 +312,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_port_that_cannot_be_the_ssh_port_is_refused_before_the_helper_is_asked() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
         for bad in [0, 80, 443, 20_000, 25_000, 29_999] {
-            let (status, body) = ask(&f, Call::Firewall, Peer::new(0), None, port(bad)).await;
+            let (status, body) = ask(&f, Call::Firewall, Peer::new(0), None, Some(port(bad))).await;
             assert_eq!(status, 400, "{bad}: {body}");
             assert_eq!(body["error"]["code"], "bad_request");
         }
         for good in [1, 22, 2222, 19_999, 30_000, 65_535] {
-            let (status, _) = ask(&f, Call::Firewall, Peer::new(0), None, port(good)).await;
+            let (status, _) = ask(&f, Call::Firewall, Peer::new(0), None, Some(port(good))).await;
             assert_eq!(status, 503, "{good}");
         }
     }
 
     #[tokio::test]
     async fn a_body_that_is_not_the_documented_one_is_refused() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
         let seen = [
-            ask(&f, Call::Harden, Peer::new(0), None, step("reboot")).await,
+            ask(&f, Call::Harden, Peer::new(0), None, Some(step("reboot"))).await,
             ask(&f, Call::Harden, Peer::new(0), None, Some(json!({}))).await,
             ask(&f, Call::Harden, Peer::new(0), None, None).await,
             ask(
@@ -276,13 +345,15 @@ mod tests {
             .await,
         ];
 
-        for (status, body) in seen {
-            assert_eq!(status, 400, "{body}");
+        // The third has no body and no content type: not JSON at all.
+        for ((status, body), expected) in seen.into_iter().zip([400, 400, 415, 400]) {
+            assert_eq!(status, expected, "{body}");
         }
     }
 
     #[test]
     fn what_the_helper_refuses_is_a_conflict_and_what_it_cannot_do_is_unavailable() {
+        rakitra_testkit::log::init();
         for refused in [
             HelperFailure::FirewallPending,
             HelperFailure::NothingPending,
@@ -308,6 +379,7 @@ mod tests {
 
     #[test]
     fn every_step_has_the_name_the_audit_log_shows() {
+        rakitra_testkit::log::init();
         let all = [
             (HardenStep::Sysctl, "sysctl", helper::HardenStep::Sysctl),
             (HardenStep::Swap, "swap", helper::HardenStep::Swap),

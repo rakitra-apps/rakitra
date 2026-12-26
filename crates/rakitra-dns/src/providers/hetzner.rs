@@ -38,7 +38,7 @@ impl Hetzner {
 
     fn request(&self, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target)
-            .header("Authorization", &format!("Bearer {}", &*self.token))
+            .header("Authorization", &format!("Bearer {}", *self.token))
     }
 
     async fn action(
@@ -50,8 +50,8 @@ impl Hetzner {
     ) -> Result<(), DnsError> {
         let target = format!("/v1/zones/{zone}/rrsets/{rr_name}/TXT/actions/{action}");
         let mut body = serde_json::json!({"records": [{"value": quoted(value)}]});
-        if action == "add_records" {
-            body["ttl"] = serde_json::json!(TTL);
+        if let (true, Some(fields)) = (action == "add_records", body.as_object_mut()) {
+            fields.insert("ttl".to_owned(), serde_json::json!(TTL));
         }
         send(&*self.http, self.request(Method::Post, &target).json(&body)).await?;
         Ok(())
@@ -111,6 +111,7 @@ impl DnsProvider for Hetzner {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::FakeHttp;
@@ -186,7 +187,7 @@ mod tests {
                 "{text}"
             );
         }
-        assert!(http.requests().is_empty());
+        assert!(http.requests().is_empty(), "{:?}", http.requests());
     }
 
     #[tokio::test]
@@ -210,5 +211,16 @@ mod tests {
         let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
         assert!(Hetzner::new(r#"{"a":1}"#, "hetzner-token-1234", http.clone()).is_err());
         assert!(Hetzner::new("{}", "no", http).is_err());
+    }
+
+    #[test]
+    fn debug_output_names_the_provider_and_hides_the_token() {
+        let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
+        let shown = format!(
+            "{:?}",
+            Hetzner::new("{}", "hetzner-token-1234", http).unwrap()
+        );
+        assert!(shown.contains("Hetzner"));
+        assert!(!shown.contains("token-1234"));
     }
 }

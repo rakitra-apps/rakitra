@@ -344,30 +344,29 @@ impl Deployer {
     ) -> Result<(), UploadError> {
         seat.begin_upload(name, id).await?;
         let (sender, mut receiver) = mpsc::channel::<Bytes>(CHUNKS);
-        let forwarding = async {
+        let relay = async {
             while let Some(piece) = receiver.recv().await {
                 seat.send_upload(name, id, &piece).await?;
             }
             Ok::<(), UploadError>(())
         };
         // As at home, what the body did comes first.
-        let (pumped, forwarded) =
-            tokio::join!(pump(body, sender, until, MAX_UPLOAD_BYTES), forwarding);
-        let sent = match pumped {
-            Ok(()) => match forwarded {
+        let (read, relayed) = tokio::join!(pump(body, sender, until, MAX_UPLOAD_BYTES), relay);
+        let outcome = match read {
+            Ok(()) => match relayed {
                 Ok(()) => seat.finish_upload(name, id).await,
                 Err(error) => Err(error),
             },
             Err(error) => Err(error),
         };
-        if sent.is_err() {
+        if outcome.is_err() {
             // Best effort: the worker drops it by itself when it goes quiet.
             log_failure(
                 "dropping an upload on a worker",
                 seat.remove_partial(name, id).await,
             );
         }
-        sent
+        outcome
     }
 }
 

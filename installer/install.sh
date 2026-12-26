@@ -70,7 +70,7 @@ join_name=''
 while [ $# -gt 0 ]; do
     case $1 in
     install) action=install; shift ;;
-    join) action=join; shift ;;
+    join) action='join'; shift ;;
     --version)
         [ $# -ge 2 ] || die "--version needs a version, such as 0.2.0"
         version=$2
@@ -264,12 +264,15 @@ if [ "$action" = join ] && [ -z "$root" ] && [ -z "$start" ]; then
     token=${RAKITRA_JOIN_TOKEN:-}
     if [ -z "$token" ]; then
         { : </dev/tty; } 2>/dev/null || die "no terminal to ask the token on: set RAKITRA_JOIN_TOKEN"
-        trap 'stty echo </dev/tty 2>/dev/null || true' EXIT INT TERM
+        # The echo comes back and the work directory goes, however this ends
+        # (the INT/TERM/HUP trap above turns a signal into an exit).
+        trap 'stty echo </dev/tty 2>/dev/null || true; cleanup' EXIT
         printf 'Join token: ' >/dev/tty
         stty -echo </dev/tty
         IFS= read -r token </dev/tty || token=''
         stty echo </dev/tty
         echo >/dev/tty
+        trap cleanup EXIT
     fi
     [ -n "$token" ] || die "no token given"
     say "joining $address as $join_name"

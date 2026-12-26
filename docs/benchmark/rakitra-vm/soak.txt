@@ -1,0 +1,128 @@
+-- soak start
+  rakitra-helper: rss=1352KiB hwm=1352KiB fds=11 threads=3 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=3128KiB hwm=3276KiB fds=13 threads=3 cpu_ticks=0 wakeups=153
+  rakitrad: rss=11788KiB hwm=23456KiB fds=24 threads=7 cpu_ticks=7 wakeups=244
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=1 wakeups=9
+  MemTotal: 481256 KiB
+  MemAvailable: 401548 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  app.lab: rps=5340 ok=1.0000 p50=9.42ms p95=10.77ms p99=11.25ms status={'200': 3203948} errors={'aborted due to deadline': 50}
+  site.lab: rps=12226 ok=1.0000 p50=4.00ms p95=5.67ms p99=6.25ms status={'200': 7335669} errors={'aborted due to deadline': 48}
+-- soak 01:00
+  rakitra-helper: rss=1348KiB hwm=1360KiB fds=11 threads=1 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=3096KiB hwm=7528KiB fds=13 threads=9 cpu_ticks=44838 wakeups=159
+  rakitrad: rss=11832KiB hwm=23456KiB fds=24 threads=4 cpu_ticks=10 wakeups=1499
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=14775 wakeups=1896498
+  MemTotal: 481256 KiB
+  MemAvailable: 402288 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  app.lab: rps=5225 ok=1.0000 p50=9.59ms p95=10.96ms p99=11.46ms status={'200': 3135212} errors={'aborted due to deadline': 50}
+  site.lab: rps=12030 ok=1.0000 p50=4.05ms p95=5.76ms p99=6.31ms status={'200': 7218096} errors={'aborted due to deadline': 50}
+-- soak 01:10
+  rakitra-helper: rss=1348KiB hwm=1360KiB fds=11 threads=1 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=2948KiB hwm=7764KiB fds=13 threads=9 cpu_ticks=89934 wakeups=179
+  rakitrad: rss=11832KiB hwm=23456KiB fds=24 threads=4 cpu_ticks=13 wakeups=2773
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=29288 wakeups=3754533
+  MemTotal: 481256 KiB
+  MemAvailable: 402504 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  app.lab: rps=5224 ok=1.0000 p50=9.58ms p95=10.96ms p99=11.46ms status={'200': 3134439} errors={'aborted due to deadline': 50}
+  site.lab: rps=12038 ok=1.0000 p50=4.05ms p95=5.75ms p99=6.29ms status={'200': 7222666} errors={'aborted due to deadline': 49}
+-- soak 01:20
+  rakitra-helper: rss=1348KiB hwm=1360KiB fds=11 threads=1 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=2948KiB hwm=7764KiB fds=13 threads=9 cpu_ticks=135071 wakeups=196
+  rakitrad: rss=11832KiB hwm=23456KiB fds=24 threads=4 cpu_ticks=17 wakeups=4063
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=43765 wakeups=5610917
+  MemTotal: 481256 KiB
+  MemAvailable: 402488 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  app.lab: rps=5191 ok=1.0000 p50=9.67ms p95=10.98ms p99=11.50ms status={'200': 3114325} errors={'aborted due to deadline': 50}
+  site.lab: rps=11961 ok=1.0000 p50=4.08ms p95=5.79ms p99=6.32ms status={'200': 7176756} errors={'aborted due to deadline': 50}
+-- soak 01:30
+  rakitra-helper: rss=1348KiB hwm=1360KiB fds=11 threads=1 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=2948KiB hwm=7788KiB fds=13 threads=9 cpu_ticks=180315 wakeups=212
+  rakitrad: rss=11832KiB hwm=23456KiB fds=24 threads=4 cpu_ticks=20 wakeups=5352
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=58134 wakeups=7456509
+  MemTotal: 481256 KiB
+  MemAvailable: 402428 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  app.lab: rps=5220 ok=1.0000 p50=9.62ms p95=10.97ms p99=11.48ms status={'200': 3131958} errors={'aborted due to deadline': 50}
+  site.lab: rps=11987 ok=1.0000 p50=4.06ms p95=5.78ms p99=6.34ms status={'200': 7191915} errors={'aborted due to deadline': 50}
+-- soak 01:40
+  rakitra-helper: rss=1348KiB hwm=1360KiB fds=11 threads=1 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=3188KiB hwm=7788KiB fds=13 threads=9 cpu_ticks=225465 wakeups=229
+  rakitrad: rss=11832KiB hwm=23456KiB fds=24 threads=4 cpu_ticks=24 wakeups=6640
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=72600 wakeups=9308631
+  MemTotal: 481256 KiB
+  MemAvailable: 402080 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  app.lab: rps=5215 ok=1.0000 p50=9.61ms p95=10.97ms p99=11.48ms status={'200': 3128972} errors={'aborted due to deadline': 50}
+  site.lab: rps=12015 ok=1.0000 p50=4.06ms p95=5.76ms p99=6.31ms status={'200': 7208835} errors={'aborted due to deadline': 49}
+-- soak 01:50
+  rakitra-helper: rss=1348KiB hwm=1360KiB fds=11 threads=1 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=3024KiB hwm=7788KiB fds=13 threads=9 cpu_ticks=270595 wakeups=252
+  rakitrad: rss=11832KiB hwm=23456KiB fds=24 threads=4 cpu_ticks=27 wakeups=7940
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=87086 wakeups=11165808
+  MemTotal: 481256 KiB
+  MemAvailable: 402096 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  app.lab: rps=5198 ok=1.0000 p50=9.65ms p95=10.99ms p99=11.51ms status={'200': 3118998} errors={'aborted due to deadline': 50}
+  site.lab: rps=11976 ok=1.0000 p50=4.07ms p95=5.78ms p99=6.33ms status={'200': 7185520} errors={'aborted due to deadline': 50}
+-- soak 02:01
+  rakitra-helper: rss=1348KiB hwm=1360KiB fds=11 threads=1 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=3036KiB hwm=7788KiB fds=13 threads=9 cpu_ticks=315782 wakeups=270
+  rakitrad: rss=11832KiB hwm=23456KiB fds=24 threads=4 cpu_ticks=31 wakeups=9231
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=101513 wakeups=13012854
+  MemTotal: 481256 KiB
+  MemAvailable: 402228 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  app.lab: rps=5205 ok=1.0000 p50=9.65ms p95=10.99ms p99=11.50ms status={'200': 3122665} errors={'aborted due to deadline': 50}
+  site.lab: rps=11962 ok=1.0000 p50=4.07ms p95=5.79ms p99=6.35ms status={'200': 7176916} errors={'aborted due to deadline': 50}
+-- soak 02:11
+  rakitra-helper: rss=1348KiB hwm=1360KiB fds=11 threads=1 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=3040KiB hwm=7824KiB fds=13 threads=9 cpu_ticks=360940 wakeups=282
+  rakitrad: rss=11832KiB hwm=23456KiB fds=24 threads=4 cpu_ticks=34 wakeups=10529
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=115960 wakeups=14862134
+  MemTotal: 481256 KiB
+  MemAvailable: 402632 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  app.lab: rps=5150 ok=1.0000 p50=9.76ms p95=11.02ms p99=11.72ms status={'200': 3089756} errors={'aborted due to deadline': 50}
+  site.lab: rps=11865 ok=1.0000 p50=4.11ms p95=5.84ms p99=6.39ms status={'200': 7118752} errors={'aborted due to deadline': 50}
+-- soak 02:21
+  rakitra-helper: rss=1348KiB hwm=1360KiB fds=11 threads=1 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=2948KiB hwm=7824KiB fds=13 threads=9 cpu_ticks=406165 wakeups=295
+  rakitrad: rss=11832KiB hwm=23456KiB fds=24 threads=4 cpu_ticks=38 wakeups=11827
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=130339 wakeups=16695828
+  MemTotal: 481256 KiB
+  MemAvailable: 402392 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+-- soak 02:21
+  rakitra-helper: rss=1348KiB hwm=1360KiB fds=11 threads=1 cpu_ticks=0 wakeups=38
+  rakitra-proxy: rss=3272KiB hwm=7824KiB fds=13 threads=9 cpu_ticks=406463 wakeups=297
+  rakitrad: rss=11832KiB hwm=23456KiB fds=24 threads=4 cpu_ticks=38 wakeups=11835
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=130455 wakeups=16710679
+  MemTotal: 481256 KiB
+  MemAvailable: 402008 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0

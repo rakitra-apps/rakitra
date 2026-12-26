@@ -24,7 +24,7 @@ impl Backoff {
     }
 
     /// The wait after one more failure.
-    pub fn next(&mut self) -> Duration {
+    pub fn next_wait(&mut self) -> Duration {
         let base = Self::base(self.failures);
         self.failures = self.failures.saturating_add(1);
         let mut random = [0_u8; 1];
@@ -75,7 +75,7 @@ mod tests {
         for failures in 0..20 {
             let base = Backoff::base(failures);
 
-            let wait = backoff.next();
+            let wait = backoff.next_wait();
 
             assert!(wait >= base && wait <= base + base / 4, "{wait:?}");
         }
@@ -84,10 +84,14 @@ mod tests {
     #[test]
     fn a_connection_that_worked_starts_the_waits_over() {
         let mut backoff = Backoff::new();
-        let _ = (backoff.next(), backoff.next(), backoff.next());
+        let _ = (
+            backoff.next_wait(),
+            backoff.next_wait(),
+            backoff.next_wait(),
+        );
 
         backoff.reset();
 
-        assert!(backoff.next() < Duration::from_secs(2));
+        assert!(backoff.next_wait() < Duration::from_secs(2));
     }
 }

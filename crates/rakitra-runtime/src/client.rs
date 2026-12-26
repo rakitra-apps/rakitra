@@ -44,8 +44,10 @@ impl HelperClient {
 
     /// A client that expects the helper to run as `uid`. For tests, which
     /// cannot run a helper as root.
-    #[cfg(test)]
-    pub(crate) const fn expecting_uid(socket: PathBuf, uid: u32) -> Self {
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn expecting_uid(socket: PathBuf, uid: u32) -> Self {
         Self {
             socket,
             helper_uid: uid,

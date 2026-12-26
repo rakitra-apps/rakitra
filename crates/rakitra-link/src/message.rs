@@ -16,7 +16,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
@@ -140,11 +140,11 @@ pub const UPLOAD_CHUNK: usize = 24 * 1024;
 /// `bytes` as lowercase hex.
 #[must_use]
 pub fn encode_chunk(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    use std::fmt::Write as _;
     let mut text = String::with_capacity(bytes.len().saturating_mul(2));
     for byte in bytes {
-        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        // Writing to a string cannot fail.
+        let _ = write!(text, "{byte:02x}");
     }
     text
 }
@@ -154,7 +154,7 @@ pub fn encode_chunk(bytes: &[u8]) -> String {
 #[must_use]
 pub fn decode_chunk(text: &str) -> Option<Vec<u8>> {
     let digits = text.as_bytes();
-    if digits.len() % 2 != 0 || digits.len() / 2 > UPLOAD_CHUNK {
+    if !digits.len().is_multiple_of(2) || digits.len() / 2 > UPLOAD_CHUNK {
         return None;
     }
     let value = |digit: u8| {
@@ -166,11 +166,10 @@ pub fn decode_chunk(text: &str) -> Option<Vec<u8>> {
             .and_then(|digit| u8::try_from(digit).ok())
     };
     digits
-        .chunks_exact(2)
-        .map(|pair| match pair {
-            [high, low] => Some((value(*high)? << 4) | value(*low)?),
-            _ => None,
-        })
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| value(*high)?.checked_shl(4)?.checked_add(value(*low)?))
         .collect()
 }
 
@@ -182,6 +181,64 @@ pub struct SealedVar {
     pub name: String,
     /// `WorkerPublicKey::seal`'s bytes: only the worker opens them.
     pub sealed: Vec<u8>,
+}
+
+/// The most sealed bytes of one var in one part.
+const ENV_PIECE: usize = 8 * 1024;
+
+/// How large the vars of one part may be as JSON, leaving room in the frame
+/// for the rest of the message.
+const ENV_PART_BUDGET: usize = 48 * 1024;
+
+/// What a var takes as JSON at most: a byte of `sealed` is up to four
+/// characters.
+const fn env_cost(name: &str, sealed: usize) -> usize {
+    sealed
+        .saturating_mul(4)
+        .saturating_add(name.len())
+        .saturating_add(32)
+}
+
+/// The [`DiskRequest::StageEnv`] messages that carry `vars`, each fitting a
+/// frame. There is always at least one, so that an empty env is staged too.
+#[must_use]
+pub fn env_parts(server: &str, app: &str, vars: Vec<SealedVar>) -> Vec<DiskRequest> {
+    let mut parts: Vec<Vec<SealedVar>> = Vec::new();
+    let mut current: Vec<SealedVar> = Vec::new();
+    let mut used = 0_usize;
+    let mut push = |name: &str, sealed: &[u8]| {
+        let cost = env_cost(name, sealed.len());
+        if used.saturating_add(cost) > ENV_PART_BUDGET && used > 0 {
+            parts.push(std::mem::take(&mut current));
+            used = 0;
+        }
+        used = used.saturating_add(cost);
+        current.push(SealedVar {
+            name: name.to_owned(),
+            sealed: sealed.to_vec(),
+        });
+    };
+    for var in vars {
+        if var.sealed.is_empty() {
+            push(&var.name, &[]);
+        }
+        for piece in var.sealed.chunks(ENV_PIECE) {
+            push(&var.name, piece);
+        }
+    }
+    parts.push(current);
+    let count = parts.len();
+    parts
+        .into_iter()
+        .zip(0_u16..)
+        .map(|(vars, part)| DiskRequest::StageEnv {
+            server: server.to_owned(),
+            app: app.to_owned(),
+            vars,
+            part,
+            last: usize::from(part).saturating_add(1) == count,
+        })
+        .collect()
 }
 
 /// What main asks the worker to do on its own disk (ADR 0031). Names are
@@ -343,14 +400,21 @@ pub enum DiskRequest {
     },
     /// Removes every staged env file.
     ClearEnvStaging,
-    /// Opens the sealed vars and stages them as the app's env file.
+    /// Opens the sealed vars and stages them as the app's env file. An env
+    /// too large for one frame comes as several of these, in order, built
+    /// by [`env_parts`].
     StageEnv {
         /// The worker's name, which the vars were sealed under.
         server: String,
         /// The app.
         app: String,
-        /// The sealed vars.
+        /// The sealed vars. A var cut in two is named again at the start
+        /// of the next part.
         vars: Vec<SealedVar>,
+        /// Which part this is, from 0.
+        part: u16,
+        /// Whether it is the last one: the worker stages the file then.
+        last: bool,
     },
 }
 
@@ -506,11 +570,19 @@ pub enum Refusal {
 /// # Panics
 ///
 /// Never: the constants are valid limits, which a test checks.
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn limits() -> Limits {
     match Limits::new(FRAME_LIMIT, IDLE_LIMIT) {
         Ok(limits) => limits,
         Err(_) => unreachable!("the frame limit is within MAX_FRAME_LEN"),
     }
+}
+
+/// `message` as JSON. A message of this protocol always serializes; the
+/// refusal is there for the type system.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn encode(message: &Message) -> Result<Vec<u8>, LinkError> {
+    serde_json::to_vec(message).map_err(|_| LinkError::Malformed)
 }
 
 /// Sends `message`.
@@ -522,7 +594,7 @@ pub async fn send<W>(writer: &mut W, message: &Message) -> Result<(), LinkError>
 where
     W: AsyncWrite + Unpin + ?Sized,
 {
-    let payload = serde_json::to_vec(message).map_err(|_| LinkError::Malformed)?;
+    let payload = encode(message)?;
     write_frame(writer, &payload, limits())
         .await
         .map_err(LinkError::Ipc)
@@ -601,9 +673,30 @@ impl From<IpcError> for LinkError {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    #[test]
+    fn an_upload_chunk_is_24_kib() {
+        assert_eq!(UPLOAD_CHUNK, 24_576);
+    }
+
     use tokio::io::duplex;
 
     use super::*;
+
+    #[test]
+    fn a_var_too_large_for_the_budget_alone_still_goes_in_the_first_part() {
+        let var = SealedVar {
+            name: "N".repeat(ENV_PART_BUDGET),
+            sealed: vec![1],
+        };
+
+        let parts = env_parts("s", "a", vec![var]);
+
+        assert_eq!(parts.len(), 1);
+        assert!(matches!(
+            &parts[0],
+            DiskRequest::StageEnv { vars, last: true, .. } if vars.len() == 1
+        ));
+    }
 
     #[test]
     fn the_limits_are_valid() {
@@ -686,6 +779,8 @@ mod tests {
                     name: "KEY".to_owned(),
                     sealed: vec![1, 2, 3],
                 }],
+                part: 0,
+                last: true,
             },
         ];
         let outcomes = [
@@ -865,7 +960,7 @@ mod tests {
         for body in [
             &br#"{"type":"ping","seq":1,"extra":true}"#[..],
             br#"{"type":"explode"}"#,
-            br#"[1]"#,
+            br"[1]",
         ] {
             let (mut a, mut b) = duplex(1024);
             write_frame(&mut a, body, limits()).await.unwrap();
@@ -979,6 +1074,63 @@ mod tests {
     }
 
     #[test]
+    fn a_large_env_is_cut_into_parts_that_each_fit_a_frame() {
+        let vars: Vec<SealedVar> = (0..256)
+            .map(|index| SealedVar {
+                name: format!("{}{index}", "N".repeat(120)),
+                sealed: vec![255; if index < 16 { 65_600 } else { 40 }],
+            })
+            .collect();
+
+        let parts = env_parts("edge-1", "shop", vars.clone());
+
+        let mut joined: Vec<SealedVar> = Vec::new();
+        for (index, request) in parts.iter().enumerate() {
+            let text = serde_json::to_vec(&Message::Work {
+                id: u64::MAX,
+                request: request.clone(),
+            })
+            .unwrap();
+            assert!(text.len() < FRAME_LIMIT, "{} bytes", text.len());
+            let DiskRequest::StageEnv {
+                vars, part, last, ..
+            } = request
+            else {
+                panic!("not a StageEnv: {request:?}");
+            };
+            assert_eq!(usize::from(*part), index);
+            assert_eq!(*last, index + 1 == parts.len());
+            for var in vars {
+                match joined.last_mut() {
+                    Some(before) if before.name == var.name => {
+                        before.sealed.extend_from_slice(&var.sealed);
+                    }
+                    _ => joined.push(var.clone()),
+                }
+            }
+        }
+        assert!(parts.len() > 1);
+        assert_eq!(joined, vars);
+    }
+
+    #[test]
+    fn an_empty_env_is_one_last_part_and_an_empty_value_is_kept() {
+        let empty = env_parts("edge-1", "shop", Vec::new());
+        assert!(
+            matches!(empty.as_slice(), [DiskRequest::StageEnv { part: 0, last: true, vars, .. }] if vars.is_empty())
+        );
+
+        let vars = vec![SealedVar {
+            name: "A".to_owned(),
+            sealed: Vec::new(),
+        }];
+        let one = env_parts("edge-1", "shop", vars.clone());
+        assert!(
+            matches!(one.as_slice(), [DiskRequest::StageEnv { vars: sent, .. }] if *sent == vars)
+        );
+    }
+
+    #[test]
     fn a_full_chunk_fits_a_frame() {
         let request = DiskRequest::UploadChunk {
             app: "a".repeat(63),
@@ -991,5 +1143,131 @@ mod tests {
         })
         .unwrap();
         assert!(text.len() < FRAME_LIMIT, "{} bytes", text.len());
+    }
+
+    #[test]
+    fn a_chunk_of_hex_decodes_only_when_it_is_whole_lowercase_hex() {
+        assert_eq!(decode_chunk("00ff10"), Some(vec![0, 255, 16]));
+        assert_eq!(decode_chunk(""), Some(Vec::new()));
+        assert_eq!(decode_chunk("abc"), None, "odd length");
+        assert_eq!(decode_chunk("AB"), None, "upper case");
+        assert_eq!(decode_chunk("zz"), None, "not hex");
+        assert_eq!(decode_chunk("0g"), None, "one digit not hex");
+        let largest = "ab".repeat(UPLOAD_CHUNK);
+        assert_eq!(
+            decode_chunk(&largest).map(|bytes| bytes.len()),
+            Some(UPLOAD_CHUNK)
+        );
+        let too_large = "ab".repeat(UPLOAD_CHUNK + 1);
+        assert_eq!(decode_chunk(&too_large), None, "one byte over");
+    }
+
+    #[tokio::test]
+    async fn a_hello_that_is_not_a_hello_is_refused_and_told_so() {
+        let (mut main, mut worker) = duplex(4096);
+        send(&mut worker, &Message::Ping { seq: 1 }).await.unwrap();
+
+        let outcome = accept_hello(&mut main, 5).await;
+
+        assert!(matches!(
+            outcome,
+            Err(LinkError::Refused(Refusal::ExpectedHello))
+        ));
+        assert_eq!(
+            receive(&mut worker).await.unwrap(),
+            Message::Refused {
+                reason: Refusal::ExpectedHello
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hello_of_another_version_is_refused_and_told_the_supported_one() {
+        let (mut main, mut worker) = duplex(4096);
+        let hello = Message::Hello {
+            version: PROTOCOL_VERSION + 1,
+            agent: "0.1.0".to_owned(),
+        };
+        send(&mut worker, &hello).await.unwrap();
+
+        let outcome = accept_hello(&mut main, 5).await;
+
+        let supported = Refusal::UnsupportedVersion {
+            supported: PROTOCOL_VERSION,
+        };
+        assert!(matches!(outcome, Err(LinkError::Refused(ref reason)) if *reason == supported));
+        assert_eq!(
+            receive(&mut worker).await.unwrap(),
+            Message::Refused { reason: supported }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hello_is_welcomed_with_the_agent_reported() {
+        let (mut main, mut worker) = duplex(4096);
+        let hello = Message::Hello {
+            version: PROTOCOL_VERSION,
+            agent: "0.1.0".to_owned(),
+        };
+        send(&mut worker, &hello).await.unwrap();
+
+        assert_eq!(accept_hello(&mut main, 5).await.unwrap(), "0.1.0");
+        assert_eq!(
+            receive(&mut worker).await.unwrap(),
+            Message::Welcome {
+                version: PROTOCOL_VERSION,
+                unix_ms: 5
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_leaves_before_the_answer_ends_the_greeting_in_an_error() {
+        let wrong_version = Message::Hello {
+            version: PROTOCOL_VERSION + 1,
+            agent: "x".to_owned(),
+        };
+        let right_version = Message::Hello {
+            version: PROTOCOL_VERSION,
+            agent: "x".to_owned(),
+        };
+        for first in [Message::Ping { seq: 1 }, wrong_version, right_version] {
+            // The buffer holds the hello but the worker's end is gone before
+            // main writes: the write fails.
+            let (mut main, mut worker) = duplex(4096);
+            send(&mut worker, &first).await.unwrap();
+            drop(worker);
+            let outcome = accept_hello(&mut main, 5).await;
+            assert!(matches!(outcome, Err(LinkError::Ipc(_))), "{first:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_says_nothing_ends_the_greeting() {
+        let (mut main, worker) = duplex(64);
+        drop(worker);
+
+        assert!(matches!(
+            accept_hello(&mut main, 5).await,
+            Err(LinkError::Ipc(IpcError::Closed))
+        ));
+    }
+
+    #[test]
+    fn a_frame_error_becomes_a_channel_error() {
+        assert!(matches!(
+            LinkError::from(IpcError::Closed),
+            LinkError::Ipc(IpcError::Closed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_frame_that_is_not_a_message_is_malformed() {
+        let (mut a, mut b) = duplex(1024);
+        rakitra_ipc::write_frame(&mut a, br#"{"type":"nope"}"#, limits())
+            .await
+            .unwrap();
+
+        assert!(matches!(receive(&mut b).await, Err(LinkError::Malformed)));
     }
 }

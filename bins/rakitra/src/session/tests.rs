@@ -1222,3 +1222,83 @@ fn a_session_is_forgotten_only_for_the_same_remote() {
     assert!(config.remote("staging").is_some());
     assert_eq!(config.current().as_str(), "prod");
 }
+
+#[test]
+fn a_config_that_cannot_be_read_stops_every_command_that_changes_it() {
+    let (_dir, mut context) = nowhere();
+    context.ssh = fake_ssh("exit 255");
+    two_remotes(&context);
+    let path = context.config.clone().unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+    let prod = Target {
+        name: "prod".parse().unwrap(),
+        remote: Remote {
+            address: "ssh://prod.example".parse().unwrap(),
+            token: None,
+        },
+    };
+
+    for args in [
+        &["remote", "list"][..],
+        &["remote", "use", "staging"][..],
+        &["remote", "remove", "staging"][..],
+        &["logout"][..],
+    ] {
+        let outcome = rakitra(args, &context, None, None);
+        assert_eq!(outcome.code, EXIT_FAILURE, "{args:?}: {}", outcome.stderr);
+        assert!(
+            outcome.stderr.contains("config"),
+            "{args:?}: {}",
+            outcome.stderr
+        );
+    }
+    assert!(forget(&context, &prod).is_err());
+}
+
+#[test]
+fn a_config_that_cannot_be_written_fails_the_commands_that_change_it() {
+    for args in [
+        &["remote", "use", "staging"][..],
+        &["remote", "remove", "staging"][..],
+        &["--remote", "prod", "logout"][..],
+    ] {
+        let script = Script::new(&[("204 No Content", "")]);
+        two_remotes(&script.context);
+        let mut context = script.context.clone();
+        context.ssh = answering("204 No Content", "");
+        let Some(dir) = read_only(&script) else {
+            return;
+        };
+
+        let outcome = rakitra(args, &context, None, None);
+
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(outcome.code, EXIT_FAILURE, "{args:?}: {}", outcome.stderr);
+        assert!(
+            outcome.stderr.contains("cannot write"),
+            "{args:?}: {}",
+            outcome.stderr
+        );
+    }
+}
+
+#[test]
+fn forgetting_a_token_that_cannot_be_saved_is_an_error() {
+    let (_dir, context) = nowhere();
+    two_remotes(&context);
+    let config = load_config(&context);
+    let prod = crate::target(&config, Some("prod")).unwrap();
+    let dir = context
+        .config
+        .clone()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    fs::set_permissions(&dir, Permissions::from_mode(0o500)).unwrap();
+    let result = forget(&context, &prod);
+    fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    if rakitra_testkit::own_uid().unwrap() != 0 {
+        assert!(result.is_err());
+    }
+}

@@ -1,0 +1,64 @@
+-- idle start
+  MemTotal: 2026992 KiB
+  MemAvailable: 1038660 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=122456KiB cpu_ticks=104
+  containerd: rss=64120KiB cpu_ticks=70
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.066MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=332KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=25.24MiB / 1.933GiB cpu=1.56%
+container coolify-sentinel mem=8.957MiB / 1.933GiB cpu=0.02%
+container coolify mem=454.5MiB / 1.933GiB cpu=0.10%
+container coolify-db mem=49.29MiB / 1.933GiB cpu=0.01%
+container coolify-redis mem=14.58MiB / 1.933GiB cpu=0.29%
+-- idle window 1 of 300s
+  MemTotal: 2026992 KiB
+  MemAvailable: 1020960 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=122804KiB cpu_ticks=160
+  containerd: rss=63040KiB cpu_ticks=117
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.066MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=332KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=25.28MiB / 1.933GiB cpu=1.51%
+container coolify-sentinel mem=8.984MiB / 1.933GiB cpu=0.02%
+container coolify mem=454.6MiB / 1.933GiB cpu=3.21%
+container coolify-db mem=49.29MiB / 1.933GiB cpu=0.46%
+container coolify-redis mem=14.68MiB / 1.933GiB cpu=0.27%
+-- idle window 2 of 300s
+  MemTotal: 2026992 KiB
+  MemAvailable: 1011328 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=119944KiB cpu_ticks=224
+  containerd: rss=63968KiB cpu_ticks=173
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.066MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=332KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=28.18MiB / 1.933GiB cpu=0.03%
+container coolify-sentinel mem=9.043MiB / 1.933GiB cpu=0.01%
+container coolify mem=455.5MiB / 1.933GiB cpu=0.18%
+container coolify-db mem=49.29MiB / 1.933GiB cpu=1.77%
+container coolify-redis mem=14.7MiB / 1.933GiB cpu=0.28%
+-- idle window 3 of 300s
+  MemTotal: 2026992 KiB
+  MemAvailable: 1002436 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=122512KiB cpu_ticks=279
+  containerd: rss=60980KiB cpu_ticks=220
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.066MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=332KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=28.18MiB / 1.933GiB cpu=0.02%
+container coolify-sentinel mem=9.082MiB / 1.933GiB cpu=0.01%
+container coolify mem=458.3MiB / 1.933GiB cpu=0.11%
+container coolify-db mem=49.6MiB / 1.933GiB cpu=1.75%
+container coolify-redis mem=14.83MiB / 1.933GiB cpu=0.27%

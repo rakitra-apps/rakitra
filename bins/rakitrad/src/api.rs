@@ -65,6 +65,7 @@ mod host;
 mod matrix;
 mod panel;
 mod panel_mode;
+mod places;
 mod servers;
 mod session;
 mod users;
@@ -272,6 +273,16 @@ pub(crate) fn panel_router(app: App, timeout: Duration) -> Router {
 
 /// Every path of the API.
 fn routes() -> Router<App> {
+    account_routes()
+        .merge(workload_routes())
+        .merge(app_routes())
+        .merge(host_routes())
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+}
+
+/// Health, sessions, the signed-in account and user management.
+fn account_routes() -> Router<App> {
     Router::new()
         .route(HEALTH_PATH, get(health))
         .route(VERSION_PATH, get(version))
@@ -297,6 +308,11 @@ fn routes() -> Router<App> {
         .route(USER_PASSWORD_PATH, put(users::reset_password))
         .route(USER_SECOND_FACTOR_PATH, delete(users::reset_second_factor))
         .route(USER_SESSIONS_PATH, delete(users::revoke_sessions))
+}
+
+/// Projects, environments, apps, servers and DNS providers.
+fn workload_routes() -> Router<App> {
+    Router::new()
         .route(
             PROJECTS_PATH,
             get(workloads::projects).post(workloads::create_project),
@@ -330,6 +346,12 @@ fn routes() -> Router<App> {
         )
         .route(DNS_PROVIDER_PATH, delete(dns_providers::remove))
         .route(AGENT_JOIN_PATH, post(servers::join))
+}
+
+/// What belongs to one app: domains, variables, deployments, source, logs
+/// and the git hooks.
+fn app_routes() -> Router<App> {
+    Router::new()
         .route(
             APP_DOMAINS_PATH,
             get(app_config::domains).post(app_config::add_domain),
@@ -371,6 +393,11 @@ fn routes() -> Router<App> {
         .route(APP_LOG_STREAM_PATH, get(logs::stream))
         .route(GITHUB_HOOK_PATH, post(hooks::github))
         .route(GITLAB_HOOK_PATH, post(hooks::gitlab))
+}
+
+/// The host and the panel itself.
+fn host_routes() -> Router<App> {
+    Router::new()
         .route(HOST_FIREWALL_PATH, post(host::apply_firewall))
         .route(HOST_FIREWALL_CONFIRM_PATH, post(host::confirm_firewall))
         .route(HOST_HARDEN_PATH, post(host::harden))
@@ -381,8 +408,6 @@ fn routes() -> Router<App> {
             PANEL_DOMAIN_PATH,
             get(app_config::panel_domain).put(app_config::set_panel_domain),
         )
-        .fallback(not_found)
-        .method_not_allowed_fallback(method_not_allowed)
 }
 
 /// Refuses bodies a request may not carry, limits the time a request may
@@ -719,8 +744,8 @@ mod tests {
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
-                "ipc": 12,
-                "schema": 20,
+                "ipc": 13,
+                "schema": 24,
             })
         );
         assert_hardened(&answer);
@@ -752,7 +777,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 63);
+        assert_eq!(seen, 72);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

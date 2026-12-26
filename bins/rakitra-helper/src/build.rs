@@ -9,7 +9,7 @@
 //! makes for the user and closes to other apps (see `app_dirs`), and its
 //! private `/tmp`.
 //!
-//! On a host without systemd (OpenRC, ADR 0040) each step is instead a
+//! On a host without systemd (`OpenRC`, ADR 0040) each step is instead a
 //! `rakitra-run --job` under the same user, places and limits; see `job`.
 //!
 //! The steps, in order:
@@ -185,7 +185,7 @@ fn argv(stage: Stage<'_>, toolchain: &str, source: &str, work: &str) -> Vec<Stri
     }
 }
 
-/// The job that runs `stage` of `spec` under `rakitra-run` on OpenRC: the
+/// The job that runs `stage` of `spec` under `rakitra-run` on `OpenRC`: the
 /// same user, places, limits and environment as [`command`] gives the
 /// transient unit.
 pub(crate) fn job(

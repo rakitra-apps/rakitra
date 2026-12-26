@@ -61,7 +61,10 @@ impl From<DbError> for DnsProviderError {
             DbError::Duplicate { .. } => Self::NameTaken,
             DbError::Full { .. } => Self::Full,
             DbError::SudoEnded => Self::SudoEnded,
-            DbError::Invalid { what, .. } if what == "DNS provider name" => Self::NameInvalid,
+            DbError::Invalid {
+                what: "DNS provider name",
+                ..
+            } => Self::NameInvalid,
             DbError::Invalid { .. } => Self::Invalid,
             other => Self::Internal(other.into()),
         }

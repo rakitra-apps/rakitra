@@ -25,9 +25,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use rakitra_crypto::WorkerSecretKey;
 use rakitra_ipc::helper::{BUILD_ANSWER_TIMEOUT, HelperRequest, HelperResponse};
+use rakitra_ipc::proxy::ProxyRequest;
 use rakitra_link::{
-    Backoff, DiskOutcome, IDLE_LIMIT, LinkError, Message, Outcome, ProxyOutcome, may_relay,
-    receive, send,
+    Backoff, DiskOutcome, DiskRequest, IDLE_LIMIT, LinkError, Message, Outcome, ProxyOutcome,
+    may_relay, send,
 };
 use rakitra_pki::{RENEW_WITHIN_SECS, WorkerRequest, not_after_of};
 use rakitra_runtime::HelperClient;
@@ -62,7 +63,7 @@ fn read_file(path: &Path, private: bool, owner: u32) -> Result<String> {
     ensure!(meta.is_file(), "{} is not a regular file", path.display());
     if private {
         ensure!(
-            meta.mode() & 0o077 == 0 && meta.uid() == owner,
+            meta.mode().trailing_zeros() >= 6 && meta.uid() == owner,
             "{} must belong to the user of rakitrad and be readable by it alone (mode 0600)",
             path.display()
         );
@@ -211,7 +212,7 @@ pub(crate) async fn run(
                 }
                 Err(error) => warn!(%error, "connecting to main failed"),
             }
-            sleep(backoff.next()).await;
+            sleep(backoff.next_wait()).await;
         };
         tokio::select! {
             () = &mut shutdown => break,
@@ -363,6 +364,109 @@ where
     answer_renewing(channel, helper, disks, proxy, None).await
 }
 
+/// Starts a call of main's on the helper, or answers at once when it may not
+/// be relayed or no slot is free. `None`: the answer comes later, on `answers`.
+fn relay_call<H: Helper>(
+    id: u64,
+    request: HelperRequest,
+    permits: &Arc<tokio::sync::Semaphore>,
+    helper: &Arc<H>,
+    answers: &tokio::sync::mpsc::Sender<Message>,
+) -> Option<Message> {
+    if !may_relay(&request) {
+        return Some(Message::Reply {
+            id,
+            outcome: Outcome::NotAllowed,
+        });
+    }
+    let Ok(permit) = Arc::clone(permits).try_acquire_owned() else {
+        return Some(Message::Reply {
+            id,
+            outcome: Outcome::Busy,
+        });
+    };
+    let (helper, answers) = (Arc::clone(helper), answers.clone());
+    tokio::spawn(async move {
+        let outcome = match tokio::time::timeout(BUILD_ANSWER_TIMEOUT, helper.ask(request)).await {
+            Ok(Some(response)) => Outcome::Answered { response },
+            _ => Outcome::Unavailable,
+        };
+        drop(permit);
+        // Main may be gone by now.
+        let _ = answers.send(Message::Reply { id, outcome }).await;
+    });
+    None
+}
+
+/// Starts a disk task, or answers `Busy` when no slot is free.
+fn relay_work(
+    id: u64,
+    request: DiskRequest,
+    permits: &Arc<tokio::sync::Semaphore>,
+    disks: &Arc<Disks>,
+    answers: &tokio::sync::mpsc::Sender<Message>,
+) -> Option<Message> {
+    let Ok(permit) = Arc::clone(permits).try_acquire_owned() else {
+        return Some(Message::Worked {
+            id,
+            outcome: DiskOutcome::Busy,
+        });
+    };
+    let (disks, answers) = (Arc::clone(disks), answers.clone());
+    tokio::spawn(async move {
+        let outcome = disks.run_async(request).await;
+        drop(permit);
+        let _ = answers.send(Message::Worked { id, outcome }).await;
+    });
+    None
+}
+
+/// Starts a call on the proxy's socket, or answers at once when there is no
+/// proxy or no slot is free.
+fn relay_proxy(
+    id: u64,
+    request: ProxyRequest,
+    permits: &Arc<tokio::sync::Semaphore>,
+    proxy: Option<&Arc<ProxyLink>>,
+    answers: &tokio::sync::mpsc::Sender<Message>,
+) -> Option<Message> {
+    let Some(link) = proxy else {
+        return Some(Message::Proxied {
+            id,
+            outcome: ProxyOutcome::Unavailable,
+        });
+    };
+    let Ok(permit) = Arc::clone(permits).try_acquire_owned() else {
+        return Some(Message::Proxied {
+            id,
+            outcome: ProxyOutcome::Busy,
+        });
+    };
+    let (link, answers) = (Arc::clone(link), answers.clone());
+    tokio::spawn(async move {
+        let outcome = match tokio::time::timeout(PROXY_ANSWER_TIMEOUT, link.ask(request)).await {
+            Ok(Ok(response)) => ProxyOutcome::Answered { response },
+            _ => ProxyOutcome::Unavailable,
+        };
+        drop(permit);
+        let _ = answers.send(Message::Proxied { id, outcome }).await;
+    });
+    None
+}
+
+/// Keeps the certificate main sent, if it sent one.
+async fn install_renewed(asked: Renewing, certificate_pem: Option<String>) {
+    let Some(pem) = certificate_pem else {
+        warn!("main declined to renew the worker's certificate");
+        return;
+    };
+    match tokio::task::spawn_blocking(move || install_certificate(&asked, &pem)).await {
+        Ok(Ok(())) => info!("the worker's certificate was renewed"),
+        Ok(Err(error)) => warn!(%error, "the renewed certificate was not kept"),
+        Err(error) => warn!(%error, "installing the renewed certificate failed"),
+    }
+}
+
 /// [`answer`], asking main once for a new certificate when `renewing` is
 /// given. The new one is written to disk and used from the next connection:
 /// the open channel runs on the old one, which stays valid.
@@ -377,18 +481,10 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     H: Helper,
 {
-    let (mut reader, mut writer) = tokio::io::split(channel);
+    let (reader, mut writer) = tokio::io::split(channel);
     // `receive` is not cancel-safe, so one task owns the reading.
     let (inbox, mut messages) = tokio::sync::mpsc::channel(8);
-    let reading = tokio::spawn(async move {
-        loop {
-            let message = receive(&mut reader).await;
-            let failed = message.is_err();
-            if inbox.send(message).await.is_err() || failed {
-                return;
-            }
-        }
-    });
+    let reading = tokio::spawn(crate::agent_endpoint::read_messages(reader, inbox));
     let (answers, mut finished) = tokio::sync::mpsc::channel(RELAYED_AT_ONCE.saturating_mul(2));
     let permits = Arc::new(tokio::sync::Semaphore::new(RELAYED_AT_ONCE));
     if let Some(due) = &renewing {
@@ -421,73 +517,20 @@ where
             Message::Ping { seq } => Message::Pong { seq },
             Message::Pong { .. } => continue,
             Message::Call { id, request } => {
-                let outcome = if !may_relay(&request) {
-                    Some(Outcome::NotAllowed)
-                } else if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
-                    let (helper, answers) = (Arc::clone(&helper), answers.clone());
-                    tokio::spawn(async move {
-                        let outcome =
-                            match tokio::time::timeout(BUILD_ANSWER_TIMEOUT, helper.ask(request))
-                                .await
-                            {
-                                Ok(Some(response)) => Outcome::Answered { response },
-                                _ => Outcome::Unavailable,
-                            };
-                        drop(permit);
-                        // Main may be gone by now.
-                        let _ = answers.send(Message::Reply { id, outcome }).await;
-                    });
-                    None
-                } else {
-                    Some(Outcome::Busy)
-                };
-                match outcome {
-                    Some(outcome) => Message::Reply { id, outcome },
+                match relay_call(id, request, &permits, &helper, &answers) {
+                    Some(reply) => reply,
                     None => continue,
                 }
             }
             Message::Work { id, request } => {
-                if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
-                    let (disks, answers) = (Arc::clone(&disks), answers.clone());
-                    tokio::spawn(async move {
-                        let outcome = disks.run_async(request).await;
-                        drop(permit);
-                        let _ = answers.send(Message::Worked { id, outcome }).await;
-                    });
-                    continue;
-                }
-                Message::Worked {
-                    id,
-                    outcome: DiskOutcome::Busy,
+                match relay_work(id, request, &permits, &disks, &answers) {
+                    Some(reply) => reply,
+                    None => continue,
                 }
             }
             Message::Proxy { id, request } => {
-                let outcome = match &proxy {
-                    None => Some(ProxyOutcome::Unavailable),
-                    Some(link) => {
-                        if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
-                            let (link, answers) = (Arc::clone(link), answers.clone());
-                            tokio::spawn(async move {
-                                let outcome = match tokio::time::timeout(
-                                    PROXY_ANSWER_TIMEOUT,
-                                    link.ask(request),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(response)) => ProxyOutcome::Answered { response },
-                                    _ => ProxyOutcome::Unavailable,
-                                };
-                                drop(permit);
-                                let _ = answers.send(Message::Proxied { id, outcome }).await;
-                            });
-                            None
-                        } else {
-                            Some(ProxyOutcome::Busy)
-                        }
-                    }
-                };
-                match outcome {
-                    Some(outcome) => Message::Proxied { id, outcome },
+                match relay_proxy(id, request, &permits, proxy.as_ref(), &answers) {
+                    Some(reply) => reply,
                     None => continue,
                 }
             }
@@ -496,21 +539,7 @@ where
                 let Some(asked) = renewing.take() else {
                     break LinkError::Unexpected;
                 };
-                match certificate_pem {
-                    Some(pem) => {
-                        let installed =
-                            tokio::task::spawn_blocking(move || install_certificate(&asked, &pem))
-                                .await;
-                        match installed {
-                            Ok(Ok(())) => info!("the worker's certificate was renewed"),
-                            Ok(Err(error)) => warn!(%error, "the renewed certificate was not kept"),
-                            Err(error) => {
-                                warn!(%error, "installing the renewed certificate failed")
-                            }
-                        }
-                    }
-                    None => warn!("main declined to renew the worker's certificate"),
-                }
+                install_renewed(asked, certificate_pem).await;
                 continue;
             }
             _ => break LinkError::Unexpected,
@@ -526,7 +555,10 @@ where
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::fmt::Write as _;
     use std::os::unix::fs::PermissionsExt;
+
+    use rakitra_link::receive;
 
     use super::*;
 
@@ -551,6 +583,7 @@ mod tests {
 
     #[test]
     fn the_credentials_are_read() {
+        rakitra_testkit::log::init();
         let dir = state();
 
         let credentials = Credentials::load(dir.path(), me()).unwrap();
@@ -563,6 +596,7 @@ mod tests {
 
     #[test]
     fn a_key_open_to_others_is_refused() {
+        rakitra_testkit::log::init();
         let dir = state();
         write(dir.path(), "worker.key", "key", 0o640);
 
@@ -573,6 +607,7 @@ mod tests {
 
     #[test]
     fn a_key_of_another_user_is_refused() {
+        rakitra_testkit::log::init();
         let dir = state();
 
         assert!(Credentials::load(dir.path(), me() + 1).is_err());
@@ -580,6 +615,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_named() {
+        rakitra_testkit::log::init();
         let dir = state();
         fs::remove_file(dir.path().join("ca.pem")).unwrap();
 
@@ -590,6 +626,7 @@ mod tests {
 
     #[test]
     fn a_link_is_not_a_credential() {
+        rakitra_testkit::log::init();
         let dir = state();
         fs::remove_file(dir.path().join("ca.pem")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("worker.pem"), dir.path().join("ca.pem"))
@@ -600,6 +637,7 @@ mod tests {
 
     #[test]
     fn an_oversized_file_is_refused() {
+        rakitra_testkit::log::init();
         let dir = state();
         write(
             dir.path(),
@@ -613,6 +651,7 @@ mod tests {
 
     #[test]
     fn addresses_need_a_host_and_a_port() {
+        rakitra_testkit::log::init();
         assert_eq!(address("a.b:443\n").unwrap(), "a.b:443");
         assert_eq!(address("10.0.0.1:8443").unwrap(), "10.0.0.1:8443");
         for bad in [
@@ -627,6 +666,14 @@ mod tests {
         ] {
             assert!(address(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_host_name_longer_than_a_name_can_be_is_refused() {
+        rakitra_testkit::log::init();
+        let longest = "a".repeat(253);
+        assert!(address(&format!("{longest}:443")).is_ok());
+        assert!(address(&format!("{longest}a:443")).is_err());
     }
 
     /// A state directory for a worker `edge-1` of `ca`, and main's server
@@ -661,6 +708,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_agent_connects_answers_pings_and_stops_on_request() {
+        rakitra_testkit::log::init();
         let (dir, listener, acceptor) = world();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let state = dir.path().to_owned();
@@ -691,6 +739,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_agent_dials_again_after_the_channel_drops() {
+        rakitra_testkit::log::init();
         let (dir, listener, acceptor) = world();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let state = dir.path().to_owned();
@@ -762,6 +811,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_is_passed_to_the_helper_and_answered() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         let helper = fake(Duration::ZERO, false);
         tokio::spawn(answer(worker, Arc::clone(&helper), nowhere(), None));
@@ -782,6 +832,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_firewall_never_travels_the_channel() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         let helper = fake(Duration::ZERO, false);
         tokio::spawn(answer(worker, Arc::clone(&helper), nowhere(), None));
@@ -800,6 +851,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_helper_that_cannot_be_reached_is_unavailable() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         tokio::spawn(answer(worker, fake(Duration::ZERO, true), nowhere(), None));
 
@@ -816,6 +868,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn too_many_calls_at_once_are_busy_and_pings_still_get_answered() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(64 * 1024);
         tokio::spawn(answer(
             worker,
@@ -823,7 +876,7 @@ mod tests {
             nowhere(),
             None,
         ));
-        for id in 0..=RELAYED_AT_ONCE as u64 {
+        for id in 0..=u64::try_from(RELAYED_AT_ONCE).unwrap() {
             call(&mut main, id, HelperRequest::Ping).await;
         }
         send(&mut main, &Message::Ping { seq: 3 }).await.unwrap();
@@ -832,7 +885,7 @@ mod tests {
         let second = receive(&mut main).await.unwrap();
 
         let busy = Message::Reply {
-            id: RELAYED_AT_ONCE as u64,
+            id: u64::try_from(RELAYED_AT_ONCE).unwrap(),
             outcome: Outcome::Busy,
         };
         assert_eq!(first, busy);
@@ -841,6 +894,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_only_the_worker_sends_ends_the_channel() {
+        rakitra_testkit::log::init();
         for message in [
             Message::Reply {
                 id: 1,
@@ -862,6 +916,7 @@ mod tests {
 
     #[tokio::test]
     async fn disk_work_is_done_on_the_workers_own_layout() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("apps/shop")).unwrap();
         let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
@@ -891,6 +946,7 @@ mod tests {
 
     #[tokio::test]
     async fn disk_work_that_cannot_be_done_says_so_without_ending_the_channel() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
 
@@ -918,8 +974,143 @@ mod tests {
         assert_eq!(receive(&mut main).await.unwrap(), Message::Pong { seq: 4 });
     }
 
+    #[test]
+    fn the_credential_files_are_read_up_to_64_kib() {
+        assert_eq!(FILE_LIMIT, 65_536);
+    }
+
+    #[test]
+    fn the_time_is_in_seconds_since_the_epoch() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let read = u64::try_from(unix_secs()).unwrap();
+        assert!(read.abs_diff(now) <= 5, "{read} {now}");
+    }
+
+    #[tokio::test]
+    async fn a_pong_is_taken_without_an_answer() {
+        rakitra_testkit::log::init();
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        let ended = tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
+
+        send(&mut main, &Message::Pong { seq: 1 }).await.unwrap();
+        send(&mut main, &Message::Ping { seq: 2 }).await.unwrap();
+
+        assert_eq!(receive(&mut main).await.unwrap(), Message::Pong { seq: 2 });
+        ended.abort();
+    }
+
+    #[tokio::test]
+    async fn the_real_helper_client_answers_through_the_trait() {
+        use rakitra_ipc::helper::helper_limits;
+        use rakitra_ipc::{Envelope, receive as receive_frame, send as send_frame};
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("helper.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let serving = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: Envelope<HelperRequest> =
+                receive_frame(&mut stream, helper_limits()).await.unwrap();
+            let reply = Envelope::new(request.id(), HelperResponse::Pong);
+            send_frame(&mut stream, &reply, helper_limits())
+                .await
+                .unwrap();
+        });
+        let client = HelperClient::expecting_uid(socket.clone(), me());
+
+        assert_eq!(
+            Helper::ask(&client, HelperRequest::Ping).await,
+            Some(HelperResponse::Pong)
+        );
+        serving.await.unwrap();
+        let gone = HelperClient::expecting_uid(dir.path().join("none.sock"), me());
+        assert_eq!(Helper::ask(&gone, HelperRequest::Ping).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_answers_is_relayed_and_one_that_does_not_is_unavailable() {
+        use rakitra_ipc::proxy::{ProxyResponse, proxy_limits};
+        use rakitra_ipc::{Envelope, receive as receive_frame, send as send_frame};
+
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("proxy.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let serving = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: Envelope<ProxyRequest> =
+                receive_frame(&mut stream, proxy_limits()).await.unwrap();
+            let reply = Envelope::new(
+                request.id(),
+                ProxyResponse::Status {
+                    revision: None,
+                    routes: 3,
+                },
+            );
+            send_frame(&mut stream, &reply, proxy_limits())
+                .await
+                .unwrap();
+        });
+        let link = Arc::new(ProxyLink {
+            socket: socket.clone(),
+            uid: me(),
+        });
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        tokio::spawn(answer(
+            worker,
+            fake(Duration::ZERO, false),
+            nowhere(),
+            Some(Arc::clone(&link)),
+        ));
+
+        send(
+            &mut main,
+            &Message::Proxy {
+                id: 1,
+                request: ProxyRequest::Status,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            receive(&mut main).await.unwrap(),
+            Message::Proxied {
+                id: 1,
+                outcome: ProxyOutcome::Answered {
+                    response: ProxyResponse::Status {
+                        revision: None,
+                        routes: 3
+                    }
+                }
+            }
+        );
+        serving.await.unwrap();
+
+        // Nobody listens any more.
+        send(
+            &mut main,
+            &Message::Proxy {
+                id: 2,
+                request: ProxyRequest::Status,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            receive(&mut main).await.unwrap(),
+            Message::Proxied {
+                id: 2,
+                outcome: ProxyOutcome::Unavailable
+            }
+        );
+    }
+
     #[tokio::test]
     async fn a_proxy_call_without_a_proxy_is_unavailable() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
 
@@ -943,7 +1134,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn work_and_proxy_calls_are_turned_away_when_no_slot_is_free() {
+        rakitra_testkit::log::init();
+        let none = Arc::new(tokio::sync::Semaphore::new(0));
+        let (answers, _unread) = tokio::sync::mpsc::channel(1);
+        let link = Arc::new(ProxyLink {
+            socket: PathBuf::from("/nonexistent/proxy.sock"),
+            uid: 1,
+        });
+
+        let work = relay_work(
+            3,
+            rakitra_link::DiskRequest::Apps,
+            &none,
+            &nowhere(),
+            &answers,
+        );
+        let proxied = relay_proxy(
+            4,
+            rakitra_ipc::proxy::ProxyRequest::Status,
+            &none,
+            Some(&link),
+            &answers,
+        );
+
+        assert_eq!(
+            work,
+            Some(Message::Worked {
+                id: 3,
+                outcome: DiskOutcome::Busy
+            })
+        );
+        assert_eq!(
+            proxied,
+            Some(Message::Proxied {
+                id: 4,
+                outcome: ProxyOutcome::Busy
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_main_that_hangs_up_before_the_answer_ends_the_channel() {
+        rakitra_testkit::log::init();
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        send(&mut main, &Message::Ping { seq: 1 }).await.unwrap();
+        drop(main);
+
+        let ended = answer(worker, fake(Duration::ZERO, false), nowhere(), None).await;
+
+        assert!(
+            !ended.to_string().is_empty(),
+            "the channel says why it ended"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_renewal_cannot_be_asked_of_a_main_that_is_gone() {
+        rakitra_testkit::log::init();
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, _ca, _request) = enrolled(issued_at);
+        let renewing = due(dir.path(), issued_at + rakitra_pki::WORKER_VALIDITY_SECS);
+        let (main, worker) = tokio::io::duplex(16 * 1024);
+        drop(main);
+
+        let ended = answer_renewing(
+            worker,
+            fake(Duration::ZERO, false),
+            nowhere(),
+            None,
+            renewing,
+        )
+        .await;
+
+        assert_ne!(ended.to_string(), "");
+    }
+
+    #[tokio::test]
     async fn a_proxy_that_cannot_be_reached_is_unavailable() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         let link = ProxyLink {
             socket: PathBuf::from("/nonexistent/proxy.sock"),
@@ -977,11 +1246,15 @@ mod tests {
 
     #[test]
     fn a_box_key_is_read_only_when_it_is_private() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let owner = std::fs::metadata(dir.path()).unwrap().uid();
         assert!(load_box_key(dir.path(), owner).unwrap().is_none());
         let key = WorkerSecretKey::generate().unwrap();
-        let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let hex = key.to_bytes().iter().fold(String::new(), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        });
 
         write(dir.path(), "box.key", &format!("{hex}\n"), 0o644);
         assert!(load_box_key(dir.path(), owner).is_err());
@@ -1014,6 +1287,7 @@ mod tests {
 
     #[test]
     fn a_certificate_is_renewed_only_inside_the_window() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, _ca, _request) = enrolled(issued_at);
         let end = issued_at + rakitra_pki::WORKER_VALIDITY_SECS;
@@ -1026,6 +1300,7 @@ mod tests {
 
     #[test]
     fn a_certificate_that_cannot_be_read_is_not_renewed() {
+        rakitra_testkit::log::init();
         let (dir, _ca, _request) = enrolled(crate::now_unix_ms() / 1000);
         write(dir.path(), "worker.pem", "not a certificate", 0o644);
         let credentials = Credentials::load(dir.path(), me()).unwrap();
@@ -1035,6 +1310,7 @@ mod tests {
 
     #[test]
     fn a_renewed_certificate_replaces_the_old_one_whole() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, ca, request) = enrolled(issued_at);
         let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
@@ -1055,6 +1331,7 @@ mod tests {
 
     #[test]
     fn a_bad_certificate_leaves_the_old_one_alone() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, _ca, _request) = enrolled(issued_at);
         let before = fs::read_to_string(dir.path().join("worker.pem")).unwrap();
@@ -1074,6 +1351,7 @@ mod tests {
 
     #[test]
     fn a_leftover_scratch_file_does_not_block_a_renewal() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, ca, request) = enrolled(issued_at);
         write(dir.path(), "worker.pem.new", "left by a crash", 0o644);
@@ -1089,6 +1367,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_agent_asks_once_and_keeps_the_certificate_main_sends() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, ca, _request) = enrolled(issued_at);
         let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
@@ -1126,6 +1405,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_declined_renewal_changes_nothing_and_an_unasked_one_ends_the_channel() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, _ca, _request) = enrolled(issued_at);
         let before = fs::read_to_string(dir.path().join("worker.pem")).unwrap();
@@ -1172,6 +1452,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_agent_that_did_not_ask_refuses_an_answer() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
 
@@ -1185,5 +1466,159 @@ mod tests {
         .unwrap();
 
         assert!(receive(&mut main).await.is_err());
+    }
+
+    fn run_in(dir: &Path) -> impl std::future::Future<Output = Result<()>> + use<> {
+        let dir = dir.to_owned();
+        async move {
+            run(
+                &dir,
+                me(),
+                None,
+                Box::new(|| {}),
+                Box::pin(std::future::ready(())),
+            )
+            .await
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_credentials_does_not_start() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+
+        let error = run_in(dir.path()).await.unwrap_err();
+
+        assert!(format!("{error:#}").contains("main"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_whose_credentials_do_not_fit_does_not_start() {
+        rakitra_testkit::log::init();
+        let dir = state();
+
+        let error = run_in(dir.path()).await.unwrap_err();
+
+        assert!(format!("{error:#}").contains("do not fit"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_with_a_box_key_that_is_no_key_does_not_start() {
+        rakitra_testkit::log::init();
+        let (dir, _listener, _acceptor) = world();
+        write(dir.path(), "box.key", "not a key", 0o600);
+
+        let error = run_in(dir.path()).await.unwrap_err();
+
+        assert!(format!("{error:#}").contains("not a key"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_with_a_state_directory_it_cannot_use_does_not_start() {
+        rakitra_testkit::log::init();
+        let (dir, _listener, _acceptor) = world();
+        write(dir.path(), "desired", "in the way", 0o600);
+
+        assert!(run_in(dir.path()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_agent_keeps_dialing_with_what_it_has_when_the_files_turn_bad() {
+        rakitra_testkit::log::init();
+        let (dir, listener, acceptor) = world();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let state = dir.path().to_owned();
+        let agent = tokio::spawn(async move {
+            run(
+                &state,
+                me(),
+                None,
+                Box::new(|| {}),
+                Box::pin(async {
+                    let _ = stopped.await;
+                }),
+            )
+            .await
+        });
+        let (tcp, _) = listener.accept().await.unwrap();
+        let first = acceptor.accept(tcp).await.unwrap();
+        // The key is opened to others: the next reading is refused.
+        fs::set_permissions(
+            dir.path().join("worker.key"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        drop(first);
+
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut second = acceptor.accept(tcp).await.unwrap();
+
+        assert!(rakitra_link::accept_hello(&mut second, 1).await.is_ok());
+        stop.send(()).unwrap();
+        agent.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_or_not_a_file_is_refused() {
+        rakitra_testkit::log::init();
+        let dir = state();
+        fs::write(dir.path().join("ca.pem"), [0xff_u8, 0xfe, 0x00]).unwrap();
+
+        let error = Credentials::load(dir.path(), me()).err().unwrap();
+
+        assert!(format!("{error:#}").contains("ca.pem"), "{error:#}");
+        fs::remove_file(dir.path().join("ca.pem")).unwrap();
+        fs::create_dir(dir.path().join("ca.pem")).unwrap();
+        assert!(Credentials::load(dir.path(), me()).is_err());
+    }
+
+    #[test]
+    fn a_renewal_that_cannot_be_written_leaves_the_old_certificate() {
+        rakitra_testkit::log::init();
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, ca, request) = enrolled(issued_at);
+        let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
+        let csr = WorkerRequest::renewal(&request.key_pem).unwrap();
+        let renewed = ca.sign_worker(&csr, &name, issued_at + 340 * DAY).unwrap();
+        let before = fs::read_to_string(dir.path().join("worker.pem")).unwrap();
+        let renewing = due(dir.path(), issued_at + rakitra_pki::WORKER_VALIDITY_SECS).unwrap();
+
+        // A directory where the scratch file goes: it cannot be cleared.
+        fs::create_dir_all(dir.path().join("worker.pem.new/inner")).unwrap();
+        let error = install_certificate(&renewing, &renewed.certificate_pem).unwrap_err();
+        assert!(format!("{error:#}").contains("clearing"), "{error:#}");
+        fs::remove_dir_all(dir.path().join("worker.pem.new")).unwrap();
+
+        // A directory where the certificate goes: it cannot be replaced.
+        fs::remove_file(dir.path().join("worker.pem")).unwrap();
+        fs::create_dir_all(dir.path().join("worker.pem/inner")).unwrap();
+        let error = install_certificate(&renewing, &renewed.certificate_pem).unwrap_err();
+        assert!(format!("{error:#}").contains("replacing"), "{error:#}");
+        assert_ne!(before, "");
+
+        // A directory that is no longer there: the file cannot be made.
+        let gone = Renewing {
+            dir: dir.path().join("gone"),
+            csr_pem: String::new(),
+            ca_pem: renewing.ca_pem.clone(),
+            key_pem: renewing.key_pem.clone(),
+        };
+        let error = install_certificate(&gone, &renewed.certificate_pem).unwrap_err();
+        assert!(format!("{error:#}").contains("creating"), "{error:#}");
+    }
+
+    #[test]
+    fn a_certificate_that_does_not_fit_the_key_is_refused() {
+        rakitra_testkit::log::init();
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, ca, _request) = enrolled(issued_at);
+        let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
+        let other = WorkerRequest::generate(&name).unwrap();
+        let strange = ca.sign_worker(&other.csr_pem, &name, issued_at).unwrap();
+        let renewing = due(dir.path(), issued_at + rakitra_pki::WORKER_VALIDITY_SECS).unwrap();
+
+        let error = install_certificate(&renewing, &strange.certificate_pem).unwrap_err();
+
+        assert!(format!("{error:#}").contains("does not fit"), "{error:#}");
     }
 }

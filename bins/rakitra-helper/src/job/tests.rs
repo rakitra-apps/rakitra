@@ -81,3 +81,67 @@ async fn kill_all_takes_only_the_build_cgroups() {
     assert_eq!(killed("build-shop"), "1");
     assert_eq!(killed("web--3000"), "");
 }
+
+#[tokio::test]
+async fn a_job_that_cannot_be_written_or_a_flag_that_cannot_be_looked_at_stops_it() {
+    let mut fixture = Fixture::new();
+    let file = fixture.dir.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    fixture.system.paths.degraded_flag = file.join("flag");
+    let error = prepare(&fixture.system, &job(), Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, HelperFailure::Io);
+
+    fixture.system.paths.degraded_flag = fixture.dir.path().join("no-flag");
+    fixture.system.paths.run_specs = file.join("run");
+    let error = prepare(&fixture.system, &job(), Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, HelperFailure::Io);
+}
+
+#[tokio::test]
+async fn a_cgroup_root_that_cannot_be_listed_is_an_error() {
+    let mut fixture = Fixture::new();
+    let file = fixture.dir.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    fixture.system.paths.cgroup = file.join("rakitra");
+    let error = kill_all(&fixture.system).await.unwrap_err();
+    assert!(error.detail.contains("listing"), "{error:?}");
+}
+
+#[test]
+fn a_kill_file_that_cannot_be_opened_or_written_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("cgroup.kill")).unwrap();
+    let error = kill_dir(dir.path()).unwrap_err();
+    assert!(error.detail.contains("opening"), "{error:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/dev/full", dir.path().join("cgroup.kill")).unwrap();
+    let error = kill_dir(dir.path()).unwrap_err();
+    assert!(error.detail.contains("writing"), "{error:?}");
+}
+
+#[test]
+fn processes_that_are_still_there_after_every_look_fail_the_kill() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cgroup.kill"), "").unwrap();
+    std::fs::write(dir.path().join("cgroup.procs"), "1234\n").unwrap();
+    let error = kill_dir_waiting(dir.path(), 3, Duration::ZERO).unwrap_err();
+    assert!(error.detail.contains("did not stop"), "{error:?}");
+}
+
+#[test]
+fn a_procs_file_that_vanished_or_cannot_be_read_ends_the_wait() {
+    let gone = tempfile::tempdir().unwrap();
+    std::fs::write(gone.path().join("cgroup.kill"), "").unwrap();
+    kill_dir(gone.path()).unwrap();
+
+    let unreadable = tempfile::tempdir().unwrap();
+    std::fs::write(unreadable.path().join("cgroup.kill"), "").unwrap();
+    std::fs::create_dir(unreadable.path().join("cgroup.procs")).unwrap();
+    let error = kill_dir(unreadable.path()).unwrap_err();
+    assert!(error.detail.contains("reading"), "{error:?}");
+}

@@ -24,15 +24,15 @@ use crate::{build, env_file, fetch, git_auth, logs, openrc, site, unit, users};
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Paths {
-    /// Where OpenRC keeps its scripts, `/etc/init.d`.
+    /// Where `OpenRC` keeps its scripts, `/etc/init.d`.
     pub(crate) init_d: PathBuf,
     /// Where the specs `rakitra-run` reads are written, `/etc/rakitra/run`.
     pub(crate) run_specs: PathBuf,
-    /// The runlevel OpenRC starts instances from at boot.
+    /// The runlevel `OpenRC` starts instances from at boot.
     pub(crate) runlevel: PathBuf,
     /// The parent of the cgroups `rakitra-run` makes, `/sys/fs/cgroup/rakitra`.
     pub(crate) cgroup: PathBuf,
-    /// Where the logs of OpenRC apps are written, `/var/log/rakitra`.
+    /// Where the logs of `OpenRC` apps are written, `/var/log/rakitra`.
     pub(crate) log_dir: PathBuf,
     /// The file that allows a degraded `rakitra-run`.
     pub(crate) degraded_flag: PathBuf,
@@ -447,6 +447,12 @@ pub(crate) mod tests {
             ] {
                 std::fs::create_dir(made).unwrap();
             }
+            // As root would have made it, whatever the test's umask.
+            std::fs::set_permissions(
+                &paths.app_data,
+                <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+            )
+            .unwrap();
             std::fs::create_dir(root.join("etc-rakitra")).unwrap();
             let system = System {
                 init: Init::Systemd,
@@ -475,6 +481,41 @@ pub(crate) mod tests {
 
         pub(crate) fn ran(&self) -> Vec<String> {
             self.system.runner.lines()
+        }
+
+        /// Asks `request` on a fixture made by `setup`, then again on
+        /// fresh ones where each command it ran fails to start, exits
+        /// with a code, and times out in turn. Returns the answer of the
+        /// clean run, and for every other run the command that failed
+        /// (as `piece`, the part of its line that is not the fixture's
+        /// directory) and the answer.
+        pub(crate) async fn walk(
+            setup: impl Fn() -> Self,
+            request: &HelperRequest,
+        ) -> (HelperResponse, Vec<(String, HelperResponse)>) {
+            let base = setup();
+            let clean = base.ask(request.clone()).await;
+            let root = base.dir.path().display().to_string();
+            let lines = base.ran();
+            let mut walked = Vec::new();
+            for (index, line) in lines.iter().enumerate() {
+                let piece = line
+                    .split(root.as_str())
+                    .max_by_key(|piece| piece.len())
+                    .unwrap_or_default()
+                    .to_owned();
+                let earlier = lines[..index]
+                    .iter()
+                    .filter(|before| before.contains(&piece))
+                    .count();
+                let leaked: &'static str = Box::leak(piece.clone().into_boxed_str());
+                for code in [Some(1), Some(-1), None] {
+                    let fixture = setup();
+                    fixture.runner().fail_after(leaked, earlier, code);
+                    walked.push((line.clone(), fixture.ask(request.clone()).await));
+                }
+            }
+            (clean, walked)
         }
     }
 

@@ -43,6 +43,8 @@ pub(super) enum Offer {
     Two,
     /// An authorization that is valid already.
     AlreadyValid,
+    /// An order it calls done before anything was finalized.
+    OrderValid,
 }
 
 /// How the connection to the CA fails.
@@ -52,6 +54,8 @@ pub(super) enum Fault {
     Down,
     /// A request is taken and never answered.
     Hang,
+    /// The first this many requests are answered; every later one fails.
+    DownAfter(usize),
 }
 
 #[derive(Debug, Default)]
@@ -109,6 +113,12 @@ impl FakeCa {
     }
 
     /// From now on a request is taken and never answered.
+    pub(super) fn set_fault(&self, fault: Option<Fault>) {
+        let mut state = self.state();
+        state.log.clear();
+        state.mode.fault = fault;
+    }
+
     pub(super) fn set_hang(&self) {
         self.state().mode.fault = Some(Fault::Hang);
     }
@@ -149,7 +159,10 @@ impl FakeCa {
     fn answer(&self, method: &str, path: &str) -> Result<Reply, Error> {
         let mut state = self.state();
         state.log.push(format!("{method} {path}"));
-        if state.mode.fault == Some(Fault::Down) {
+        let served = state.log.len().saturating_sub(1);
+        if matches!(state.mode.fault, Some(Fault::DownAfter(n)) if served >= n)
+            || state.mode.fault == Some(Fault::Down)
+        {
             return Err(Error::Other(Box::new(std::io::Error::other(
                 "connection refused",
             ))));
@@ -253,6 +266,7 @@ impl FakeCa {
 fn order_status(state: &State, n: u32) -> &'static str {
     match state.validated.get(&n) {
         _ if state.mode.never_validates => "pending",
+        _ if state.mode.offer == Offer::OrderValid => "valid",
         None | Some((_, true)) if state.finalized.contains(&n) => "valid",
         None if state.mode.offer == Offer::AlreadyValid => "ready",
         None => "pending",

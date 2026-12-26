@@ -36,11 +36,14 @@ use zeroize::Zeroizing;
 
 pub(crate) mod dns;
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod dns_tests;
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod fake;
 pub(crate) mod orderer;
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests;
 
 /// How long one validation may take before it counts as rejected.
@@ -237,11 +240,20 @@ pub async fn issue_with<P: Publisher>(
     }
     let tried = u32::try_from(kinds.len()).unwrap_or(2);
     for kind in kinds {
-        let published = Published::default();
+        let posted = Published::default();
         let outcome = tokio::time::timeout(
             timing.attempt,
             attempt(
-                account, host, wildcard, kind, publisher, dns, &published, timing,
+                account,
+                &Subject {
+                    host,
+                    wildcard,
+                    kind,
+                },
+                publisher,
+                dns,
+                &posted,
+                timing,
             ),
         )
         .await
@@ -253,7 +265,7 @@ pub async fn issue_with<P: Publisher>(
         });
         publisher.clear();
         if let Some(dns) = dns {
-            dns.cleanup(&published).await;
+            dns.cleanup(&posted).await;
         }
         match outcome {
             Ok(issued) => return Ok(issued),
@@ -271,19 +283,29 @@ pub async fn issue_with<P: Publisher>(
     })
 }
 
+/// What one order is for and how its name is validated.
+struct Subject<'a> {
+    host: &'a Hostname,
+    wildcard: bool,
+    kind: ChallengeType,
+}
+
 /// One order with one validation.
 async fn attempt<P: Publisher>(
     account: &Account,
-    host: &Hostname,
-    wildcard: bool,
-    kind: ChallengeType,
+    subject: &Subject<'_>,
     publisher: &P,
     dns: Option<&Dns>,
-    published: &Published,
+    posted: &Published,
     timing: Timing,
 ) -> Result<Issued, Miss> {
+    let Subject {
+        host,
+        wildcard,
+        kind,
+    } = subject;
     let other = |e: instant_acme::Error| Miss::other(classify(&e));
-    let name = if wildcard {
+    let name = if *wildcard {
         format!("*.{host}")
     } else {
         host.as_str().to_owned()
@@ -293,7 +315,7 @@ async fn attempt<P: Publisher>(
         .new_order(&NewOrder::new(&identifiers))
         .await
         .map_err(other)?;
-    answer_authorizations(&mut order, host, &kind, publisher, dns, published).await?;
+    answer_authorizations(&mut order, host, kind, publisher, dns, posted).await?;
     let policy = timing.policy();
     // The CA taking too long, or an order it has marked invalid (it then
     // explains why in the order itself), is a failed validation; any other
@@ -330,7 +352,7 @@ async fn answer_authorizations<P: Publisher>(
     kind: &ChallengeType,
     publisher: &P,
     dns: Option<&Dns>,
-    published: &Published,
+    posted: &Published,
 ) -> Result<(), Miss> {
     let other = |e: instant_acme::Error| Miss::other(classify(&e));
 
@@ -366,7 +388,7 @@ async fn answer_authorizations<P: Publisher>(
             })?;
             let value = TxtValue::parse(&challenge.key_authorization().dns_value())
                 .map_err(|_| Miss::other(fail(Failure::Rejected, "the TXT value is not valid")))?;
-            dns.present(host, &value, published)
+            dns.present(host, &value, posted)
                 .await
                 .map_err(Miss::other)?;
             challenge.set_ready().await.map_err(other)?;
@@ -374,9 +396,8 @@ async fn answer_authorizations<P: Publisher>(
         }
         let answer = answer(host, &challenge.token, &challenge.key_authorization(), kind)
             .map_err(Miss::other)?;
-        let list = ChallengeList::try_from(vec![answer]).map_err(|_| {
-            Miss::other(fail(Failure::Rejected, "the challenge cannot be published"))
-        })?;
+        let list = ChallengeList::try_from(vec![answer])
+            .map_err(|_| Miss::other(fail(Failure::Rejected, "the challenge cannot be posted")))?;
         publisher
             .put(list)
             .await
@@ -393,7 +414,7 @@ fn answer(
     authorization: &instant_acme::KeyAuthorization,
     kind: &ChallengeType,
 ) -> Result<Challenge, IssueError> {
-    let refused = |_| fail(Failure::Rejected, "the challenge cannot be published");
+    let refused = |_| fail(Failure::Rejected, "the challenge cannot be posted");
     if *kind == ChallengeType::Http01 {
         return Ok(Challenge::Http01 {
             host: host.clone(),
@@ -416,7 +437,7 @@ fn answer(
 }
 
 fn refused_pem(_: rakitra_ipc::proxy::PemTooLong) -> IssueError {
-    fail(Failure::Rejected, "the challenge cannot be published")
+    fail(Failure::Rejected, "the challenge cannot be posted")
 }
 
 /// The certificate of a TLS-ALPN-01 answer (RFC 8737): self-signed for

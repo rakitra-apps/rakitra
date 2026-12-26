@@ -77,16 +77,17 @@ pub(crate) async fn seal_for_worker(
         .await?
         .ok_or(SealError::NoKey)?;
     let key = WorkerPublicKey::from_bytes(&bytes).map_err(SealError::BadKey)?;
-    database
-        .server_env_values(keyring, server.id)
-        .await?
-        .into_iter()
-        .map(|(app, name, value)| {
-            let context = secret_context(server.name.as_str(), &app.to_string(), name.as_str());
-            let sealed = key.seal(&value, &context).map_err(SealError::Seal)?;
-            Ok(WorkerSecret { app, name, sealed })
-        })
-        .collect()
+    let mut secrets = Vec::new();
+    for (app, name, value) in database.server_env_values(keyring, server.id).await? {
+        // The worker opens a value under the app's name, not its id.
+        let Some(found) = database.app(app).await? else {
+            continue;
+        };
+        let context = secret_context(server.name.as_str(), found.name.as_str(), name.as_str());
+        let sealed = key.seal(&value, &context).map_err(SealError::Seal)?;
+        secrets.push(WorkerSecret { app, name, sealed });
+    }
+    Ok(secrets)
 }
 
 #[cfg(test)]
@@ -179,12 +180,15 @@ mod tests {
     /// Joins `server` with the key `key`.
     async fn join(w: &World, server: &Server, key: &WorkerSecretKey) {
         let hash = rakitra_pki::JoinToken::generate().unwrap().hash();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64;
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
         w.database
-            .set_join_token(&actor(), server.id, hash, now + 60_000)
+            .set_join_token(&actor(), server.id, hash, now.saturating_add(60_000))
             .await
             .unwrap();
         w.database
@@ -193,9 +197,13 @@ mod tests {
                 hash,
                 &format!(
                     "{:032x}",
-                    server.id.to_string().len() + usize::from(server.name.as_str() == "edge-2")
+                    server
+                        .id
+                        .to_string()
+                        .len()
+                        .saturating_add(usize::from(server.name.as_str() == "edge-2"))
                 ),
-                now + 3_600_000,
+                now.saturating_add(3_600_000),
                 *key.public().unwrap().as_bytes(),
             )
             .await
@@ -204,6 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_gets_the_secrets_of_its_own_apps_and_opens_them() {
+        rakitra_testkit::log::init();
         let w = world().await;
         let key = WorkerSecretKey::generate().unwrap();
         join(&w, &w.worker, &key).await;
@@ -224,12 +233,12 @@ mod tests {
         assert_eq!(names, ["DATABASE_URL", "TOKEN"]);
         let first = &secrets[0];
         assert_eq!(first.app, mine);
-        let context = secret_context("edge-1", &mine.to_string(), "DATABASE_URL");
+        let context = secret_context("edge-1", "web", "DATABASE_URL");
         assert_eq!(
             key.open(&first.sealed, &context).unwrap().expose_secret(),
             "postgres://a"
         );
-        let elsewhere = secret_context("edge-1", &mine.to_string(), "TOKEN");
+        let elsewhere = secret_context("edge-1", "web", "TOKEN");
         assert!(key.open(&first.sealed, &elsewhere).is_err());
         assert!(
             !secrets
@@ -240,6 +249,7 @@ mod tests {
 
     #[tokio::test]
     async fn another_workers_key_does_not_open_them() {
+        rakitra_testkit::log::init();
         let w = world().await;
         let (mine, theirs) = (
             WorkerSecretKey::generate().unwrap(),
@@ -247,19 +257,20 @@ mod tests {
         );
         join(&w, &w.worker, &mine).await;
         join(&w, &w.other, &theirs).await;
-        let app_id = app(&w, &w.worker, "web", &[("A", "v")]).await;
+        app(&w, &w.worker, "web", &[("A", "v")]).await;
 
         let secrets = seal_for_worker(&w.database, &w.keyring, &w.worker)
             .await
             .unwrap();
 
-        let context = secret_context("edge-1", &app_id.to_string(), "A");
+        let context = secret_context("edge-1", "web", "A");
         assert!(theirs.open(&secrets[0].sealed, &context).is_err());
         assert!(mine.open(&secrets[0].sealed, &context).is_ok());
     }
 
     #[tokio::test]
     async fn a_worker_without_a_key_gets_nothing() {
+        rakitra_testkit::log::init();
         let w = world().await;
         app(&w, &w.worker, "web", &[("A", "v")]).await;
 
@@ -270,6 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_without_apps_gets_an_empty_set() {
+        rakitra_testkit::log::init();
         let w = world().await;
         join(&w, &w.worker, &WorkerSecretKey::generate().unwrap()).await;
 
@@ -277,11 +289,12 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(secrets.is_empty());
+        assert!(secrets.is_empty(), "{secrets:?}");
     }
 
     #[tokio::test]
     async fn removing_the_worker_removes_its_key() {
+        rakitra_testkit::log::init();
         let w = world().await;
         join(&w, &w.worker, &WorkerSecretKey::generate().unwrap()).await;
 
@@ -291,5 +304,28 @@ mod tests {
             .unwrap();
 
         assert_eq!(w.database.worker_box_key(w.worker.id).await.unwrap(), None);
+    }
+
+    #[test]
+    fn every_failure_says_what_went_wrong_and_what_caused_it() {
+        rakitra_testkit::log::init();
+        let causes = [
+            (SealError::NoKey, "no key", false),
+            (
+                SealError::BadKey(CryptoError::KeyLength),
+                "not usable",
+                true,
+            ),
+            (SealError::Seal(CryptoError::KeyLength), "sealed", true),
+            (
+                SealError::from(DbError::Corrupt { what: "key" }),
+                "reading",
+                true,
+            ),
+        ];
+        for (error, text, has_source) in causes {
+            assert!(error.to_string().contains(text), "{error}");
+            assert_eq!(std::error::Error::source(&error).is_some(), has_source);
+        }
     }
 }

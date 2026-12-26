@@ -1661,7 +1661,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..21],
+            error_table()[..22],
             [
                 (
                     400,
@@ -1752,7 +1752,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages_continued() {
         assert_eq!(
-            error_table()[21..29],
+            error_table()[22..30],
             [
                 (
                     409,
@@ -1801,7 +1801,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[29..],
+            error_table()[30..36],
             [
                 (
                     413,
@@ -1829,6 +1829,15 @@ mod tests {
                     "the password holds a character it may not"
                 ),
                 (422, "code_rejected", "the code is wrong"),
+            ]
+        );
+    }
+
+    #[test]
+    fn errors_from_422_map_to_fixed_statuses_and_messages() {
+        assert_eq!(
+            error_table()[36..],
+            [
                 (
                     422,
                     "username_invalid",
@@ -2134,7 +2143,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (53, 10));
+        assert_eq!((signed, by_root), (56, 10));
     }
 
     #[test]

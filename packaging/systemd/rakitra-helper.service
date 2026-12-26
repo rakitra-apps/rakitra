@@ -6,7 +6,9 @@ Before=rakitrad.service
 
 [Service]
 Type=exec
-ExecStart=/usr/local/libexec/rakitra/rakitra-helper --allowed-uid @RAKITRAD_UID@ --allowed-gid @RAKITRAD_GID@ --env-staging-dir /var/lib/rakitra/env-staging
+ExecStart=/usr/local/libexec/rakitra/rakitra-helper --allowed-uid @RAKITRAD_UID@ --allowed-gid @RAKITRAD_GID@ --env-staging-dir @ENV_STAGING_DIR@
+# No core dumps: a dump would hold keys and secrets in the clear.
+LimitCORE=0
 Restart=on-failure
 RestartSec=2
 # A request can run two programs one after the other and rakitrad waits 150

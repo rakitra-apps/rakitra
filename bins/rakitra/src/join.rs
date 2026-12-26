@@ -110,7 +110,8 @@ pub(crate) fn join(
     perform(context, &address, &name, token.expose_secret(), &dir, &main)?;
     Ok(format!(
         "Joined as {name}. Credentials are in {}.\n\
-         Start the agent: systemctl enable --now rakitra-agent\n",
+         Start the agent: systemctl enable --now rakitra-agent\n\
+         (on Alpine: rc-service rakitra-agent start)\n",
         dir.display()
     )
     .into_bytes())

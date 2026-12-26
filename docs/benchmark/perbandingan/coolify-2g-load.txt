@@ -1,0 +1,522 @@
+-- before
+  MemTotal: 2026992 KiB
+  MemAvailable: 1011360 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=122512KiB cpu_ticks=281
+  containerd: rss=63560KiB cpu_ticks=222
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.066MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=332KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=28.18MiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=9.094MiB / 1.933GiB cpu=0.02%
+container coolify mem=458.3MiB / 1.933GiB cpu=0.13%
+container coolify-db mem=49.6MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=14.75MiB / 1.933GiB cpu=0.46%
+== minimal (100 rps, 10 conn, 30s) site.lab run 1
+  rps=100 ok=1.0000 p50=0.59ms p95=0.83ms p99=1.01ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 996168 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=122512KiB cpu_ticks=298
+  containerd: rss=65112KiB cpu_ticks=229
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.105MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=332KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=36.46MiB / 1.933GiB cpu=0.04%
+container coolify-sentinel mem=9.09MiB / 1.933GiB cpu=0.01%
+container coolify mem=457.1MiB / 1.933GiB cpu=0.17%
+container coolify-db mem=49.29MiB / 1.933GiB cpu=1.76%
+container coolify-redis mem=14.7MiB / 1.933GiB cpu=0.27%
+== minimal (100 rps, 10 conn, 30s) app.lab run 1
+  rps=100 ok=1.0000 p50=0.69ms p95=0.96ms p99=2.46ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 981788 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=122776KiB cpu_ticks=304
+  containerd: rss=68088KiB cpu_ticks=233
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.105MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=348KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=43.6MiB / 1.933GiB cpu=1.50%
+container coolify-sentinel mem=9.086MiB / 1.933GiB cpu=0.02%
+container coolify mem=457.1MiB / 1.933GiB cpu=0.11%
+container coolify-db mem=49.29MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=14.7MiB / 1.933GiB cpu=0.26%
+== minimal (100 rps, 10 conn, 30s) site.lab run 2
+  rps=100 ok=1.0000 p50=0.60ms p95=0.84ms p99=1.01ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 976188 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=122776KiB cpu_ticks=322
+  containerd: rss=68088KiB cpu_ticks=239
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.105MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=344KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=46.91MiB / 1.933GiB cpu=1.55%
+container coolify-sentinel mem=9.09MiB / 1.933GiB cpu=0.01%
+container coolify mem=457.2MiB / 1.933GiB cpu=3.04%
+container coolify-db mem=49.29MiB / 1.933GiB cpu=0.48%
+container coolify-redis mem=14.66MiB / 1.933GiB cpu=0.26%
+== minimal (100 rps, 10 conn, 30s) app.lab run 2
+  rps=100 ok=1.0000 p50=0.68ms p95=0.92ms p99=2.41ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1011880 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=122972KiB cpu_ticks=329
+  containerd: rss=68088KiB cpu_ticks=245
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.105MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=352KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=40.82MiB / 1.933GiB cpu=1.50%
+container coolify-sentinel mem=9.094MiB / 1.933GiB cpu=0.01%
+container coolify mem=457.2MiB / 1.933GiB cpu=0.11%
+container coolify-db mem=49.29MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=14.66MiB / 1.933GiB cpu=1.92%
+== minimal (100 rps, 10 conn, 30s) site.lab run 3
+  rps=100 ok=1.0000 p50=0.59ms p95=0.84ms p99=0.99ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 985744 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=122972KiB cpu_ticks=346
+  containerd: rss=68352KiB cpu_ticks=251
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.105MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=348KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=43.23MiB / 1.933GiB cpu=1.47%
+container coolify-sentinel mem=9.094MiB / 1.933GiB cpu=0.02%
+container coolify mem=457.7MiB / 1.933GiB cpu=0.16%
+container coolify-db mem=49.4MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=14.68MiB / 1.933GiB cpu=0.28%
+== minimal (100 rps, 10 conn, 30s) app.lab run 3
+  rps=100 ok=1.0000 p50=0.67ms p95=0.93ms p99=2.52ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 991776 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=122972KiB cpu_ticks=352
+  containerd: rss=68460KiB cpu_ticks=256
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.105MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=352KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=38.67MiB / 1.933GiB cpu=1.54%
+container coolify-sentinel mem=9.094MiB / 1.933GiB cpu=0.02%
+container coolify mem=457.7MiB / 1.933GiB cpu=0.12%
+container coolify-db mem=49.4MiB / 1.933GiB cpu=1.78%
+container coolify-redis mem=14.68MiB / 1.933GiB cpu=0.26%
+== medium (200 conn, unlimited, 30s) site.lab run 1
+  rps=18536 ok=1.0000 p50=9.42ms p95=22.14ms p99=33.38ms status={'200': 555941} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 916028 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=127552KiB cpu_ticks=977
+  containerd: rss=68036KiB cpu_ticks=264
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.371MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=352KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=135MiB / 1.933GiB cpu=1.56%
+container coolify-sentinel mem=9.125MiB / 1.933GiB cpu=0.01%
+container coolify mem=451.3MiB / 1.933GiB cpu=0.11%
+container coolify-db mem=47.24MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=14.67MiB / 1.933GiB cpu=0.25%
+== medium (200 conn, unlimited, 30s) app.lab run 1
+  rps=9596 ok=1.0000 p50=12.89ms p95=22.19ms p99=29.77ms status={'200': 287700} errors={'aborted due to deadline': 198}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 852020 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=127552KiB cpu_ticks=984
+  containerd: rss=68084KiB cpu_ticks=271
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.371MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=452KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=188.2MiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=9.094MiB / 1.933GiB cpu=0.01%
+container coolify mem=451.3MiB / 1.933GiB cpu=0.12%
+container coolify-db mem=47.24MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=14.67MiB / 1.933GiB cpu=0.30%
+== medium (200 conn, unlimited, 30s) site.lab run 2
+  rps=16871 ok=1.0000 p50=10.77ms p95=22.87ms p99=34.50ms status={'200': 505967} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 846536 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=126024KiB cpu_ticks=1692
+  containerd: rss=67588KiB cpu_ticks=279
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.293MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=420KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=172.2MiB / 1.933GiB cpu=0.02%
+container coolify-sentinel mem=9.137MiB / 1.933GiB cpu=1.74%
+container coolify mem=459MiB / 1.933GiB cpu=0.19%
+container coolify-db mem=49.75MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=14.84MiB / 1.933GiB cpu=1.90%
+== medium (200 conn, unlimited, 30s) app.lab run 2
+  rps=9517 ok=1.0000 p50=12.98ms p95=22.47ms p99=29.83ms status={'200': 285334} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 849052 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=126444KiB cpu_ticks=1699
+  containerd: rss=65356KiB cpu_ticks=285
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.293MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=456KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=178.7MiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=9.145MiB / 1.933GiB cpu=0.02%
+container coolify mem=459MiB / 1.933GiB cpu=0.11%
+container coolify-db mem=49.75MiB / 1.933GiB cpu=0.26%
+container coolify-redis mem=14.79MiB / 1.933GiB cpu=0.30%
+== medium (200 conn, unlimited, 30s) site.lab run 3
+  rps=17514 ok=1.0000 p50=10.16ms p95=22.77ms p99=33.16ms status={'200': 525276} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 852600 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=127284KiB cpu_ticks=2349
+  containerd: rss=65356KiB cpu_ticks=293
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.348MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=424KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=176.4MiB / 1.933GiB cpu=0.04%
+container coolify-sentinel mem=9.09MiB / 1.933GiB cpu=0.02%
+container coolify mem=458.6MiB / 1.933GiB cpu=0.16%
+container coolify-db mem=49.63MiB / 1.933GiB cpu=1.80%
+container coolify-redis mem=14.7MiB / 1.933GiB cpu=0.25%
+== medium (200 conn, unlimited, 30s) app.lab run 3
+  rps=9417 ok=1.0000 p50=13.06ms p95=22.76ms p99=30.68ms status={'200': 282346} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 800700 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=127812KiB cpu_ticks=2357
+  containerd: rss=66184KiB cpu_ticks=301
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.348MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=432KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=384KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=210.5MiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=9.121MiB / 1.933GiB cpu=0.02%
+container coolify mem=458.5MiB / 1.933GiB cpu=0.12%
+container coolify-db mem=49.63MiB / 1.933GiB cpu=0.01%
+container coolify-redis mem=14.7MiB / 1.933GiB cpu=0.26%
+== extreme (1000 conn, 30s) site.lab
+  rps=14440 ok=1.0000 p50=67.21ms p95=102.67ms p99=164.15ms status={'200': 432269} errors={'aborted due to deadline': 1000}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 630796 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=125416KiB cpu_ticks=3080
+  containerd: rss=66652KiB cpu_ticks=307
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=6.816MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=552KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=612KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=446.3MiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=16.48MiB / 1.933GiB cpu=0.01%
+container coolify mem=458.2MiB / 1.933GiB cpu=0.21%
+container coolify-db mem=46.11MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=16.03MiB / 1.933GiB cpu=0.27%
+== extreme (1000 conn, 30s) app.lab
+  rps=7084 ok=0.9997 p50=14.64ms p95=1033.64ms p99=3059.16ms status={'200': 211496} errors={'aborted due to deadline': 1000, 'timeout': 65}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 463920 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=95960KiB cpu_ticks=3088
+  containerd: rss=54612KiB cpu_ticks=314
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=5.938MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=572KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=592KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=576.9MiB / 1.933GiB cpu=0.01%
+container coolify-sentinel mem=12.6MiB / 1.933GiB cpu=0.02%
+container coolify mem=464.3MiB / 1.933GiB cpu=0.12%
+container coolify-db mem=47MiB / 1.933GiB cpu=0.01%
+container coolify-redis mem=14.96MiB / 1.933GiB cpu=1.84%
+== extreme (10000 conn, 30s) site.lab
+  rps=35027 ok=0.0188 p50=124.29ms p95=2138.23ms p99=3371.95ms status={'200': 7762, '404': 8452, '500': 28, '502': 1577, '503': 1764} errors={'Connection refused (os error 111)': 990305, 'aborted due to deadline': 10000, 'timeout': 31780}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1031680 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=2 failed_units=0
+  dockerd: rss=63868KiB cpu_ticks=3286
+  containerd: rss=40428KiB cpu_ticks=435
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=3.328MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=340KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=824KiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=2.945MiB / 1.933GiB cpu=0.01%
+container coolify mem=408.1MiB / 1.933GiB cpu=0.11%
+container coolify-db mem=41.39MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=9.508MiB / 1.933GiB cpu=2.71%
+container coolify-proxy mem=23.27MiB / 1.933GiB cpu=4.93%
+== extreme (10000 conn, 30s) app.lab
+  rps=60669 ok=0.0135 p50=23.55ms p95=1907.15ms p99=2468.15ms status={'200': 24517} errors={'Connection refused (os error 111)': 1760446, 'Connection reset by peer (os error 104)': 1974, 'aborted due to deadline': 9947, 'connection closed before message completed': 11739, 'connection error': 3817, 'error writing a body to connection': 54, 'operation was canceled': 677, 'timeout': 8226}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 47756 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=4 failed_units=0
+  dockerd: rss=63756KiB cpu_ticks=3523
+  containerd: rss=33320KiB cpu_ticks=538
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=3.312MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=316KiB / 1.933GiB cpu=0.22%
+container coolify-proxy-error-pages mem=344KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=1.003GiB / 1.933GiB cpu=4.05%
+container coolify-sentinel mem=2.078MiB / 1.933GiB cpu=0.18%
+container coolify mem=395.8MiB / 1.933GiB cpu=0.93%
+container coolify-db mem=31.48MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=9.824MiB / 1.933GiB cpu=3.38%
+== extreme from 40 addresses (1000 conn, 30s) site.lab run 1
+  sources=40 rps=11809 ok=0.2511 p50=81.98ms (median source) p99=1232.62ms (worst source) status={'200': 88712} errors={'Connection refused (os error 111)': 261577, 'aborted due to deadline': 1000, 'connection error': 1000, 'timeout': 2000}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 687164 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=5 failed_units=0
+  dockerd: rss=77124KiB cpu_ticks=3861
+  containerd: rss=45900KiB cpu_ticks=664
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=4.062MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=312KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=344KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=284.5MiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=8.57MiB / 1.933GiB cpu=0.01%
+container coolify mem=413.2MiB / 1.933GiB cpu=0.12%
+container coolify-db mem=44.58MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=12.15MiB / 1.933GiB cpu=1.98%
+== extreme from 40 addresses (1000 conn, 30s) app.lab run 1
+  sources=40 rps=6378 ok=0.9970 p50=14.78ms (median source) p99=3065.06ms (worst source) status={'200': 189777} errors={'aborted due to deadline': 1000, 'timeout': 572}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 414084 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=5 failed_units=0
+  dockerd: rss=80304KiB cpu_ticks=3880
+  containerd: rss=47376KiB cpu_ticks=683
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=4.062MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=312KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=344KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=567.8MiB / 1.933GiB cpu=0.13%
+container coolify-sentinel mem=9.348MiB / 1.933GiB cpu=0.02%
+container coolify mem=440.7MiB / 1.933GiB cpu=0.12%
+container coolify-db mem=44.85MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=13.35MiB / 1.933GiB cpu=0.28%
+== extreme from 40 addresses (10000 conn, 30s) site.lab run 1
+  sources=40 rps=23269 ok=0.0080 p50=232.42ms (median source) p99=9165.75ms (worst source) status={'200': 5483, '404': 6030, '502': 4065, '503': 2123, '500': 47} errors={'Connection refused (os error 111)': 643686, 'aborted due to deadline': 10000, 'connection closed before message completed': 5409, 'connection error': 6496, 'timeout': 14825}
+-- after
+  no snapshot: the server did not answer ssh
+== extreme from 40 addresses (10000 conn, 30s) app.lab run 1
+  sources=40 rps=20247 ok=0.0150 p50=32.93ms (median source) p99=4495.82ms (worst source) status={'200': 8976, '404': 11042, '503': 885} errors={'Connection refused (os error 111)': 548471, 'aborted due to deadline': 10000, 'connection closed before message completed': 5338, 'connection error': 8147, 'timeout': 14623}
+-- after
+  no snapshot: the server did not answer ssh
+== extreme from 40 addresses (1000 conn, 30s) site.lab run 2
+  sources=40 rps=11267 ok=0.3121 p50=71.27ms (median source) p99=1182.18ms (worst source) status={'200': 105188, '404': 754, '503': 111} errors={'Connection refused (os error 111)': 227963, 'aborted due to deadline': 1000, 'connection error': 1015, 'timeout': 2000, 'connection closed before message completed': 1}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 668056 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=10 failed_units=0
+  dockerd: rss=74688KiB cpu_ticks=4684
+  containerd: rss=53488KiB cpu_ticks=1014
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=4.113MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=312KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=864KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=337.2MiB / 1.933GiB cpu=0.07%
+container coolify-sentinel mem=10.04MiB / 1.933GiB cpu=0.02%
+container coolify mem=419.6MiB / 1.933GiB cpu=0.11%
+container coolify-db mem=44.82MiB / 1.933GiB cpu=2.37%
+container coolify-redis mem=11.73MiB / 1.933GiB cpu=1.91%
+== extreme from 40 addresses (1000 conn, 30s) app.lab run 2
+  sources=40 rps=8236 ok=1.0000 p50=14.84ms (median source) p99=3054.90ms (worst source) status={'200': 246100} errors={'aborted due to deadline': 997, 'timeout': 12}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 595496 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=10 failed_units=0
+  dockerd: rss=74520KiB cpu_ticks=4692
+  containerd: rss=49836KiB cpu_ticks=1020
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=4.113MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=352KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=864KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=364.2MiB / 1.933GiB cpu=0.62%
+container coolify-sentinel mem=10.71MiB / 1.933GiB cpu=0.02%
+container coolify mem=433.5MiB / 1.933GiB cpu=0.11%
+container coolify-db mem=41.8MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=13.24MiB / 1.933GiB cpu=0.26%
+== extreme from 40 addresses (10000 conn, 30s) site.lab run 2
+  sources=40 rps=19717 ok=0.0107 p50=265.68ms (median source) p99=4269.68ms (worst source) status={'200': 6224, '500': 43, '502': 2757, '503': 1788, '404': 5088} errors={'Connection refused (os error 111)': 537319, 'aborted due to deadline': 10000, 'connection closed before message completed': 9411, 'connection error': 8727, 'timeout': 10203}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1006940 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=13 failed_units=0
+  dockerd: rss=62240KiB cpu_ticks=4908
+  containerd: rss=41264KiB cpu_ticks=1118
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=3.312MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=340KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=2.766MiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=2.844MiB / 1.933GiB cpu=2.35%
+container coolify mem=441.2MiB / 1.933GiB cpu=29.29%
+container coolify-db mem=44.07MiB / 1.933GiB cpu=2.19%
+container coolify-redis mem=12.04MiB / 1.933GiB cpu=0.42%
+container coolify-proxy mem=23.07MiB / 1.933GiB cpu=0.00%
+== extreme from 40 addresses (10000 conn, 30s) app.lab run 2
+  sources=40 rps=15996 ok=0.0569 p50=25.06ms (median source) p99=4389.61ms (worst source) status={'200': 26747, '503': 691, '404': 737} errors={'Connection refused (os error 111)': 414656, 'aborted due to deadline': 10000, 'connection closed before message completed': 8357, 'connection error': 7622, 'timeout': 11131}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 304792 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=15 failed_units=0
+  dockerd: rss=74612KiB cpu_ticks=5107
+  containerd: rss=45312KiB cpu_ticks=1182
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=3.312MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=312KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=828KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=694MiB / 1.933GiB cpu=0.02%
+container coolify-sentinel mem=9.012MiB / 1.933GiB cpu=0.02%
+container coolify mem=415.1MiB / 1.933GiB cpu=3.27%
+container coolify-db mem=46.26MiB / 1.933GiB cpu=0.58%
+container coolify-redis mem=13.5MiB / 1.933GiB cpu=0.55%
+== extreme from 40 addresses (1000 conn, 30s) site.lab run 3
+  sources=40 rps=13731 ok=1.0000 p50=70.79ms (median source) p99=156.61ms (worst source) status={'200': 410957} errors={'aborted due to deadline': 1000}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 477112 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=15 failed_units=0
+  dockerd: rss=60068KiB cpu_ticks=5653
+  containerd: rss=33888KiB cpu_ticks=1191
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=4.332MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=476KiB / 1.933GiB cpu=0.81%
+container coolify-proxy-error-pages mem=504KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=454.5MiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=10.95MiB / 1.933GiB cpu=0.02%
+container coolify mem=440.9MiB / 1.933GiB cpu=0.12%
+container coolify-db mem=45.68MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=14.52MiB / 1.933GiB cpu=0.28%
+== extreme from 40 addresses (1000 conn, 30s) app.lab run 3
+  sources=40 rps=6761 ok=0.9983 p50=14.31ms (median source) p99=3089.97ms (worst source) status={'200': 201488} errors={'aborted due to deadline': 1000, 'timeout': 347}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 314568 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=15 failed_units=0
+  dockerd: rss=62084KiB cpu_ticks=5661
+  containerd: rss=37824KiB cpu_ticks=1197
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=4.332MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=480KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=504KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=625.9MiB / 1.933GiB cpu=0.09%
+container coolify-sentinel mem=11.15MiB / 1.933GiB cpu=0.02%
+container coolify mem=440.9MiB / 1.933GiB cpu=0.14%
+container coolify-db mem=45.68MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=14.64MiB / 1.933GiB cpu=0.26%
+== extreme from 40 addresses (10000 conn, 30s) site.lab run 3
+  sources=40 rps=20700 ok=0.0212 p50=197.13ms (median source) p99=4300.12ms (worst source) status={'200': 12947, '404': 7726, '500': 35, '502': 2201, '503': 1366} errors={'Connection refused (os error 111)': 562386, 'aborted due to deadline': 10000, 'connection closed before message completed': 6057, 'connection error': 5434, 'timeout': 12937}
+-- after
+  no snapshot: the server did not answer ssh
+== extreme from 40 addresses (10000 conn, 30s) app.lab run 3
+  sources=40 rps=36730 ok=0.0245 p50=37.28ms (median source) p99=5702.06ms (worst source) status={'200': 26766, '404': 6515, '503': 8218} errors={'Connection refused (os error 111)': 1003532, 'aborted due to deadline': 10000, 'connection closed before message completed': 20981, 'connection error': 19878, 'timeout': 6166}
+-- after
+  no snapshot: the server did not answer ssh
+== 1 GiB request body to the app
+  status=000 sent=770233 seconds=204.724738
+  curl failed
+-- after 1 GiB
+  MemTotal: 2026992 KiB
+  MemAvailable: 979228 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=22 failed_units=0
+  dockerd: rss=69244KiB cpu_ticks=7692
+  containerd: rss=34208KiB cpu_ticks=2294
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=3.312MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=312KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=348KiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=7.66MiB / 1.933GiB cpu=2.08%
+container coolify mem=453.4MiB / 1.933GiB cpu=11.44%
+container coolify-db mem=44.77MiB / 1.933GiB cpu=2.06%
+container coolify-redis mem=9.742MiB / 1.933GiB cpu=0.70%
+container coolify-proxy mem=25.01MiB / 1.933GiB cpu=1.60%
+== slow requests: 2000 connections holding half a header for 60s
+  held 2000
+  an honest request meanwhile: 200
+-- during slow requests
+  MemTotal: 2026992 KiB
+  MemAvailable: 958592 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=22 failed_units=0
+  dockerd: rss=80116KiB cpu_ticks=7723
+  containerd: rss=44988KiB cpu_ticks=2303
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=3.5MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=312KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=348KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=70.58MiB / 1.933GiB cpu=0.00%
+container coolify-sentinel mem=7.828MiB / 1.933GiB cpu=0.02%
+container coolify mem=452.8MiB / 1.933GiB cpu=0.11%
+container coolify-db mem=45.82MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=11.79MiB / 1.933GiB cpu=0.26%
+  still open after 60s 48
+== recovery after the extremes
+  recovered in .014456365s
+  rps=100 ok=1.0000 p50=0.71ms p95=0.93ms p99=2.70ms status={'200': 1000} errors={'aborted due to deadline': 1}
+-- end
+  MemTotal: 2026992 KiB
+  MemAvailable: 973424 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=22 failed_units=0
+  dockerd: rss=77416KiB cpu_ticks=7736
+  containerd: rss=45072KiB cpu_ticks=2311
+container site-6ys94mqf7qazsnp0zhwqvfq9 mem=3.508MiB / 1.933GiB cpu=0.00%
+container web-6ys94mqf7qazsnp0zhwqvfq9 mem=320KiB / 1.933GiB cpu=0.00%
+container coolify-proxy-error-pages mem=348KiB / 1.933GiB cpu=0.00%
+container coolify-proxy mem=72.53MiB / 1.933GiB cpu=2.22%
+container coolify-sentinel mem=8.273MiB / 1.933GiB cpu=0.02%
+container coolify mem=445.8MiB / 1.933GiB cpu=0.11%
+container coolify-db mem=45.07MiB / 1.933GiB cpu=0.00%
+container coolify-redis mem=13.38MiB / 1.933GiB cpu=0.24%

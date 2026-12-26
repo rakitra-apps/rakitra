@@ -108,6 +108,9 @@ const COMMON: &[libc::c_long] = &[
     libc::SYS_munlock,
     libc::SYS_membarrier,
     libc::SYS_clone,
+    // Allowed so that the first filter can answer `ENOSYS`; with it left out,
+    // the allowlist would kill the app, and the C library never falls back.
+    libc::SYS_clone3,
     libc::SYS_execve,
     libc::SYS_execveat,
     libc::SYS_exit,
@@ -299,14 +302,21 @@ const NATIVE: &[libc::c_long] = &[];
 /// The `clone` flags that make a new namespace: `CLONE_NEWTIME`,
 /// `CLONE_NEWNS`, `CLONE_NEWCGROUP`, `CLONE_NEWUTS`, `CLONE_NEWIPC`,
 /// `CLONE_NEWUSER`, `CLONE_NEWPID`, and `CLONE_NEWNET`.
-const NAMESPACE_FLAGS: u64 = 0x0000_0080
-    | 0x0002_0000
-    | 0x0200_0000
-    | 0x0400_0000
-    | 0x0800_0000
-    | 0x1000_0000
-    | 0x2000_0000
-    | 0x4000_0000;
+const NAMESPACE_BITS: [u64; 8] = [
+    0x0000_0080,
+    0x0002_0000,
+    0x0200_0000,
+    0x0400_0000,
+    0x0800_0000,
+    0x1000_0000,
+    0x2000_0000,
+    0x4000_0000,
+];
+
+/// The bits of [`NAMESPACE_BITS`] together (they share none).
+fn namespace_flags() -> u64 {
+    NAMESPACE_BITS.iter().sum()
+}
 
 /// Why the filter could not be built or installed.
 #[derive(Debug, thiserror::Error)]
@@ -326,35 +336,48 @@ pub enum FilterError {
 /// is in it, but only without namespace flags ([`filters`]).
 #[must_use]
 pub fn allowed() -> Vec<i64> {
-    let mut calls: Vec<i64> = COMMON
-        .iter()
-        .chain(NATIVE)
-        .map(|&call| i64::from(call))
-        .collect();
+    let mut calls: Vec<i64> = COMMON.iter().chain(NATIVE).copied().collect();
     calls.sort_unstable();
     calls.dedup();
     calls
 }
 
+/// Calls that are denied but answer `ENOSYS`, because common runtimes try
+/// them first and have another way when the kernel lacks them: Node sets up
+/// `io_uring` as it starts, Go asks for `pidfd` to run another program.
+const UNSUPPORTED: [i64; 3] = [
+    libc::SYS_io_uring_setup,
+    libc::SYS_pidfd_open,
+    libc::SYS_pidfd_send_signal,
+];
+
+fn compile_error(error: impl std::fmt::Display) -> FilterError {
+    FilterError::Compile(error.to_string())
+}
+
 fn compile(filter: SeccompFilter) -> Result<BpfProgram, FilterError> {
-    BpfProgram::try_from(filter).map_err(|error| FilterError::Compile(error.to_string()))
+    BpfProgram::try_from(filter).map_err(compile_error)
+}
+
+fn arch_error(_: impl std::fmt::Debug) -> FilterError {
+    FilterError::Arch(std::env::consts::ARCH)
 }
 
 fn target() -> Result<TargetArch, FilterError> {
-    TargetArch::try_from(std::env::consts::ARCH)
-        .map_err(|_| FilterError::Arch(std::env::consts::ARCH))
+    TargetArch::try_from(std::env::consts::ARCH).map_err(arch_error)
 }
 
 /// The two filters to install, in order.
 ///
 /// 1. `clone3` answers `ENOSYS`, as under systemd's `RestrictNamespaces=`:
 ///    its flags sit behind a pointer a filter cannot read, so C libraries
-///    fall back to `clone`, whose flags it can.
+///    fall back to `clone`, whose flags it can. The calls in `UNSUPPORTED`
+///    answer the same.
 /// 2. The allowlist, with `clone` allowed only when its flags make no
 ///    namespace.
 ///
-/// The kernel runs both and the stricter answer wins, so the `clone3` that
-/// the allowlist lets through is still turned into `ENOSYS`.
+/// The kernel runs both and the stricter answer wins, so what the allowlist
+/// lets through for this is still turned into `ENOSYS`.
 ///
 /// # Errors
 ///
@@ -362,26 +385,30 @@ fn target() -> Result<TargetArch, FilterError> {
 pub fn filters() -> Result<Vec<BpfProgram>, FilterError> {
     let arch = target()?;
     let enosys = SeccompFilter::new(
-        BTreeMap::from([(i64::from(libc::SYS_clone3), vec![])]),
+        std::iter::once(libc::SYS_clone3)
+            .chain(UNSUPPORTED)
+            .map(|call| (call, vec![]))
+            .collect(),
         SeccompAction::Allow,
         SeccompAction::Errno(u32::try_from(libc::ENOSYS).unwrap_or(38)),
         arch,
     )
-    .map_err(|error| FilterError::Compile(error.to_string()))?;
+    .map_err(compile_error)?;
 
     let no_namespaces = SeccompRule::new(vec![
         SeccompCondition::new(
             0,
             SeccompCmpArgLen::Qword,
-            SeccompCmpOp::MaskedEq(NAMESPACE_FLAGS),
+            SeccompCmpOp::MaskedEq(namespace_flags()),
             0,
         )
-        .map_err(|error| FilterError::Compile(error.to_string()))?,
+        .map_err(compile_error)?,
     ])
-    .map_err(|error| FilterError::Compile(error.to_string()))?;
-    let clone = i64::from(libc::SYS_clone);
+    .map_err(compile_error)?;
+    let clone = libc::SYS_clone;
     let rules: BTreeMap<i64, Vec<SeccompRule>> = allowed()
         .into_iter()
+        .chain(UNSUPPORTED)
         .map(|call| {
             let rules = if call == clone {
                 vec![no_namespaces.clone()]
@@ -397,7 +424,7 @@ pub fn filters() -> Result<Vec<BpfProgram>, FilterError> {
         SeccompAction::Allow,
         arch,
     )
-    .map_err(|error| FilterError::Compile(error.to_string()))?;
+    .map_err(compile_error)?;
     Ok(vec![compile(enosys)?, compile(allowlist)?])
 }
 
@@ -454,7 +481,7 @@ mod tests {
             libc::SYS_getrandom,
             libc::SYS_exit_group,
         ] {
-            assert!(calls.contains(&i64::from(needed)), "{needed}");
+            assert!(calls.contains(&needed), "{needed}");
         }
     }
 
@@ -489,7 +516,7 @@ mod tests {
             libc::SYS_seccomp,
             libc::SYS_userfaultfd,
         ] {
-            assert!(!calls.contains(&i64::from(denied)), "{denied}");
+            assert!(!calls.contains(&denied), "{denied}");
         }
     }
 
@@ -499,15 +526,34 @@ mod tests {
 
         assert_eq!(programs.len(), 2);
         for program in &programs {
-            assert!(!program.is_empty());
+            assert_ne!(program.as_slice(), []);
             assert!(program.len() <= BPF_MAXINSNS, "{}", program.len());
         }
     }
 
     #[test]
     fn the_namespace_flags_are_the_eight_clone_new_flags() {
-        assert_eq!(NAMESPACE_FLAGS.count_ones(), 8);
-        assert_eq!(NAMESPACE_FLAGS & 0x0000_0100, 0, "CLONE_VM is not one");
-        assert_eq!(NAMESPACE_FLAGS & 0x0001_0000, 0, "CLONE_THREAD is not one");
+        assert_eq!(namespace_flags(), 0x7e02_0080);
+        assert_eq!(namespace_flags().count_ones(), 8);
+        assert_eq!(namespace_flags() & 0x0000_0100, 0, "CLONE_VM is not one");
+        assert_eq!(
+            namespace_flags() & 0x0001_0000,
+            0,
+            "CLONE_THREAD is not one"
+        );
+    }
+
+    #[test]
+    fn a_filter_that_fails_to_build_names_what_went_wrong() {
+        let error = compile_error("bad rule");
+
+        assert_eq!(
+            error.to_string(),
+            FilterError::Compile("bad rule".to_owned()).to_string()
+        );
+        assert!(
+            matches!(arch_error("sparc"), FilterError::Arch(arch) if arch == std::env::consts::ARCH)
+        );
+        assert!(target().is_ok());
     }
 }

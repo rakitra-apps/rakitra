@@ -485,4 +485,27 @@ mod tests {
 
         assert_eq!(response, failed(HelperFailure::Io));
     }
+
+    #[tokio::test]
+    async fn the_log_of_an_app_goes_with_it_on_openrc_only() {
+        for (init, gone) in [
+            (crate::manager::Init::OpenRc, true),
+            (crate::manager::Init::Systemd, false),
+        ] {
+            let mut fixture = Fixture::new();
+            fixture.system.init = init;
+            let log_dir = fixture.system.paths.log_dir.clone();
+            std::fs::create_dir_all(&log_dir).unwrap();
+            std::fs::create_dir_all(&fixture.system.paths.init_d).unwrap();
+            std::fs::create_dir_all(&fixture.system.paths.env).unwrap();
+            std::fs::write(log_dir.join("web.log"), "x").unwrap();
+
+            let response = fixture
+                .ask(HelperRequest::RemoveAppData { app: app() })
+                .await;
+
+            assert_eq!(response, HelperResponse::Done);
+            assert_eq!(!log_dir.join("web.log").exists(), gone);
+        }
+    }
 }

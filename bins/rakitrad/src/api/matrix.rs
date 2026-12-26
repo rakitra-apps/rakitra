@@ -298,6 +298,9 @@ async fn outcome(server: &Server, (method, path): &Operation, caller: Caller) ->
             let body: ErrorBody = serde_json::from_str(&answer.body).unwrap();
             body.error.code.as_str().to_owned()
         }
+        // The helper is not running in this fixture: the host routes that
+        // ask it answer that the service is unavailable.
+        503 => "unavailable".to_owned(),
         405 | 500.. => answer.status.to_string(),
         _ => "ok".to_owned(),
     }
@@ -310,6 +313,7 @@ fn row((method, path): &Operation, cells: &[String]) -> String {
 
 #[tokio::test]
 async fn every_operation_answers_every_caller_as_the_table_says() {
+    rakitra_testkit::log::init();
     let _turn = crate::login::tests::TURN.lock().await;
     let expected = expected();
     let documented = documented();
@@ -352,12 +356,14 @@ async fn every_operation_answers_every_caller_as_the_table_says() {
 
 #[test]
 fn the_table_has_one_row_per_operation_and_only_known_cells() {
+    rakitra_testkit::log::init();
     let known = [
         "ok",
         "unauthorized",
         "csrf_failed",
         "reauth_required",
         "forbidden",
+        "unavailable",
     ];
     let rows = rows().len();
 

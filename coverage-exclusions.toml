@@ -1,0 +1,40 @@
+# Code left out of the shipped-coverage gate with `coverage(off)`, and why.
+# Each entry is a function that only wraps a library call whose failure the
+# tests cannot cause. Owner approved the mechanism on 2026-12-24 (option A);
+# every addition is listed in the report of the task that makes it.
+
+[[exclusion]]
+file = "crates/rakitra-pki/src/ca.rs"
+items = ["Ca::generate", "Ca::issue_endpoint", "WorkerRequest::generate", "stamp_and_sign", "sign_request", "dns_name", "request_for", "renewal_request", "worker_name", "random_serial"]
+reason = "rcgen key, request and signature calls fail only on a broken random source or a request the library parsed itself; a worker name is a DNS name by construction."
+
+[[exclusion]]
+file = "crates/rakitra-pki/src/token.rs"
+items = ["random_bytes"]
+reason = "getrandom fails only when the kernel has no entropy source."
+
+[[exclusion]]
+file = "crates/rakitra-link/src/tls.rs"
+items = ["verifier", "server_builder", "client_builder", "server_name"]
+reason = "rustls builders fail only for a provider without the needed protocol versions or a constant that is not a DNS name; both are fixed at build time."
+
+[[exclusion]]
+file = "crates/rakitra-link/src/message.rs"
+items = ["limits", "encode"]
+reason = "the limits are constants the library accepts, and serde_json cannot fail on these plain message types."
+
+[[exclusion]]
+file = "bins/rakitra-run/src/lib.rs"
+items = ["launch"]
+reason = "the sequence that ends in exec of the app: it needs a real root and a delegated cgroup, which a test cannot have. Each step is tested on its own (in a user namespace where one can run); the whole is covered by the system tests of 8.1d and 8.2."
+
+[[exclusion]]
+file = "tools/budget/src/measure/agent.rs"
+items = ["fake_main"]
+reason = "makes the throwaway authority, the agent's credentials and a loopback listener for the fake main: each step fails only on a broken random source or a machine without loopback. The whole is run by the real-agent test."
+
+[[exclusion]]
+file = "tools/budget/src/measure.rs"
+items = ["private_parent", "key_dir"]
+reason = "make a private temporary directory and a throwaway key file inside it; they fail only when the temporary directory is unwritable or full, which a test cannot cause without changing the process-wide TMPDIR."
+

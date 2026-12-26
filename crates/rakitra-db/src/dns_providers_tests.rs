@@ -110,7 +110,7 @@ async fn names_kinds_configs_and_secrets_that_break_a_rule_are_refused() {
         let refused = f.db.add_dns_provider(&owner(), &keyring, new).await;
         assert!(matches!(refused, Err(DbError::Invalid { .. })), "{kind:?}");
     }
-    for config in ["", "[]", "text", long_config.as_str()] {
+    for config in ["", "[]", "text", "{open", "closed}", long_config.as_str()] {
         let mut new = provider("ok", "t");
         new.config = config.to_owned();
         let refused = f.db.add_dns_provider(&owner(), &keyring, new).await;
@@ -128,7 +128,40 @@ async fn names_kinds_configs_and_secrets_that_break_a_rule_are_refused() {
             Err(DbError::Crypto(CryptoError::InvalidDnsProvider))
         ));
     }
-    assert!(f.db.dns_providers().await.unwrap().is_empty());
+    assert!(
+        f.db.dns_providers().await.unwrap().is_empty(),
+        "{:?}",
+        f.db.dns_providers().await.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_config_of_exactly_the_most_bytes_is_kept() {
+    let f = fixture().await;
+    let fill = MAX_DNS_PROVIDER_CONFIG_LEN - r#"{"k":""}"#.len();
+    let mut new = provider("ok", "t");
+    new.config = format!(r#"{{"k":"{}"}}"#, "v".repeat(fill));
+    assert_eq!(new.config.len(), MAX_DNS_PROVIDER_CONFIG_LEN);
+
+    f.db.add_dns_provider(&owner(), &ring(&[1]), new)
+        .await
+        .unwrap();
+
+    assert_eq!(f.db.dns_providers().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_provider_that_opens_is_debugged_without_its_secret() {
+    let f = fixture().await;
+    let keyring = ring(&[1]);
+    add(&f.db, &keyring, "main-dns", "super secret token").await;
+
+    let opened = f.db.open_dns_providers(&keyring).await.unwrap();
+
+    let text = format!("{opened:?}");
+    assert!(text.contains("OpenedDnsProvider"), "{text}");
+    assert!(text.contains("opens: true"), "{text}");
+    assert!(!text.contains("super secret"), "{text}");
 }
 
 #[tokio::test]
@@ -140,7 +173,11 @@ async fn a_config_that_is_not_json_is_refused_by_the_table() {
     let refused = f.db.add_dns_provider(&owner(), &ring(&[1]), new).await;
 
     assert!(refused.is_err());
-    assert!(f.db.dns_providers().await.unwrap().is_empty());
+    assert!(
+        f.db.dns_providers().await.unwrap().is_empty(),
+        "{:?}",
+        f.db.dns_providers().await.unwrap()
+    );
 }
 
 #[tokio::test]
@@ -212,7 +249,8 @@ async fn one_secret_that_does_not_open_does_not_hide_the_others() {
 async fn a_row_whose_key_id_disagrees_with_its_header_is_corrupt() {
     let f = fixture().await;
     let keyring = ring(&[1, 2]);
-    add(&f.db, &keyring, "p", "t").await;
+    // Sealed under key 1; the row is then made to say key 2.
+    add(&f.db, &ring(&[1]), "p", "t").await;
     tamper(&f.db, "UPDATE dns_providers SET key_id = 2").await;
 
     let opened = f.db.open_dns_providers(&keyring).await;
@@ -243,15 +281,12 @@ async fn the_table_refuses_a_name_in_capitals_and_a_sealed_value_of_the_wrong_si
 // --- Rotation -----------------------------------------------------------------
 
 #[tokio::test]
-async fn rotation_reseals_every_provider_and_audits_each_batch() {
+async fn rotation_reseals_every_provider_and_audits_the_batch() {
     let f = fixture().await;
-    for n in 0..101 {
+    for n in 0..MAX_DNS_PROVIDERS {
         add(&f.db, &ring(&[1]), &format!("p{n}"), &format!("secret {n}")).await;
     }
-    assert_eq!(
-        f.db.dns_provider_key_counts().await.unwrap(),
-        [(id(1), 101)]
-    );
+    assert_eq!(f.db.dns_provider_key_counts().await.unwrap(), [(id(1), 32)]);
     let before = events(&f.db).await.len();
     let both = ring(&[1, 2]);
 
@@ -260,16 +295,13 @@ async fn rotation_reseals_every_provider_and_audits_each_batch() {
 
     assert_eq!(
         (rekeyed.resealed, rekeyed.unopened, rekeyed.complete),
-        (101, 0, true)
+        (32, 0, true)
     );
     assert_eq!(
         (again.resealed, again.unopened, again.complete),
         (0, 0, true)
     );
-    assert_eq!(
-        f.db.dns_provider_key_counts().await.unwrap(),
-        [(id(2), 101)]
-    );
+    assert_eq!(f.db.dns_provider_key_counts().await.unwrap(), [(id(2), 32)]);
     let opened = f.db.open_dns_providers(&ring(&[2])).await.unwrap();
     assert!(opened.iter().all(|p| p.credentials.is_ok()));
     let told: Vec<_> = events(&f.db)
@@ -280,16 +312,10 @@ async fn rotation_reseals_every_provider_and_audits_each_batch() {
         .collect();
     assert_eq!(
         told,
-        [
-            (
-                "dns_provider.rekey".to_owned(),
-                "100 DNS provider credentials to key 2".to_owned()
-            ),
-            (
-                "dns_provider.rekey".to_owned(),
-                "1 DNS provider credentials to key 2".to_owned()
-            ),
-        ]
+        [(
+            "dns_provider.rekey".to_owned(),
+            "32 DNS provider credentials to key 2".to_owned()
+        ),]
     );
 }
 

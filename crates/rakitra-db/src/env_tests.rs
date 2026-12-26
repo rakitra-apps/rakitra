@@ -513,6 +513,41 @@ async fn open(f: &Fixture, ring: &Keyring, text: &str) -> Result<String, DbError
         .map(|value| value.expose_secret().to_owned())
 }
 
+#[tokio::test]
+async fn a_server_gets_the_values_of_its_apps_and_no_others() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    f.db.set_env_var(&owner(), &ring, f.app.id, &name("B_TOKEN"), &secret("two"))
+        .await
+        .unwrap();
+    f.db.set_env_var(&owner(), &ring, f.app.id, &name("A_TOKEN"), &secret("one"))
+        .await
+        .unwrap();
+    let other =
+        f.db.add_server(&owner(), &"edge".parse().unwrap(), ServerRole::Worker)
+            .await
+            .unwrap();
+
+    let mine =
+        f.db.server_env_values(&ring, f.app.server_id)
+            .await
+            .unwrap();
+    let theirs = f.db.server_env_values(&ring, other.id).await.unwrap();
+
+    let seen: Vec<_> = mine
+        .iter()
+        .map(|(app, name, value)| (*app, name.to_string(), value.expose_secret().to_owned()))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (f.app.id, "A_TOKEN".to_owned(), "one".to_owned()),
+            (f.app.id, "B_TOKEN".to_owned(), "two".to_owned()),
+        ]
+    );
+    assert!(theirs.is_empty());
+}
+
 /// Runs `sql` on the writer with CHECKs and foreign keys off, as an editor
 /// outside Rakitra could. Triggers still run.
 async fn tamper(db: &Database, sql: String) {

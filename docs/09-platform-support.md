@@ -24,7 +24,7 @@ Perbedaan antar distro diisolasi lewat tiga trait di `rakitra-helper`:
 
 ### Fitur yang tidak setara di OpenRC
 
-Isolasi (`rakitra-run`: user, capability, cgroup, mount, Landlock, seccomp) sama di kedua init dan diuji dengan skenario `isolation` yang sama ([ADR 0040](adr/0040-openrc-service-manager.md)). Yang berbeda ada di pengawasan proses dan log, dan harus ditampilkan apa adanya oleh CLI, API, dan Web UI (Fase 2), bukan disembunyikan:
+Isolasi (`rakitra-run`: user, capability, cgroup, mount, Landlock, seccomp) sama di kedua init dan diuji dengan skenario `isolation` yang sama ([ADR 0040](adr/0040-openrc-service-manager.md)). `rakitra-run` hanya menjalankan app di OpenRC; di image systemd yang kernelnya belum punya Landlock ABI 4 (Debian 12, Ubuntu 22.04), skenario itu memastikan `rakitra-run` menolak dulu, lalu memeriksa sisa sandbox dengan `--allow-degraded`. Yang berbeda ada di pengawasan proses dan log, dan harus ditampilkan apa adanya oleh CLI, API, dan Web UI (Fase 2), bukan disembunyikan:
 
 | Fitur | systemd | OpenRC (`supervise-daemon`) |
 |---|---|---|
@@ -34,6 +34,8 @@ Isolasi (`rakitra-run`: user, capability, cgroup, mount, Landlock, seccomp) sama
 | Waktu entri log | per baris | waktu tulis terakhir berkas log |
 | Penyimpanan log | journal | `/var/log/rakitra/<app>.log`, 2 × 8 MiB per app |
 | `ProtectClock`, `ProtectHostname` mandiri | ya | tidak |
+| `/dev/shm` di dalam sandbox app | ada | tidak ada |
+| Build dan menjalankan app Node | ya | belum: binary Node yang dipin dibangun untuk glibc ([ADR 0012](adr/0012-builds-and-toolchains.md)). Go, binary, dan situs statis berjalan |
 
 Kolom `restarts` dan `priority` di API adalah `null` atau 0 di OpenRC; klien yang menampilkannya wajib menulis "tidak tersedia di OpenRC", bukan angka 0 yang menyesatkan.
 

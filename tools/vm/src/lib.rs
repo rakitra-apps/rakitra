@@ -26,11 +26,14 @@ pub mod exec;
 pub mod guest;
 pub mod image;
 pub mod isolation;
+pub mod mirror;
 pub mod panel;
 pub mod smoke;
 pub mod tools;
+pub mod units;
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod fake;
 
 use std::error::Error as _;
@@ -115,6 +118,9 @@ pub enum Error {
     /// The `alpine` scenario failed.
     #[error(transparent)]
     Alpine(#[from] AlpineError),
+    /// The guest's package mirror cannot be made.
+    #[error(transparent)]
+    Mirror(#[from] mirror::MirrorError),
 }
 
 /// What `smoke` was asked to do.
@@ -198,7 +204,7 @@ fn command() -> Command {
                     Arg::new("packaging")
                         .long("packaging")
                         .value_name("DIR")
-                        .help("the packaging directory: runs the alpine scenario on OpenRC images")
+                        .help("the packaging directory: runs the installer scenario (alpine on OpenRC, units on systemd)")
                         .value_parser(value_parser!(PathBuf)),
                 )
                 .arg(work_dir)
@@ -403,6 +409,85 @@ fn create_dir(path: &Path) -> Result<(), Error> {
     })
 }
 
+/// The scenarios after the smoke one, each of them on the booted `vm`:
+/// the installer, isolation, deploy, ACME and panel, as the image allows.
+fn scenarios(
+    vm: &mut Vm,
+    tools: &Tools,
+    request: &SmokeRequest,
+    assets: Option<&acme::Assets>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let name = request.image.name;
+    // The installer comes first on OpenRC: it sets cgroup v2, which the
+    // isolation scenario needs.
+    if let (Some(packaging), image::Init::OpenRc) = (&request.packaging, request.image.init) {
+        let release = alpine::Release {
+            rakitrad: &request.rakitrad,
+            helper: &request.helper,
+            proxy: &request.proxy,
+            cli: &request.cli,
+            run: request.run.as_deref(),
+            packaging,
+        };
+        let sent = mirror::provision(vm, tools, &request.work_dir.join("apk"))?;
+        let _ = writeln!(out, "{name}: {sent} packages mirrored into the guest");
+        for line in alpine::run(vm, &release)? {
+            let _ = writeln!(out, "{name}: {line}");
+        }
+        let _ = writeln!(out, "{name}: alpine passed");
+    }
+    if let Some(launcher) = &request.run {
+        let systemd = request.image.init == image::Init::Systemd;
+        for line in isolation::run(vm, launcher, &request.app, systemd)? {
+            let _ = writeln!(out, "{name}: {line}");
+        }
+        let _ = writeln!(out, "{name}: isolation passed");
+    }
+    if request.image.init == image::Init::Systemd {
+        let binaries = deploy::Binaries {
+            proxy: &request.proxy,
+            cli: &request.cli,
+            app: &request.app,
+        };
+        for line in deploy::run(vm, binaries)? {
+            let _ = writeln!(out, "{name}: {line}");
+        }
+        let _ = writeln!(out, "{name}: deploy passed");
+        if let Some(assets) = assets {
+            for line in acme::run(vm, assets)? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: acme passed");
+            for line in panel::run(vm)? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: panel passed");
+        }
+        // Last: it replaces the test daemons with the installed services.
+        if let Some(packaging) = &request.packaging {
+            let release = alpine::Release {
+                rakitrad: &request.rakitrad,
+                helper: &request.helper,
+                proxy: &request.proxy,
+                cli: &request.cli,
+                run: None,
+                packaging,
+            };
+            for line in units::run(vm, &release)? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: units passed");
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "{name}: deploy, acme and panel skipped: they start their daemons with systemd-run, which OpenRC does not have"
+        );
+    }
+    Ok(())
+}
+
 /// Boots the image and runs the `smoke` scenario in it.
 ///
 /// # Errors
@@ -482,53 +567,7 @@ pub fn smoke(
         let _ = writeln!(out, "{name}: {line}");
     }
     let _ = writeln!(out, "{name}: smoke passed");
-    // The installer comes first on OpenRC: it sets cgroup v2, which the
-    // isolation scenario needs.
-    if let (Some(packaging), image::Init::OpenRc) = (&request.packaging, request.image.init) {
-        let release = alpine::Release {
-            rakitrad: &request.rakitrad,
-            helper: &request.helper,
-            proxy: &request.proxy,
-            cli: &request.cli,
-            packaging,
-        };
-        for line in alpine::run(&mut vm, &release)? {
-            let _ = writeln!(out, "{name}: {line}");
-        }
-        let _ = writeln!(out, "{name}: alpine passed");
-    }
-    if let Some(launcher) = &request.run {
-        for line in isolation::run(&mut vm, launcher, &request.app)? {
-            let _ = writeln!(out, "{name}: {line}");
-        }
-        let _ = writeln!(out, "{name}: isolation passed");
-    }
-    if request.image.init == image::Init::Systemd {
-        let binaries = deploy::Binaries {
-            proxy: &request.proxy,
-            cli: &request.cli,
-            app: &request.app,
-        };
-        for line in deploy::run(&mut vm, binaries)? {
-            let _ = writeln!(out, "{name}: {line}");
-        }
-        let _ = writeln!(out, "{name}: deploy passed");
-        if let Some(assets) = &assets {
-            for line in acme::run(&mut vm, assets)? {
-                let _ = writeln!(out, "{name}: {line}");
-            }
-            let _ = writeln!(out, "{name}: acme passed");
-            for line in panel::run(&mut vm)? {
-                let _ = writeln!(out, "{name}: {line}");
-            }
-            let _ = writeln!(out, "{name}: panel passed");
-        }
-    } else {
-        let _ = writeln!(
-            out,
-            "{name}: deploy, acme and panel skipped: they start their daemons with systemd-run, which OpenRC does not have"
-        );
-    }
+    scenarios(&mut vm, tools, request, assets.as_ref(), out)?;
     vm.shutdown()?;
     Ok(())
 }
@@ -1018,6 +1057,7 @@ mod tests {
                         ok("")
                     }
                 }
+                "curl" => crate::fake::curl_writes(cmd),
                 _ => ok(""),
             })
         })
@@ -1109,6 +1149,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn smoke_with_the_packaging_ends_with_the_installed_units() {
+        let image = image::find("debian-12").unwrap();
+        let mut s = setup(image);
+        s.request.packaging = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging"));
+        let mut runner = healthy(image, |line| {
+            if line.contains("NRestarts") {
+                return Some(ok("0\n"));
+            }
+            if line.contains("'%a %U:%G' '/var/lib/rakitra-proxy/state'") {
+                return Some(ok("700 rakitra-proxy:rakitra-proxy\n"));
+            }
+            line.contains("'%a %U:%G' '/var/lib/rakitra-proxy'")
+                .then(|| ok("750 root:rakitra-proxy\n"))
+        });
+        runner.process.borrow_mut().life = Life::PowersOff;
+        let mut out = Vec::new();
+        smoke(&mut runner, &s.tools, &s.request, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.ends_with("debian-12: units passed\n"), "{out}");
+    }
+
     use std::time::Duration;
 
     #[test]
@@ -1142,7 +1204,7 @@ mod tests {
         let out = String::from_utf8(out).unwrap();
         assert!(
             out.ends_with(
-                "alpine-3.25: smoke passed\nalpine-3.25: deploy skipped: the native runtime is not available for OpenRC yet (M8)\n"
+                "alpine-3.25: smoke passed\nalpine-3.25: deploy, acme and panel skipped: they start their daemons with systemd-run, which OpenRC does not have\n"
             ),
             "{out}"
         );
@@ -1358,5 +1420,85 @@ mod tests {
             chain(&error),
             "/x is not a file; build it first (just build)"
         );
+    }
+
+    /// A request for an `OpenRC` image with both optional scenarios.
+    fn openrc_request(dir: &Path) -> SmokeRequest {
+        let bin = dir.join("bin");
+        fs::write(&bin, "ELF").unwrap();
+        SmokeRequest {
+            image: image::find("alpine-3.25").unwrap(),
+            work_dir: dir.to_owned(),
+            rakitrad: bin.clone(),
+            helper: bin.clone(),
+            proxy: bin.clone(),
+            cli: bin.clone(),
+            app: bin.clone(),
+            run: Some(bin),
+            packaging: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging")),
+            spec: Spec::default(),
+            kvm_device: "/nonexistent".into(),
+        }
+    }
+
+    fn openrc_answer(line: &str) -> Output {
+        if line.contains("'--job'") {
+            isolation::tests::healthy(line)
+        } else {
+            alpine::tests::healthy(line)
+        }
+    }
+
+    #[test]
+    fn scenarios_on_openrc_run_the_installer_then_isolation_and_skip_the_rest() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let request = openrc_request(dir.path());
+        let mut out = Vec::new();
+        let (result, _) = crate::fake::with_vm(
+            |line, _| Ok(openrc_answer(line)),
+            |vm| scenarios(vm, &fake_tools().1, &request, None, &mut out),
+        );
+        result.unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let alpine = out.find("alpine-3.25: alpine passed").unwrap();
+        let isolation = out.find("alpine-3.25: isolation passed").unwrap();
+        assert!(alpine < isolation, "{out}");
+        assert!(
+            out.contains("alpine-3.25: main: the installer ran twice"),
+            "{out}"
+        );
+        assert!(out.contains("deploy, acme and panel skipped"), "{out}");
+    }
+
+    #[test]
+    fn a_failing_installer_or_sandbox_ends_the_scenarios_with_its_own_error() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let request = openrc_request(dir.path());
+        let (result, _) = crate::fake::with_vm(
+            |line, _| {
+                if line.contains("install-files.sh") && line.contains("'sh'") {
+                    return Ok(failed(1, "no"));
+                }
+                Ok(openrc_answer(line))
+            },
+            |vm| scenarios(vm, &fake_tools().1, &request, None, &mut Vec::new()),
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Alpine(AlpineError::Install { .. }))
+        ));
+        let (result, _) = crate::fake::with_vm(
+            |line, _| {
+                if line.contains("'--job'") {
+                    return Ok(failed(1, "no"));
+                }
+                Ok(openrc_answer(line))
+            },
+            |vm| scenarios(vm, &fake_tools().1, &request, None, &mut Vec::new()),
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Isolation(IsolationError::Launch { .. }))
+        ));
     }
 }

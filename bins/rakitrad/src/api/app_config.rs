@@ -630,6 +630,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_adds_lists_and_removes_domains() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, api) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -687,6 +688,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_panel_domain_is_not_reached_through_the_app_domain_paths() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _api) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -716,6 +718,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_sets_and_shows_the_panel_domain_while_the_panel_is_private() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _api) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -774,6 +777,7 @@ mod tests {
 
     #[test]
     fn a_certificate_is_valid_expiring_or_expired_by_its_end() {
+        rakitra_testkit::log::init();
         let at = |end: i64| certificate_info(false, Some(&stored(Some(end), None)), AT, true).state;
 
         assert_eq!(at(AT - DAY), CertificateState::Expired);
@@ -785,6 +789,7 @@ mod tests {
 
     #[test]
     fn a_domain_without_a_certificate_says_why_it_has_none() {
+        rakitra_testkit::log::init();
         let state = |wildcard, ordering| certificate_info(wildcard, None, AT, ordering).state;
 
         assert_eq!(state(false, true), CertificateState::None);
@@ -795,6 +800,7 @@ mod tests {
 
     #[test]
     fn a_certificate_set_by_hand_on_a_wildcard_shows_its_dates() {
+        rakitra_testkit::log::init();
         let info = certificate_info(true, Some(&stored(Some(AT + 90 * DAY), None)), AT, false);
 
         assert_eq!(info.state, CertificateState::Valid);
@@ -803,6 +809,7 @@ mod tests {
 
     #[test]
     fn failed_orders_show_how_many_when_next_and_why() {
+        rakitra_testkit::log::init();
         let failed = stored(Some(AT + DAY), Some((4, AT + 7, "the CA said no")));
 
         let info = certificate_info(false, Some(&failed), AT, true);
@@ -819,6 +826,7 @@ mod tests {
 
     #[test]
     fn a_server_that_does_not_order_hides_old_failures() {
+        rakitra_testkit::log::init();
         let failed = stored(None, Some((3, AT, "rate limited")));
 
         let info = certificate_info(false, Some(&failed), AT, false);
@@ -831,6 +839,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_that_orders_shows_none_and_the_failures_of_its_orders() {
+        rakitra_testkit::log::init();
         let f = super::super::session::tests::fixture_shaped(
             false,
             crate::server::tests::settings(),
@@ -902,6 +911,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_renewal_asks_for_an_order_now_once_per_ten_minutes() {
+        rakitra_testkit::log::init();
         let (f, web, auth) = ordering_fixture().await;
         let id = add_host(&f, &web, &auth, "shop.example.com").await;
         let domain: DomainId = id.parse().unwrap();
@@ -947,6 +957,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_renewal_shows_a_try_that_is_already_due_as_it_is() {
+        rakitra_testkit::log::init();
         let (f, web, auth) = ordering_fixture().await;
         let id = add_host(&f, &web, &auth, "shop.example.com").await;
         let domain: DomainId = id.parse().unwrap();
@@ -967,6 +978,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_renewal_without_failures_is_accepted_and_changes_nothing() {
+        rakitra_testkit::log::init();
         let (f, web, auth) = ordering_fixture().await;
         let id = add_host(&f, &web, &auth, "shop.example.com").await;
 
@@ -989,6 +1001,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_certificate_that_is_not_due_a_wildcard_or_no_ordering_is_refused() {
+        rakitra_testkit::log::init();
         let (f, web, auth) = ordering_fixture().await;
         let served = add_host(&f, &web, &auth, "served.example.com").await;
         let expiring = add_host(&f, &web, &auth, "expiring.example.com").await;
@@ -1029,7 +1042,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_database_that_fails_at_any_step_does_not_accept_the_renewal() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..40 {
+            let (f, web, auth) = ordering_fixture().await;
+            let id = add_host(&f, &web, &auth, "shop.example.com").await;
+            f.app.database.fail_call(n);
+
+            let answer = f
+                .send("POST", &at(DOMAIN_RENEW_PATH, &id), &auth, None)
+                .await;
+
+            if f.app.database.calls_made() <= n {
+                assert_eq!(answer.status, 202, "{n}: {answer:?}");
+                walked = true;
+                break;
+            }
+            assert_ne!(
+                answer.status, 202,
+                "call {n} failed and the renewal did not"
+            );
+        }
+        assert!(walked);
+    }
+
+    #[tokio::test]
     async fn a_server_that_does_not_order_refuses_a_renewal() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1045,6 +1085,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_renewal_needs_a_session() {
+        rakitra_testkit::log::init();
         let (f, web, auth) = ordering_fixture().await;
         let id = add_host(&f, &web, &auth, "shop.example.com").await;
 
@@ -1055,6 +1096,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_domain_shows_its_certificate_in_the_list_and_on_its_own() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1129,6 +1171,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_redirects_a_domain_to_another_of_the_app() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, api) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1181,6 +1224,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_domain_added_or_removed_tells_the_route_table_and_a_refusal_does_not() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, api) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1212,6 +1256,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_domain_past_the_server_s_limit_is_refused_and_not_routed() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1241,6 +1286,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_sets_reads_and_deletes_a_git_source() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, api) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1290,6 +1336,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_git_source_follows_the_rules_and_never_holds_a_token() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1357,6 +1404,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_sets_and_deletes_a_git_token_that_is_never_shown() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, auth, path) = private_source(&f).await;
         let source = at(APP_GIT_PATH, &web);
@@ -1433,6 +1481,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_git_token_follows_the_rules_and_is_never_repeated() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, auth, path) = private_source(&f).await;
         let put = |body: serde_json::Value| {
@@ -1509,6 +1558,7 @@ mod tests {
 
     #[tokio::test]
     async fn moving_the_git_source_to_another_server_drops_its_token() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, auth, path) = private_source(&f).await;
         let source = at(APP_GIT_PATH, &web);
@@ -1533,6 +1583,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_creates_and_deletes_a_webhook_whose_secret_is_shown_once() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, auth, _) = private_source(&f).await;
         let source = at(APP_GIT_PATH, &web);
@@ -1608,6 +1659,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_webhook_needs_an_app_with_a_git_source() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, api) = apps(&f).await;
         let auth = [bearer(&f.signed_in("bearer").await)];
@@ -1661,6 +1713,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_sets_lists_reveals_and_deletes_env_vars() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1705,6 +1758,7 @@ mod tests {
 
     #[tokio::test]
     async fn env_var_names_and_values_follow_the_rules() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1773,6 +1827,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_holds_at_most_its_share_of_env_vars() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let actor = Actor::new("owner", "socket").unwrap();
@@ -1802,6 +1857,7 @@ mod tests {
 
     #[tokio::test]
     async fn revealing_needs_sudo_mode_and_changes_need_the_csrf_token() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let signed = f.signed_in("cookie").await;
@@ -1824,6 +1880,7 @@ mod tests {
 
     #[tokio::test]
     async fn sudo_mode_that_ends_before_the_reveal_is_written_shows_nothing() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1857,6 +1914,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_head_never_reveals_a_value() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1875,6 +1933,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_value_too_long_to_store_is_refused_before_the_database() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let signed = f.signed_in("bearer").await;
@@ -1920,6 +1979,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_holds_at_most_1_mib_of_env_vars() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let actor = Actor::new("owner", "socket").unwrap();
@@ -1951,6 +2011,7 @@ mod tests {
 
     #[test]
     fn the_env_var_limit_the_api_names_is_the_databases() {
+        rakitra_testkit::log::init();
         assert!(
             ErrorCode::TooManyEnvVars
                 .message()
@@ -1960,6 +2021,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_endpoint_needs_a_session_even_for_root() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let (web, _) = apps(&f).await;
         let root = || Extension(Peer::new(0));
@@ -2009,6 +2071,7 @@ mod tests {
 
     #[tokio::test]
     async fn failures_inside_answer_what_the_caller_can_act_on() {
+        rakitra_testkit::log::init();
         for (error, code) in [
             (ConfigError::SudoEnded, ErrorCode::ReauthRequired),
             (

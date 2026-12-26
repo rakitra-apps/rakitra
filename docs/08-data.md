@@ -185,7 +185,7 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 
 ### Pembersihan app yang dihapus (migrasi 0008)
 
-- `app_cleanups` (`name`, `deleted_at`) berisi nama app yang sudah dihapus dari database, tetapi unit, data, user, dan direktorinya di server belum dibereskan mesin deploy. Barisnya ditulis di transaksi yang menghapus app, dan dihapus (`app.cleanup`) setelah semuanya hilang.
+- `app_cleanups` (`name`, `deleted_at`, `server_id` sejak migrasi 0024, [ADR 0043](adr/0043-app-cleanup-server.md)) berisi nama app yang sudah dihapus dari database, tetapi unit, data, user, dan direktorinya di server belum dibereskan mesin deploy. Barisnya ditulis di transaksi yang menghapus app, dan dihapus (`app.cleanup`) setelah semuanya hilang.
 - Selama nama itu ada di tabel, `create_app` menolaknya sebagai nama yang sudah dipakai.
 - `cleanup_ports` (`port`, `name`) berisi port instance app itu. Port tersebut tidak diberikan ke instance baru sampai pembersihannya selesai, karena unit lama mungkin masih memakainya.
 

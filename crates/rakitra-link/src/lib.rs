@@ -16,7 +16,7 @@
 //! Nothing here is cancel-safe: after any error, close the channel.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
-#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![deny(clippy::arithmetic_side_effects)]
 
 mod backoff;
@@ -27,6 +27,6 @@ pub use backoff::Backoff;
 pub use message::{
     ALPN, CopyBounds, DiskOutcome, DiskRequest, FRAME_LIMIT, HEARTBEAT_EVERY, IDLE_LIMIT, Message,
     Outcome, PROTOCOL_VERSION, ProxyOutcome, Refusal, SealedVar, UPLOAD_CHUNK, WirePlan, WireStart,
-    accept_hello, decode_chunk, encode_chunk, may_relay, receive, send,
+    accept_hello, decode_chunk, encode_chunk, env_parts, may_relay, receive, send,
 };
 pub use tls::{LinkError, SERVER_NAME, client_config, connect, server_config};

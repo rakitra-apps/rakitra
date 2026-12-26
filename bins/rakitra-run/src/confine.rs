@@ -100,8 +100,11 @@ pub fn rules(plan: &Plan) -> Vec<Rule> {
             .iter()
             .map(|(name, _, _)| rule(&format!("/dev/{name}"), Right::ReadWrite, false)),
     );
-    if let Ok(rest) = plan.program.strip_prefix(TOOLCHAINS_DIR)
-        && let Some(toolchain) = rest.components().next()
+    if let Some(toolchain) = plan
+        .program
+        .strip_prefix(TOOLCHAINS_DIR)
+        .ok()
+        .and_then(|rest| rest.components().next())
     {
         rules.push(Rule {
             path: Path::new(TOOLCHAINS_DIR).join(toolchain),
@@ -192,10 +195,23 @@ pub fn prepare(rules: &[Rule], port: u16) -> Result<Prepared, ConfineError> {
             Right::ReadExec => AccessFs::from_read(WANTED_ABI),
             Right::ReadWrite => files,
         };
+        // Rights that only make sense for a directory are not asked of a
+        // file: Landlock would drop them and report a partial enforcement,
+        // which the fail-closed default then refuses.
+        let access = if is_directory(&rule.path) {
+            access
+        } else {
+            access & AccessFs::from_file(WANTED_ABI)
+        };
         ruleset = ruleset.add_rule(PathBeneath::new(fd, access))?;
     }
     ruleset = ruleset.add_rule(NetPort::new(port, AccessNet::BindTcp))?;
     Ok(Prepared { ruleset })
+}
+
+/// Whether `path` is a directory, following symlinks as Landlock does.
+fn is_directory(path: &Path) -> bool {
+    path.metadata().is_ok_and(|meta| meta.is_dir())
 }
 
 /// What a kernel's Landlock status means for the rules, if less than all of
@@ -205,12 +221,9 @@ pub fn shortfall(status: LandlockStatus) -> Option<String> {
     match status {
         LandlockStatus::NotEnabled => Some("landlock is not enabled in this kernel".to_owned()),
         LandlockStatus::NotImplemented => Some("landlock is not built into this kernel".to_owned()),
-        LandlockStatus::Available { effective_abi, .. } if effective_abi < WANTED_ABI => {
-            Some(format!(
-                "landlock ABI {} is older than the {} wanted",
-                effective_abi as i32, WANTED_ABI as i32
-            ))
-        }
+        LandlockStatus::Available { effective_abi, .. } if effective_abi < WANTED_ABI => Some(
+            format!("landlock ABI {effective_abi:?} is older than the {WANTED_ABI:?} wanted"),
+        ),
         LandlockStatus::Available { .. } => None,
     }
 }
@@ -227,21 +240,37 @@ impl Prepared {
     /// when Landlock fails.
     pub fn enforce(self, allow_degraded: bool) -> Result<Vec<String>, ConfineError> {
         let status = self.ruleset.restrict_self()?;
-        let mut missing = Vec::new();
-        if status.ruleset != RulesetStatus::FullyEnforced {
-            missing.push(
-                shortfall(status.landlock)
-                    .unwrap_or_else(|| "some landlock rules were not enforced".to_owned()),
-            );
-        }
-        if !status.no_new_privs {
-            missing.push("no_new_privs was not set by landlock".to_owned());
-        }
-        if missing.is_empty() || allow_degraded {
-            Ok(missing)
-        } else {
-            Err(ConfineError::Degraded(missing.join("; ")))
-        }
+        assess(
+            status.ruleset == RulesetStatus::FullyEnforced,
+            status.landlock,
+            status.no_new_privs,
+            allow_degraded,
+        )
+    }
+}
+
+/// What a restriction's outcome lacks, as lines for the log; an error when
+/// something is lacking and `allow_degraded` is off.
+fn assess(
+    fully_enforced: bool,
+    landlock: LandlockStatus,
+    no_new_privs: bool,
+    allow_degraded: bool,
+) -> Result<Vec<String>, ConfineError> {
+    let mut missing = Vec::new();
+    if !fully_enforced {
+        missing.push(
+            shortfall(landlock)
+                .unwrap_or_else(|| "some landlock rules were not enforced".to_owned()),
+        );
+    }
+    if !no_new_privs {
+        missing.push("no_new_privs was not set by landlock".to_owned());
+    }
+    if missing.is_empty() || allow_degraded {
+        Ok(missing)
+    } else {
+        Err(ConfineError::Degraded(missing.join("; ")))
     }
 }
 
@@ -344,8 +373,8 @@ mod tests {
                 .unwrap()
                 .contains("not built")
         );
-        assert!(shortfall(available(ABI::V1)).unwrap().contains("ABI 1"));
-        assert!(shortfall(available(ABI::V3)).unwrap().contains("ABI 3"));
+        assert!(shortfall(available(ABI::V1)).unwrap().contains("V1"));
+        assert!(shortfall(available(ABI::V3)).unwrap().contains("V3"));
         assert_eq!(shortfall(available(ABI::V4)), None);
         assert_eq!(shortfall(available(ABI::V6)), None);
     }
@@ -361,5 +390,90 @@ mod tests {
         // Where the kernel has no landlock the ruleset itself fails first;
         // either way no ruleset comes out.
         assert!(prepare(&rules, 20001).is_err());
+    }
+
+    fn available() -> LandlockStatus {
+        LandlockStatus::Available {
+            effective_abi: WANTED_ABI,
+            kernel_abi: None,
+        }
+    }
+
+    #[test]
+    fn a_fully_enforced_ruleset_lacks_nothing() {
+        let missing = assess(true, available(), true, false).unwrap();
+
+        assert_eq!(missing, Vec::<std::string::String>::new());
+    }
+
+    #[test]
+    fn a_partial_ruleset_or_a_missing_no_new_privs_is_refused_unless_degraded_is_allowed() {
+        for (fully, no_new_privs, line) in [
+            (false, true, "some landlock rules were not enforced"),
+            (true, false, "no_new_privs was not set by landlock"),
+        ] {
+            let refused = assess(fully, available(), no_new_privs, false).unwrap_err();
+            assert!(
+                matches!(&refused, ConfineError::Degraded(what) if what.contains(line)),
+                "{refused}"
+            );
+
+            let allowed = assess(fully, available(), no_new_privs, true).unwrap();
+            assert_eq!(allowed, [line]);
+        }
+    }
+
+    #[test]
+    fn what_the_kernel_lacks_is_named_and_both_shortfalls_are_joined() {
+        let error = assess(false, LandlockStatus::NotEnabled, false, false).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfineError::Degraded(what)
+                if what == "landlock is not enabled in this kernel; no_new_privs was not set by landlock"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_missing_required_path_is_named_and_a_missing_optional_one_is_skipped() {
+        let required = [Rule {
+            path: PathBuf::from("/nonexistent/rakitra-release"),
+            right: Right::ReadExec,
+            optional: false,
+        }];
+        let optional = [Rule {
+            optional: true,
+            ..required[0].clone()
+        }];
+
+        let error = prepare(&required, 20001).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfineError::Path { path, .. } if path == "/nonexistent/rakitra-release"),
+            "{error}"
+        );
+        assert!(prepare(&optional, 20001).is_ok());
+        assert!(format!("{:?}", prepare(&optional, 20001).unwrap()).contains("Prepared"));
+    }
+
+    #[test]
+    fn a_directory_is_told_from_a_file_and_from_nothing() {
+        assert!(is_directory(Path::new("/")));
+        assert!(!is_directory(Path::new("/proc/self/stat")));
+        assert!(!is_directory(Path::new("/nonexistent")));
+    }
+
+    #[test]
+    fn an_optional_path_that_cannot_be_opened_for_another_reason_is_still_an_error() {
+        // A file is not a directory: ENOTDIR, not ENOENT.
+        let rules = [Rule {
+            path: PathBuf::from("/proc/self/stat/none"),
+            right: Right::Read,
+            optional: true,
+        }];
+
+        let error = prepare(&rules, 20001).unwrap_err();
+
+        assert!(matches!(error, ConfineError::Path { .. }), "{error}");
     }
 }

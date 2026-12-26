@@ -30,8 +30,8 @@ fn list_shows_the_state_of_each_server() {
         "NAME    ROLE    STATUS      UNTIL (UTC)\n\
          edge-1  worker  joined      2026-12-17 10:46\n\
          edge-2  worker  pending     2026-12-17 10:46\n\
-         edge-3  worker  not joined  \n\
-         main    main    main        \n"
+         edge-3  worker  not joined\n\
+         main    main    main\n"
     );
     script.seen();
 }
@@ -59,6 +59,29 @@ fn add_prints_the_token_once_with_what_to_do() {
     assert!(outcome.stdout.contains("shown once"));
     let seen = script.seen();
     assert_eq!(seen[0].body, r#"{"name":"edge-1"}"#);
+}
+
+#[test]
+fn add_replaces_terminal_controls_in_the_token() {
+    let hostile = invite().replace("rjt1_abc", r"rjt1_\u001b]52;c;eA==\u0007\u009b2J\u202e");
+    let script = Script::new(&[("201 Created", &hostile)]);
+
+    let outcome = rakitra(&["server", "add", "edge-1"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        !outcome
+            .stdout
+            .contains(['\u{1b}', '\u{7}', '\u{9b}', '\u{202e}']),
+        "{:?}",
+        outcome.stdout
+    );
+    assert!(
+        outcome.stdout.contains("rjt1_\u{fffd}]52"),
+        "{}",
+        outcome.stdout
+    );
+    script.seen();
 }
 
 #[test]

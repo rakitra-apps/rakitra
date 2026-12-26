@@ -266,3 +266,407 @@ async fn try_renew(
     info!(server = %name, "a worker's certificate was renewed");
     Ok(Some(issued.certificate_pem))
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use rakitra_crypto::{KeyId, MasterKey, WorkerSecretKey};
+    use rakitra_pki::WorkerRequest;
+
+    use super::*;
+
+    const NOW: i64 = 4_000_000_000_000;
+    const DAY_MS: i64 = 24 * 3600 * 1000;
+
+    fn actor() -> Actor {
+        Actor::new("owner", "socket").unwrap()
+    }
+
+    struct World {
+        _dir: tempfile::TempDir,
+        database: Database,
+        keyring: Keyring,
+    }
+
+    fn world() -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::open(&dir.path().join("data")).unwrap();
+        let keyring =
+            Keyring::new([MasterKey::from_bytes(KeyId::new(1).unwrap(), &[7; 32]).unwrap()])
+                .unwrap();
+        World {
+            _dir: dir,
+            database,
+            keyring,
+        }
+    }
+
+    fn box_key() -> String {
+        WorkerSecretKey::generate()
+            .unwrap()
+            .public()
+            .unwrap()
+            .to_hex()
+    }
+
+    /// A worker added with a token, as `add_worker` leaves it, and the
+    /// token's text.
+    async fn invited(w: &World, name: &str) -> (Server, JoinToken) {
+        ensure_ca(&w.database, &w.keyring, &actor(), NOW)
+            .await
+            .unwrap();
+        let server = w
+            .database
+            .add_server(&actor(), &name.parse().unwrap(), ServerRole::Worker)
+            .await
+            .unwrap();
+        let token = JoinToken::generate().unwrap();
+        w.database
+            .set_join_token(&actor(), server.id, token.hash(), NOW + 60_000)
+            .await
+            .unwrap();
+        (server, token)
+    }
+
+    #[test]
+    fn a_pki_failure_is_an_internal_error_of_the_workload() {
+        rakitra_testkit::log::init();
+        assert!(matches!(
+            WorkloadError::from(PkiError::BadRequest),
+            WorkloadError::Internal(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_ca_is_made_once_and_kept() {
+        rakitra_testkit::log::init();
+        let w = world();
+        assert!(w.database.ca(&w.keyring).await.unwrap().is_none());
+
+        ensure_ca(&w.database, &w.keyring, &actor(), NOW)
+            .await
+            .unwrap();
+        let first = w.database.ca(&w.keyring).await.unwrap().unwrap();
+        ensure_ca(&w.database, &w.keyring, &actor(), NOW + 1000)
+            .await
+            .unwrap();
+        let second = w.database.ca(&w.keyring).await.unwrap().unwrap();
+
+        assert_eq!(first.certificate_pem, second.certificate_pem);
+    }
+
+    #[tokio::test]
+    async fn a_worker_joins_once_with_its_token() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let (server, token) = invited(&w, "edge-1").await;
+        let request = WorkerRequest::generate(&server.name).unwrap();
+
+        let joined = join(
+            &w.database,
+            &w.keyring,
+            token.expose(),
+            &request.csr_pem,
+            &box_key(),
+            NOW,
+        )
+        .await
+        .unwrap();
+
+        assert!(joined.certificate_pem.contains("BEGIN CERTIFICATE"));
+        assert!(joined.ca_pem.contains("BEGIN CERTIFICATE"));
+        assert!(
+            w.database
+                .worker_box_key(server.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // The token is spent: the same one does not join twice.
+        let again = join(
+            &w.database,
+            &w.keyring,
+            token.expose(),
+            &request.csr_pem,
+            &box_key(),
+            NOW,
+        )
+        .await;
+        assert!(matches!(again, Err(JoinError::Refused)), "{again:?}");
+    }
+
+    #[tokio::test]
+    async fn a_join_with_a_bad_box_key_token_or_request_is_refused() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let (server, token) = invited(&w, "edge-1").await;
+        let request = WorkerRequest::generate(&server.name).unwrap();
+
+        let no_key = join(
+            &w.database,
+            &w.keyring,
+            token.expose(),
+            &request.csr_pem,
+            "zz",
+            NOW,
+        )
+        .await;
+        let junk = join(
+            &w.database,
+            &w.keyring,
+            "not a token",
+            &request.csr_pem,
+            &box_key(),
+            NOW,
+        )
+        .await;
+        let unknown = join(
+            &w.database,
+            &w.keyring,
+            JoinToken::generate().unwrap().expose(),
+            &request.csr_pem,
+            &box_key(),
+            NOW,
+        )
+        .await;
+        let late = join(
+            &w.database,
+            &w.keyring,
+            token.expose(),
+            &request.csr_pem,
+            &box_key(),
+            NOW + 120_000,
+        )
+        .await;
+        let bad_csr = join(
+            &w.database,
+            &w.keyring,
+            token.expose(),
+            "junk",
+            &box_key(),
+            NOW,
+        )
+        .await;
+
+        assert!(matches!(no_key, Err(JoinError::BadRequest)), "{no_key:?}");
+        assert!(matches!(junk, Err(JoinError::Refused)), "{junk:?}");
+        assert!(matches!(unknown, Err(JoinError::Refused)), "{unknown:?}");
+        assert!(matches!(late, Err(JoinError::Refused)), "{late:?}");
+        assert!(matches!(bad_csr, Err(JoinError::BadRequest)), "{bad_csr:?}");
+        // A request the CA did not sign does not spend the token.
+        let good = join(
+            &w.database,
+            &w.keyring,
+            token.expose(),
+            &request.csr_pem,
+            &box_key(),
+            NOW,
+        )
+        .await;
+        assert!(good.is_ok(), "{good:?}");
+    }
+
+    #[tokio::test]
+    async fn a_token_without_a_ca_is_an_internal_error() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let server = w
+            .database
+            .add_server(&actor(), &"edge-1".parse().unwrap(), ServerRole::Worker)
+            .await
+            .unwrap();
+        let token = JoinToken::generate().unwrap();
+        w.database
+            .set_join_token(&actor(), server.id, token.hash(), NOW + 60_000)
+            .await
+            .unwrap();
+        let request = WorkerRequest::generate(&server.name).unwrap();
+
+        let result = join(
+            &w.database,
+            &w.keyring,
+            token.expose(),
+            &request.csr_pem,
+            &box_key(),
+            NOW,
+        )
+        .await;
+
+        assert!(matches!(result, Err(JoinError::Internal(_))), "{result:?}");
+    }
+
+    /// A joined worker whose certificate has `left` of its life left, with
+    /// its key and serial.
+    async fn joined(w: &World, name: &str, left: i64) -> (ServerName, String, String) {
+        let (server, token) = invited(w, name).await;
+        let request = WorkerRequest::generate(&server.name).unwrap();
+        // Issued so that it ends `left` after NOW.
+        let age = 365_i64.saturating_mul(DAY_MS).saturating_sub(left);
+        let issued_at = NOW.saturating_sub(age);
+        let stored = w.database.ca(&w.keyring).await.unwrap().unwrap();
+        let ca = Ca::from_pem(&stored.certificate_pem, &stored.key_pem).unwrap();
+        let issued = ca
+            .sign_worker(&request.csr_pem, &server.name, secs(issued_at))
+            .unwrap();
+        w.database
+            .redeem_join_token(
+                &actor(),
+                token.hash(),
+                &issued.serial,
+                issued.not_after.saturating_mul(1000),
+                [7; 32],
+            )
+            .await
+            .unwrap();
+        (server.name, issued.serial, request.key_pem.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_database_that_fails_at_any_step_fails_the_join_and_spends_nothing() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..20 {
+            let w = world();
+            let (server, token) = invited(&w, "edge-1").await;
+            let request = WorkerRequest::generate(&server.name).unwrap();
+            w.database.fail_call(n);
+
+            let result = join(
+                &w.database,
+                &w.keyring,
+                token.expose(),
+                &request.csr_pem,
+                &box_key(),
+                NOW,
+            )
+            .await;
+
+            if w.database.calls_made() <= n {
+                assert!(result.is_ok(), "no call failed: {result:?}");
+                walked = true;
+                break;
+            }
+            assert!(result.is_err(), "call {n} failed and the join did not");
+            assert!(
+                w.database
+                    .worker_box_key(server.id)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "a failed join stores no key"
+            );
+        }
+        assert!(walked, "the walk reached the end of the join");
+    }
+
+    #[tokio::test]
+    async fn a_database_that_fails_at_any_step_declines_the_renewal() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..20 {
+            let w = world();
+            let (name, serial, key) = joined(&w, "edge-1", 10 * DAY_MS).await;
+            let csr = WorkerRequest::renewal(&key).unwrap();
+            w.database.fail_call(n);
+
+            let renewed = renew(&w.database, &w.keyring, &name, &serial, &csr, NOW).await;
+
+            if w.database.calls_made() <= n {
+                assert!(renewed.is_some(), "no call failed");
+                walked = true;
+                break;
+            }
+            assert!(renewed.is_none(), "call {n} failed and the renewal did not");
+        }
+        assert!(walked, "the walk reached the end of the renewal");
+    }
+
+    #[tokio::test]
+    async fn a_certificate_far_from_its_end_is_not_renewed() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let (name, serial, key) = joined(&w, "edge-1", 300 * DAY_MS).await;
+        let csr = WorkerRequest::renewal(&key).unwrap();
+
+        let renewed = renew(&w.database, &w.keyring, &name, &serial, &csr, NOW).await;
+
+        assert!(renewed.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_certificate_is_renewed_from_exactly_the_allowed_time_before_its_end() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let (name, serial, key) = joined(&w, "edge-1", 31 * DAY_MS).await;
+        let csr = WorkerRequest::renewal(&key).unwrap();
+
+        let renewed = renew(&w.database, &w.keyring, &name, &serial, &csr, NOW).await;
+
+        assert!(renewed.is_some(), "31 days left is within the window");
+    }
+
+    #[tokio::test]
+    async fn a_certificate_a_second_outside_the_window_is_not_renewed() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let (name, serial, key) = joined(&w, "edge-1", 31 * DAY_MS + 1000).await;
+        let csr = WorkerRequest::renewal(&key).unwrap();
+
+        let renewed = renew(&w.database, &w.keyring, &name, &serial, &csr, NOW).await;
+
+        assert!(renewed.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_certificate_near_its_end_is_renewed_for_its_owner_only() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let (name, serial, key) = joined(&w, "edge-1", 10 * DAY_MS).await;
+        let csr = WorkerRequest::renewal(&key).unwrap();
+        let other: ServerName = "edge-2".parse().unwrap();
+
+        let stolen = renew(&w.database, &w.keyring, &other, &serial, &csr, NOW).await;
+        let unknown = renew(&w.database, &w.keyring, &name, "00ff", &csr, NOW).await;
+        let junk = renew(&w.database, &w.keyring, &name, &serial, "junk", NOW).await;
+        let renewed = renew(&w.database, &w.keyring, &name, &serial, &csr, NOW).await;
+
+        assert!(stolen.is_none());
+        assert!(unknown.is_none());
+        assert!(junk.is_none());
+        assert!(renewed.unwrap().contains("BEGIN CERTIFICATE"));
+    }
+
+    #[tokio::test]
+    async fn a_renewal_without_a_ca_is_declined() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let (name, serial, key) = joined(&w, "edge-1", 10 * DAY_MS).await;
+        let csr = WorkerRequest::renewal(&key).unwrap();
+        // A keyring that cannot open the stored CA key sees none.
+        let other =
+            Keyring::new([MasterKey::from_bytes(KeyId::new(2).unwrap(), &[9; 32]).unwrap()])
+                .unwrap();
+
+        let renewed = renew(&w.database, &other, &name, &serial, &csr, NOW).await;
+
+        assert!(renewed.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_main_server_is_not_removed_and_a_worker_is() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let (server, _token) = invited(&w, "edge-1").await;
+
+        assert!(
+            w.database
+                .worker_box_key(server.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        w.database.remove_server(&actor(), server.id).await.unwrap();
+        let again = w.database.remove_server(&actor(), server.id).await;
+        assert!(again.is_err());
+    }
+}

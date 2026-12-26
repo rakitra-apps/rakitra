@@ -66,3 +66,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0040](0040-openrc-service-manager.md) | `ServiceManager` OpenRC: unit, status, log, dan build di Alpine | Diterima |
 | [0041](0041-alpine-installer.md) | Installer Alpine: skrip OpenRC, master key berupa file, pengerasan host tanpa systemd | Diterima |
 | [0042](0042-dns-01.md) | DNS-01: trait `DnsProvider`, cek propagasi ke nameserver otoritatif, dan kredensial provider | Diterima |
+| [0043](0043-app-cleanup-server.md) | Pembersihan app yang dihapus mengikuti server tempat ia berjalan | Diterima |

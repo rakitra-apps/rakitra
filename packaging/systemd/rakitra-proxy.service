@@ -9,6 +9,8 @@ Type=exec
 User=rakitra-proxy
 Group=rakitra-proxy
 ExecStart=/usr/local/libexec/rakitra/rakitra-proxy --allowed-uid @RAKITRAD_UID@
+# No core dumps: a dump would hold keys and secrets in the clear.
+LimitCORE=0
 Restart=on-failure
 RestartSec=2
 # Ports 80 and 443, and nothing else (ADR 0017).
@@ -16,7 +18,7 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/run/rakitra/proxy /var/lib/rakitra-proxy
+ReadWritePaths=/run/rakitra/proxy /var/lib/rakitra-proxy/state
 ReadOnlyPaths=/srv/rakitra/sites
 PrivateTmp=yes
 PrivateDevices=yes
@@ -32,7 +34,8 @@ ProcSubset=pid
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=yes
 RestrictRealtime=yes
-RestrictSUIDSGID=yes
+# No RestrictSUIDSGID=: systemd then answers openat2 with ENOSYS, and the
+# static sites are opened with openat2, so the proxy would not start.
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native

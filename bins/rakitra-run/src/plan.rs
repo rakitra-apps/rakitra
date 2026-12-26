@@ -157,11 +157,7 @@ impl Plan {
             cpu_max,
             release_dir: workdir.clone(),
             data_dir: PathBuf::from(&spec.writable),
-            env_file: spec
-                .env_file
-                .as_ref()
-                .map(PathBuf::from)
-                .unwrap_or_default(),
+            env_file: spec.env_file.as_ref().map_or_default(PathBuf::from),
             workdir,
             readable: spec.readable.iter().map(PathBuf::from).collect(),
             pids_max: spec.pids,
@@ -301,6 +297,6 @@ mod tests {
 
         assert_eq!(plan.pids_max, PIDS_MAX);
         assert_eq!(plan.workdir, plan.release_dir);
-        assert!(plan.readable.is_empty());
+        assert!(plan.readable.is_empty(), "{:?}", plan.readable);
     }
 }

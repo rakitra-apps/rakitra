@@ -439,6 +439,7 @@ mod tests {
 
     /// A private temporary parent and a socket directory path inside it.
     fn fixture() -> (tempfile::TempDir, SocketDir) {
+        rakitra_testkit::log::init();
         let parent = tempfile::tempdir().unwrap();
         fs::set_permissions(parent.path(), Permissions::from_mode(0o700)).unwrap();
         let dir = SocketDir::new(&parent.path().join("rakitrad")).unwrap();
@@ -745,6 +746,20 @@ mod tests {
         bound.close().unwrap();
         assert!(!socket.exists());
         assert!(dir.as_path().join(LOCK_NAME).exists());
+    }
+
+    #[tokio::test]
+    async fn a_socket_name_too_long_for_the_kernel_is_an_error_naming_the_path() {
+        let (_parent, dir) = fixture();
+        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        let name = "s".repeat(120);
+
+        let text = match bind_as(&dir, &name) {
+            Ok(_) => panic!("a 120-byte socket name cannot be bound"),
+            Err(error) => format!("{error:#}"),
+        };
+
+        assert!(text.contains("binding"), "{text}");
     }
 
     #[tokio::test]

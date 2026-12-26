@@ -135,12 +135,25 @@ pub fn check(output: &str) -> Result<(), IsolationError> {
     Ok(())
 }
 
+/// What `rakitra-run` says when the kernel's Landlock is too old for a rule.
+const REFUSAL: &str = "cannot enforce every rule";
+
 /// Runs the scenario; the lines say what held.
+///
+/// With `old_kernel_allowed`, for an image where `rakitra-run` is not what
+/// runs apps (systemd does), a kernel too old for every Landlock rule must
+/// first be refused, and the rest of the sandbox is then looked at with
+/// `--allow-degraded`.
 ///
 /// # Errors
 ///
 /// [`IsolationError`] for the first thing that does not hold.
-pub fn run(vm: &mut Vm<'_>, launcher: &Path, app: &Path) -> Result<Vec<String>, IsolationError> {
+pub fn run(
+    vm: &mut Vm<'_>,
+    launcher: &Path,
+    app: &Path,
+    old_kernel_allowed: bool,
+) -> Result<Vec<String>, IsolationError> {
     let rakitra_run = installed("rakitra-run");
     vm.upload(launcher, &rakitra_run)?;
     vm.upload(app, &installed("rakitra-vm-app"))?;
@@ -174,7 +187,14 @@ pub fn run(vm: &mut Vm<'_>, launcher: &Path, app: &Path) -> Result<Vec<String>, 
     fs::write(&local, job_json())?;
     vm.put(&local, JOB, "0600")?;
 
-    let output = vm.exec(&[&rakitra_run, "--job", JOB], None)?;
+    let mut output = vm.exec(&[&rakitra_run, "--job", JOB], None)?;
+    let mut report = Vec::new();
+    if old_kernel_allowed && !output.success() && output.stderr_text().contains(REFUSAL) {
+        report.push(
+            "rakitra-run refuses a kernel whose landlock cannot enforce every rule".to_owned(),
+        );
+        output = vm.exec(&[&rakitra_run, "--allow-degraded", "--job", JOB], None)?;
+    }
     if !output.success() {
         return Err(IsolationError::Launch {
             code: output.code,
@@ -183,10 +203,10 @@ pub fn run(vm: &mut Vm<'_>, launcher: &Path, app: &Path) -> Result<Vec<String>, 
     }
     let text = output.stdout_text();
     check(&text)?;
-    let mut report = vec![format!(
+    report.push(format!(
         "rakitra-run --job: {USER} with no capabilities, no_new_privs, seccomp, its own cgroup, \
          a read-only root, a private /tmp and one writable directory"
-    )];
+    ));
 
     // What the helper does after a build step: kill the cgroup, remove it.
     vm.check(&["sh", "-c", &format!("echo 1 > {CGROUP}/cgroup.kill")])?;
@@ -197,7 +217,7 @@ pub fn run(vm: &mut Vm<'_>, launcher: &Path, app: &Path) -> Result<Vec<String>, 
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn good() -> String {
@@ -206,6 +226,131 @@ mod tests {
              cgroup=0::/rakitra/build-probe\nwrite_root=no\nwrite_etc=no\nwrite_tmp=yes\n\
              write_data=yes\nread_other=no\n"
         )
+    }
+
+    use crate::exec::{ExecError, Output};
+    use crate::fake::{failed, ok, unrunnable, with_vm};
+
+    type Reply = Result<Output, ExecError>;
+
+    pub(crate) fn healthy(line: &str) -> Output {
+        if line.contains("'--job'") {
+            return ok(&good());
+        }
+        ok("")
+    }
+
+    fn scenario(
+        answer: impl FnMut(&str, usize) -> Reply + 'static,
+    ) -> (Result<Vec<String>, IsolationError>, Vec<String>) {
+        let files = rakitra_testkit::private_dir().unwrap();
+        let launcher = files.path().join("rakitra-run");
+        let app = files.path().join("rakitra-vm-app");
+        std::fs::write(&launcher, "ELF").unwrap();
+        std::fs::write(&app, "ELF").unwrap();
+        with_vm(answer, |vm| run(vm, &launcher, &app, false))
+    }
+
+    fn old_kernel(line: &str) -> Output {
+        if line.contains("'--job'") && !line.contains("--allow-degraded") {
+            return failed(1, "the kernel cannot enforce every rule (landlock ABI V2)");
+        }
+        healthy(line)
+    }
+
+    #[test]
+    fn an_old_kernel_is_refused_first_and_then_looked_at_degraded_where_allowed() {
+        let files = rakitra_testkit::private_dir().unwrap();
+        let launcher = files.path().join("rakitra-run");
+        let app = files.path().join("rakitra-vm-app");
+        std::fs::write(&launcher, "ELF").unwrap();
+        std::fs::write(&app, "ELF").unwrap();
+
+        let (result, lines) = with_vm(
+            |line, _| Ok(old_kernel(line)),
+            |vm| run(vm, &launcher, &app, true),
+        );
+        let report = result.unwrap();
+        assert_eq!(report.len(), 3);
+        assert!(report[0].contains("refuses"));
+        assert!(lines.iter().any(|l| l.contains("--allow-degraded")));
+
+        let (result, lines) = with_vm(
+            |line, _| Ok(old_kernel(line)),
+            |vm| run(vm, &launcher, &app, false),
+        );
+        assert!(matches!(result, Err(IsolationError::Launch { .. })));
+        assert!(!lines.iter().any(|l| l.contains("--allow-degraded")));
+    }
+
+    #[test]
+    fn a_healthy_vm_reports_the_sandbox_and_the_cleanup() {
+        let (result, lines) = scenario(|line, _| Ok(healthy(line)));
+        let report = result.unwrap();
+        assert_eq!(report.len(), 2);
+        assert!(report[0].contains(USER));
+        assert!(report[1].contains("killed and removed"));
+        assert!(lines.iter().any(|l| l.contains("'--job'")));
+        assert!(lines.last().unwrap().contains(CGROUP));
+    }
+
+    #[test]
+    fn a_command_that_cannot_run_or_fails_stops_the_scenario_wherever_it_is() {
+        let (_, lines) = scenario(|line, _| Ok(healthy(line)));
+        for at in 0..lines.len() {
+            let (result, _) = scenario(move |line, index| {
+                if index == at {
+                    Err(unrunnable())
+                } else {
+                    Ok(healthy(line))
+                }
+            });
+            assert!(matches!(result, Err(IsolationError::Vm(_))), "{at}");
+            let (result, _) = scenario(move |line, index| {
+                if index == at {
+                    Ok(failed(2, "boom"))
+                } else {
+                    Ok(healthy(line))
+                }
+            });
+            assert!(result.is_err(), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_launcher_that_fails_says_what_it_printed_and_how_to_fix_it() {
+        let (result, _) = scenario(|line, _| {
+            if line.contains("'--job'") {
+                return Ok(failed(1, "cgroup v2 is needed"));
+            }
+            Ok(healthy(line))
+        });
+        match result {
+            Err(error @ IsolationError::Launch { .. }) => {
+                let text = error.to_string();
+                assert!(text.contains("cgroup v2 is needed"));
+                assert!(text.contains("rc_cgroup_mode"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_probe_that_shows_a_hole_in_the_sandbox_fails_the_scenario() {
+        let (result, lines) = scenario(|line, _| {
+            if line.contains("'--job'") {
+                return Ok(ok(&good().replace("write_root=no", "write_root=yes")));
+            }
+            Ok(healthy(line))
+        });
+        assert!(matches!(
+            result,
+            Err(IsolationError::Fact {
+                fact: "write_root",
+                ..
+            })
+        ));
+        assert!(!lines.iter().any(|l| l.contains("cgroup.kill")));
     }
 
     #[test]

@@ -11,7 +11,8 @@ command_user="rakitra-proxy:rakitra-proxy"
 umask=0077
 respawn_delay=2
 respawn_max=0
-rc_ulimit="-n 65536"
+# No core dumps: a dump would hold keys and secrets in the clear.
+rc_ulimit="-n 65536 -c 0"
 
 depend() {
 	need net rakitra-helper

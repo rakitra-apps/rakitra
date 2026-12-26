@@ -115,6 +115,7 @@ mod tests {
 
     #[test]
     fn a_page_is_after_and_limit_and_nothing_else() {
+        rakitra_testkit::log::init();
         let page_of = |query: Option<&str>| page(query);
 
         assert_eq!(
@@ -171,11 +172,13 @@ mod tests {
 
     #[test]
     fn the_api_pages_as_far_as_the_database_reads() {
+        rakitra_testkit::log::init();
         assert_eq!(MAX_AUDIT_LIMIT, MAX_AUDIT_PAGE);
     }
 
     #[tokio::test]
     async fn a_user_reads_the_log_a_page_at_a_time() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let actor = Actor::new("owner", "socket").unwrap();
         for name in ["one", "two", "three"] {
@@ -240,6 +243,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_log_that_does_not_read_is_an_internal_error() {
+        rakitra_testkit::log::init();
         let corrupt = DbError::Corrupt {
             what: "audit event id",
         };

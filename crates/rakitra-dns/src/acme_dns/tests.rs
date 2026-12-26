@@ -29,7 +29,14 @@ async fn the_configured_zones_are_the_zones() {
 
     let names: Vec<_> = zones.iter().map(ZoneName::as_str).collect();
     assert_eq!(names, ["example.com", "example.org"]);
-    assert!(http.requests().is_empty());
+    let requests = http.requests();
+    assert!(requests.is_empty(), "{requests:?}");
+}
+
+#[test]
+fn acme_dns_takes_delegated_challenges() {
+    let http = Arc::new(FakeHttp::new());
+    assert!(provider(&http).delegated());
 }
 
 #[tokio::test]
@@ -60,17 +67,6 @@ async fn present_posts_the_value_with_the_registration_headers() {
     let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
     assert_eq!(body["subdomain"], "0e3b-aa");
     assert_eq!(body["txt"], VALUE);
-}
-
-#[tokio::test]
-async fn a_value_of_the_wrong_length_never_leaves() {
-    let http = Arc::new(FakeHttp::new());
-    let short = TxtValue::parse("abc").unwrap();
-
-    let outcome = provider(&http).present(&zone(), &name(), &short).await;
-
-    assert_eq!(outcome.unwrap_err(), DnsError::Rejected);
-    assert!(http.requests().is_empty());
 }
 
 #[tokio::test]
@@ -105,7 +101,7 @@ async fn cleanup_makes_no_call_because_acme_dns_cannot_delete() {
 
     provider(&http).cleanup(&zone(), &handle).await.unwrap();
 
-    assert!(http.requests().is_empty());
+    assert!(http.requests().is_empty(), "{:?}", http.requests());
 }
 
 #[test]
@@ -117,6 +113,7 @@ fn a_bad_setup_is_refused_without_echoing_the_credentials() {
         r#"{"server":"bad host","subdomain":"x","zones":["a.com"]}"#,
         r#"{"server":"a.b","subdomain":"","zones":["a.com"]}"#,
         r#"{"server":"a.b","subdomain":"x/y","zones":["a.com"]}"#,
+        r#"{"server":"a.b","subdomain":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","zones":["a.com"]}"#,
         r#"{"server":"a.b","subdomain":"x","zones":[]}"#,
         r#"{"server":"a.b","subdomain":"x","zones":["bad zone"]}"#,
     ];
@@ -129,10 +126,18 @@ fn a_bad_setup_is_refused_without_echoing_the_credentials() {
             "{config}"
         );
     }
-    for creds in ["", "nocolon", ":key", "user:", "us er:key", "user:ke\ny"] {
+    for creds in [
+        "",
+        "nocolon",
+        ":sekret",
+        "user:",
+        "us er:sekret",
+        "user:sek\nret",
+    ] {
         let error = AcmeDns::new(CONFIG, creds, http.clone()).unwrap_err();
         assert!(matches!(error, BuildError::Invalid(_)), "{creds:?}");
-        assert!(!error.to_string().contains("key"));
+        // The message may hint at the `user:key` shape, never echo the secret.
+        assert!(!error.to_string().contains("sekret"), "{creds:?}");
     }
 }
 

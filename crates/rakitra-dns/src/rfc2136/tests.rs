@@ -92,19 +92,33 @@ fn wire_name(text: &str) -> Vec<u8> {
 /// echoed, `rcode`, and a TSIG built from the layout of RFC 8945 here, not
 /// with the code under test.
 fn answer(request: &[u8], rcode: u16, key: &[u8], time: u64) -> Vec<u8> {
+    padded_answer(request, rcode, key, time, 0)
+}
+
+/// [`answer`] with a prerequisite record of `pad` data bytes before the TSIG.
+fn padded_answer(request: &[u8], rcode: u16, key: &[u8], time: u64, pad: usize) -> Vec<u8> {
     let signed = tsig::split(request).expect("the request is signed");
-    let zone_end = request.len() - (request.len() - signed.body.len()) - 0;
-    let _ = zone_end;
     // The zone section is the first question of the request.
     let mut at = 12;
     while request[at] != 0 {
-        at += usize::from(request[at]) + 1;
+        at = at
+            .saturating_add(usize::from(request[at]))
+            .saturating_add(1);
     }
-    at += 1 + 4;
+    at = at.saturating_add(1 + 4);
     let mut message = request[..2].to_vec();
     message.extend_from_slice(&(0x8000_u16 | (5 << 11) | rcode).to_be_bytes());
-    message.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
+    let prerequisites = u16::from(pad > 0);
+    message.extend_from_slice(&[0, 1]);
+    message.extend_from_slice(&prerequisites.to_be_bytes());
+    message.extend_from_slice(&[0, 0, 0, 0]);
     message.extend_from_slice(&request[12..at]);
+    if pad > 0 {
+        // A NULL record of class ANY at the root.
+        message.extend_from_slice(&[0, 0, 10, 0, 255, 0, 0, 0, 0]);
+        message.extend_from_slice(&u16::try_from(pad).unwrap().to_be_bytes());
+        message.resize(message.len().saturating_add(pad), 0);
+    }
     let mut variables = wire_name("rakitra-key");
     variables.extend_from_slice(&255_u16.to_be_bytes());
     variables.extend_from_slice(&0_u32.to_be_bytes());
@@ -213,7 +227,7 @@ async fn cleanup_deletes_only_the_value_it_added() {
     // TXT, class NONE, TTL 0, then the same rdata.
     assert_eq!(&delete[at..at + 8], &[0, 16, 0, 254, 0, 0, 0, 0]);
     let text = value().as_str().as_bytes().to_vec();
-    assert_eq!(&delete[at + 10..at + 10 + text.len()], &text[..]);
+    assert_eq!(&delete[at + 11..at + 11 + text.len()], &text[..]);
 }
 
 #[tokio::test]
@@ -246,7 +260,7 @@ async fn a_zone_the_server_is_not_set_up_for_is_never_asked() {
         .unwrap_err();
 
     assert_eq!(error, DnsError::ZoneNotFound);
-    assert!(server.seen().is_empty());
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
 }
 
 #[tokio::test]
@@ -261,7 +275,7 @@ async fn a_name_outside_the_zone_is_never_asked() {
         .unwrap_err();
 
     assert_eq!(error, DnsError::ZoneNotFound);
-    assert!(server.seen().is_empty());
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
 }
 
 #[tokio::test]
@@ -401,6 +415,32 @@ async fn a_message_that_is_too_short_is_unavailable() {
     }
 }
 
+/// A signed NOERROR answer of exactly `size` bytes.
+fn answer_of_size(request: &[u8], size: usize) -> Vec<u8> {
+    let base = padded_answer(request, 0, KEY, NOW, 1).len();
+    // One data byte is already in `base`; the record's own header is fixed.
+    let pad = size.saturating_sub(base).saturating_add(1);
+    let wire = padded_answer(request, 0, KEY, NOW, pad);
+    assert_eq!(wire.len(), size);
+    wire
+}
+
+#[tokio::test]
+async fn an_answer_of_exactly_the_most_bytes_is_believed_and_one_more_is_not() {
+    let server = Server::new(|request| Ok(answer_of_size(request, MESSAGE_MAX)));
+    provider(&server)
+        .present(&zone(), &name(), &value())
+        .await
+        .unwrap();
+
+    let server = Server::new(|request| Ok(answer_of_size(request, MESSAGE_MAX + 1)));
+    let error = provider(&server)
+        .present(&zone(), &name(), &value())
+        .await
+        .unwrap_err();
+    assert_eq!(error, DnsError::Unavailable);
+}
+
 #[tokio::test]
 async fn an_answer_that_is_too_large_is_unavailable() {
     let server = Server::new(|_| Ok(vec![0; MESSAGE_MAX + 1]));
@@ -448,11 +488,11 @@ async fn a_handle_that_does_not_hold_a_name_is_refused() {
         let error = provider.cleanup(&zone(), &handle).await.unwrap_err();
         assert_eq!(error, DnsError::Rejected, "{text}");
     }
-    assert!(server.seen().is_empty());
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
 }
 
 #[tokio::test]
-async fn a_name_that_does_not_fit_a_handle_is_refused_before_anything_is_sent() {
+async fn a_long_name_still_fits_its_handle() {
     let server = honest();
     let provider = provider(&server);
     let long = format!(
@@ -463,13 +503,9 @@ async fn a_name_that_does_not_fit_a_handle_is_refused_before_anything_is_sent() 
     );
     let name = RecordName::challenge(&long).unwrap();
 
-    let error = provider
-        .present(&zone(), &name, &value())
-        .await
-        .unwrap_err();
+    let handle = provider.present(&zone(), &name, &value()).await.unwrap();
 
-    assert_eq!(error, DnsError::Rejected);
-    assert!(server.seen().is_empty());
+    assert!(handle.as_str().ends_with(name.as_str()));
 }
 
 #[tokio::test]
@@ -482,7 +518,7 @@ async fn cleanup_in_a_zone_not_configured_is_refused() {
     let error = provider.cleanup(&other, &handle).await.unwrap_err();
 
     assert_eq!(error, DnsError::ZoneNotFound);
-    assert!(server.seen().is_empty());
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
 }
 
 // --- The setup ---------------------------------------------------------------
@@ -587,4 +623,40 @@ fn debug_never_shows_the_secret() {
 #[test]
 fn the_system_clock_is_after_2023() {
     assert!(unix_seconds() > 1_700_000_000);
+}
+
+#[tokio::test]
+async fn cleanup_of_a_name_outside_the_zone_is_refused() {
+    let server = honest();
+    let provider = provider(&server);
+    let handle = RecordHandle::new("v@_acme-challenge.example.org").unwrap();
+
+    let error = provider.cleanup(&zone(), &handle).await.unwrap_err();
+
+    assert_eq!(error, DnsError::ZoneNotFound);
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_a_response_to_this_update_is_unavailable() {
+    // Each tweak breaks one of: same id, response bit, update opcode.
+    let tweaks: [fn(&mut Vec<u8>); 3] = [
+        |m| m[0] ^= 0xFF,
+        |m| m[2] &= 0x7F,
+        |m| m[2] = (m[2] & 0x87) | (4 << 3),
+    ];
+    for tweak in tweaks {
+        let server = Server::new(move |request| {
+            let mut message = answer(request, 0, KEY, NOW);
+            tweak(&mut message);
+            Ok(message)
+        });
+
+        let error = provider(&server)
+            .present(&zone(), &name(), &value())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, DnsError::Unavailable);
+    }
 }

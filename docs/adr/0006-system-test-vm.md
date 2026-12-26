@@ -76,3 +76,11 @@ Skenario pertama yang butuh program tambahan adalah `acme` ([langkah 5.4e](../ro
 1. **Tanpa image siap pakai.** Host mengunduh program tambahan dengan jalur yang sama seperti image: URL berversi, HTTPS, `--max-filesize`, dan SHA-512 yang dipin di kode ([`tools/vm/src/acme.rs`](../../tools/vm/src/acme.rs)), lalu mengirimnya ke VM lewat SSH. VM tetap `restrict=on` di setiap skenario: tidak ada langkah persiapan dengan jaringan, tidak ada cache image kedua, dan tidak ada skrip persiapan yang perlu di-hash.
 2. **Pebble v2.10.3** (`linux-amd64`) beserta sertifikat uji untuk listener-nya diunduh dari rilis dan tag resmi `letsencrypt/pebble`. SHA-256 rilis dicocokkan dengan digest yang diterbitkan GitHub, lalu SHA-512 yang dipin diambil dari file yang sama. Kunci listener itu materi uji publik (ada di repositori Pebble) dan hanya menjawab di dalam VM.
 3. **Berlaku untuk paket berikutnya.** Server DNS untuk RFC 2136 dan sejenisnya dipin dengan cara yang sama bila berupa satu binary. Kalau suatu saat butuh paket distro (dengan dependensi sendiri), image siap pakai dari keputusan awal tetap pilihan, dan amandemen ini diganti saat itu.
+
+## Tambahan 2026-12-25: paket distro untuk installer Alpine
+
+Skenario `alpine` menjalankan `install-files.sh` yang asli, yang memasang paket lewat `apk add`. Jaringan VM tidak dibuka. Host mengunduh indeks `APKINDEX.tar.gz` rilis Alpine lewat HTTPS, `apk` di VM menghitung paket yang dibutuhkan, lalu host mengunduh tepat paket itu dan mengirimnya ke VM sebagai satu-satunya repositori ([`tools/vm/src/mirror.rs`](../../tools/vm/src/mirror.rs)). Berbeda dari Pebble, paket tidak di-pin dengan SHA-512 di kode karena mirror Alpine menghapus versi lama; integritasnya dijamin tanda tangan indeks yang diperiksa `apk` dengan kunci di image yang di-pin.
+
+## Tambahan 2026-12-25: skenario `units`
+
+Skenario lain menyalakan daemon dengan `systemd-run`, tanpa sandbox milik unit yang dikirim. Satu direktif di unit proxy (`RestrictSUIDSGID=yes`, yang menghilangkan `openat2`) karena itu lolos dari semua skenario padahal proxy tidak bisa start di server sungguhan. Skenario [`units`](../../tools/vm/src/units.rs) menjalankan `install-files.sh` di image systemd dan mensyaratkan ketiga service melayani tanpa restart. Ia berjalan paling akhir karena menggantikan daemon uji.

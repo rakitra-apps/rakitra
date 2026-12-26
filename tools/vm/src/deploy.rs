@@ -150,6 +150,18 @@ const SETUP: &[&[&str]] = &[
         "rakitra-proxy",
         "/run/rakitra/panel",
     ],
+    // And for `agent.sock`, where the proxy hands workers over (ADR 0027).
+    &[
+        "install",
+        "-d",
+        "-m",
+        "2750",
+        "-o",
+        "rakitrad",
+        "-g",
+        "rakitra-proxy",
+        "/run/rakitra/agent",
+    ],
     &[
         "install",
         "-d",
@@ -165,12 +177,23 @@ const SETUP: &[&[&str]] = &[
         "install",
         "-d",
         "-m",
+        "0750",
+        "-o",
+        "root",
+        "-g",
+        "rakitra-proxy",
+        "/var/lib/rakitra-proxy",
+    ],
+    &[
+        "install",
+        "-d",
+        "-m",
         "0700",
         "-o",
         "rakitra-proxy",
         "-g",
         "rakitra-proxy",
-        "/var/lib/rakitra-proxy",
+        "/var/lib/rakitra-proxy/state",
     ],
     &[
         "install",
@@ -696,6 +719,8 @@ mod tests {
     /// turn, the last one repeating; any other line succeeds silently.
     struct Host {
         answers: HashMap<String, Vec<Output>>,
+        /// The command (counted from zero) that cannot be run at all.
+        unrunnable_at: Option<usize>,
     }
 
     impl Host {
@@ -707,6 +732,7 @@ mod tests {
     fn healthy() -> Host {
         let mut host = Host {
             answers: HashMap::new(),
+            unrunnable_at: None,
         };
         host.set("'id' '-u' 'rakitrad'", vec![ok("998\n")]);
         host.set("'id' '-g' 'rakitrad'", vec![ok("997\n")]);
@@ -770,6 +796,7 @@ mod tests {
         }
         let stdins = Rc::new(RefCell::new(Vec::new()));
         let mut turns: HashMap<String, usize> = HashMap::new();
+        let mut sent = 0_usize;
         let mut runner = {
             let stdins = Rc::clone(&stdins);
             FakeRunner::new(move |cmd: &Cmd| {
@@ -780,6 +807,12 @@ mod tests {
                     fs::write(path.with_extension("pub"), "ssh-ed25519 AAAA rakitra-vm\n").unwrap();
                 }
                 let line = cmd.argv().last().unwrap().to_string_lossy().into_owned();
+                if program == "ssh" {
+                    if host.unrunnable_at == Some(sent) {
+                        return Err(crate::fake::unrunnable());
+                    }
+                    sent = sent.saturating_add(1);
+                }
                 if let Some(path) = cmd.stdin_file() {
                     stdins
                         .borrow_mut()
@@ -882,6 +915,18 @@ mod tests {
                 "{line} after {earlier}"
             );
             assert_eq!(run.lines.last().unwrap(), &line, "after {earlier}");
+        }
+    }
+
+    #[test]
+    fn run_stops_when_any_command_cannot_be_run() {
+        // The boot sends two commands before the scenario's first.
+        let all = scenario(healthy()).lines.len();
+        for at in 2..all {
+            let mut host = healthy();
+            host.unrunnable_at = Some(at);
+            let run = scenario(host);
+            assert!(run.result.is_err(), "command {at}");
         }
     }
 

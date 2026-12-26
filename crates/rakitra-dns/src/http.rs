@@ -176,6 +176,19 @@ impl fmt::Debug for Https {
     }
 }
 
+/// A store trusting those of `certs` that can be read, refused when that is
+/// none of them.
+fn root_store(
+    certs: &[rustls::pki_types::CertificateDer<'static>],
+) -> Result<rustls::RootCertStore, HttpError> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(certs.iter().cloned());
+    if roots.is_empty() {
+        return Err(HttpError::Connect);
+    }
+    Ok(roots)
+}
+
 impl Https {
     /// A client that trusts the system's roots.
     ///
@@ -184,12 +197,20 @@ impl Https {
     /// [`HttpError::Connect`] when the machine trusts no certificate
     /// authority or TLS cannot be set up.
     pub fn new() -> Result<Self, HttpError> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        if roots.is_empty() {
-            return Err(HttpError::Connect);
-        }
-        Self::with_roots(roots)
+        // Read once per process: the store is a few hundred certificates
+        // read from disk, and a provider is built on every order. An empty
+        // read is not kept, so a store being rewritten is read again.
+        static NATIVE: std::sync::OnceLock<Vec<rustls::pki_types::CertificateDer<'static>>> =
+            std::sync::OnceLock::new();
+        let native = if let Some(certs) = NATIVE.get() {
+            certs
+        } else {
+            let certs = rustls_native_certs::load_native_certs().certs;
+            // A store that would trust nothing is not worth keeping.
+            root_store(&certs)?;
+            NATIVE.get_or_init(|| certs)
+        };
+        Self::with_roots(root_store(native)?)
     }
 
     /// A client that trusts exactly `roots`.
@@ -252,10 +273,9 @@ impl Https {
             .map_err(|_| HttpError::Connect)?;
         let io: Box<dyn Io> = {
             #[cfg(test)]
-            if self.plain.is_some() {
-                Box::new(tcp)
-            } else {
-                self.tls(&request.host, tcp).await?
+            match self.plain {
+                Some(_) => Box::new(tcp),
+                None => self.tls(&request.host, tcp).await?,
             }
             #[cfg(not(test))]
             self.tls(&request.host, tcp).await?
@@ -319,4 +339,5 @@ impl Http for Https {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests;

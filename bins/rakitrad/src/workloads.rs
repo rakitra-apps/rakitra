@@ -390,6 +390,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_named_main_stops_the_registration() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let database = Database::open(&dir.path().join("data")).unwrap();
         let actor = Actor::new("owner", "socket").unwrap();
@@ -411,6 +412,7 @@ mod tests {
 
     #[test]
     fn every_error_says_what_went_wrong() {
+        rakitra_testkit::log::init();
         let all = [
             (WorkloadError::NameInvalid, "the name breaks the rules"),
             (
@@ -443,6 +445,7 @@ mod tests {
 
     #[test]
     fn database_errors_become_what_the_caller_can_act_on() {
+        rakitra_testkit::log::init();
         let mapped = [
             DbError::NotFound { what: "project" },
             DbError::Duplicate {

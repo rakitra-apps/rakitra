@@ -1277,6 +1277,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "rakitra-dns"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "bytes",
+ "getrandom 0.4.3",
+ "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "zeroize",
+]
+
+[[package]]
 name = "rakitra-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -1290,6 +1312,7 @@ dependencies = [
  "rakitra-core",
  "rakitra-crypto",
  "rakitra-db",
+ "rakitra-dns",
  "rakitra-helper",
  "rakitra-ipc",
  "rakitra-proxy",
@@ -1439,6 +1462,7 @@ dependencies = [
  "rakitra-core",
  "rakitra-crypto",
  "rakitra-db",
+ "rakitra-dns",
  "rakitra-ipc",
  "rakitra-link",
  "rakitra-pki",

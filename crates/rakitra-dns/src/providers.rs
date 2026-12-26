@@ -15,7 +15,6 @@ pub(crate) mod linode;
 pub(crate) mod route53;
 pub(crate) mod vultr;
 
-use serde::Deserialize;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -24,11 +23,6 @@ use crate::{BuildError, DnsError, Http, HttpRequest, HttpResponse, RecordName, Z
 
 /// The TTL of a challenge record, in seconds.
 pub(crate) const TTL: u32 = 60;
-
-/// The `config` of a provider that needs none: an empty JSON object.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct NoConfig {}
 
 pub(crate) fn invalid(what: &str) -> BuildError {
     BuildError::Invalid(what.to_owned())
@@ -39,9 +33,11 @@ pub(crate) fn no_config(config: &str) -> Result<(), BuildError> {
     if config.trim().is_empty() {
         return Ok(());
     }
-    serde_json::from_str::<NoConfig>(config)
-        .map(|_| ())
-        .map_err(|_| invalid("the config is not valid: this kind takes none"))
+    // Only an object: serde would take `[]` for a struct without fields.
+    match serde_json::from_str::<serde_json::Value>(config) {
+        Ok(serde_json::Value::Object(fields)) if fields.is_empty() => Ok(()),
+        _ => Err(invalid("the config is not valid: this kind takes none")),
+    }
 }
 
 /// A token: 8 to 4096 printable ASCII bytes, no space.
@@ -136,6 +132,7 @@ pub(crate) fn split_handle(handle: &str) -> Result<(&str, &str), DnsError> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
@@ -183,7 +180,11 @@ mod tests {
             .map(|z| z.as_str().to_owned())
             .collect();
         assert_eq!(names, ["a.example", "b.example"]);
-        assert!(zone_names(&Value::Null, "name").is_empty());
+        assert!(
+            zone_names(&Value::Null, "name").is_empty(),
+            "{:?}",
+            zone_names(&Value::Null, "name")
+        );
     }
 
     #[test]
@@ -195,6 +196,7 @@ mod tests {
             serde_json::json!("../x"),
             serde_json::json!("a/b"),
             serde_json::json!("a?b"),
+            serde_json::json!("a".repeat(129)),
             serde_json::json!(null),
             serde_json::json!(["a"]),
         ] {

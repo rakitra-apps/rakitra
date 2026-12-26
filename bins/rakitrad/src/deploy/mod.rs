@@ -21,8 +21,9 @@ use rakitra_core::{
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{
-    Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentKind, DeploymentState,
-    Failed, InstanceRole, ServerRole, SiteLive, StartCommand, StartProgram, WentLive,
+    Actor, App, AppCleanup, Database, DbError, Deployment, DeploymentFailure, DeploymentKind,
+    DeploymentState, Failed, InstanceRole, ServerRole, SiteLive, StartCommand, StartProgram,
+    WentLive,
 };
 use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, GitAuth, HelperFailure, Program,
@@ -65,6 +66,13 @@ const CLEANUP_RETRY: Duration = Duration::from_secs(60);
 /// How often recording a deployment's outcome is tried before the app's queue is left
 /// waiting for the next start's recovery.
 const RECORD_TRIES: u32 = 5;
+
+/// How long after a start the queued deployments of a worker that has not
+/// called back wait for it; its agent reconnects within a minute.
+pub(crate) const WORKER_GRACE: Duration = Duration::from_secs(90);
+
+/// How often a held deployment is looked at again.
+const HELD_RECHECK: Duration = Duration::from_secs(1);
 
 /// What came of [`Deployer::with_tries`].
 #[derive(Debug)]
@@ -370,6 +378,10 @@ pub(crate) struct Deployer {
     /// The channel to the workers, or `None` when main takes none: then
     /// every app is at home.
     fleet: Option<Arc<Fleet>>,
+    /// Until then an app on a worker that is away keeps its queue: a
+    /// restart of main drops every channel, and the workers take a while to
+    /// come back.
+    grace_ends: tokio::time::Instant,
 }
 
 /// Runs `work` on the layout on the blocking pool.
@@ -408,6 +420,7 @@ impl Deployer {
             uploads: upload::upload_slots(),
             routes: None,
             fleet: None,
+            grace_ends: tokio::time::Instant::now(),
         })
     }
 
@@ -419,6 +432,36 @@ impl Deployer {
     /// The same engine, reaching workers through `fleet`.
     pub(crate) fn with_fleet(self, fleet: Option<Arc<Fleet>>) -> Self {
         Self { fleet, ..self }
+    }
+
+    /// The same engine, waiting `grace` from now for workers to call back
+    /// before it gives up on their queued deployments.
+    pub(crate) fn with_worker_grace(self, grace: Duration) -> Self {
+        Self {
+            grace_ends: tokio::time::Instant::now()
+                .checked_add(grace)
+                .unwrap_or_else(tokio::time::Instant::now),
+            ..self
+        }
+    }
+
+    /// Whether `app`'s deployments wait for its worker to call back. An app
+    /// that cannot be read does not: running it says what is wrong.
+    async fn awaits_worker(&self, app: AppId) -> bool {
+        let Some(fleet) = &self.fleet else {
+            return false;
+        };
+        if tokio::time::Instant::now() >= self.grace_ends {
+            return false;
+        }
+        let Ok(Some(app)) = self.database.app(app).await else {
+            return false;
+        };
+        matches!(
+            self.database.server(app.server_id).await,
+            Ok(Some(server))
+                if server.role == ServerRole::Worker && !fleet.is_connected(&server.name)
+        )
     }
 
     /// The engine's hands where `app` lives.
@@ -448,6 +491,27 @@ impl Deployer {
         seat::Seat::new(self, seat::Place::Home, self.fleet.as_ref())
     }
 
+    /// The engine's hands where a deleted app ran. `None` when that cannot
+    /// be read: cleaning at home instead would free the name while the app
+    /// still runs on its worker.
+    async fn seat_of_cleanup(&self, cleanup: &AppCleanup) -> Option<seat::Seat<'_>> {
+        let Some(id) = cleanup.server_id else {
+            return Some(self.seat_named(&cleanup.name).await);
+        };
+        let place = match self.database.server(id).await {
+            Ok(Some(server)) if server.role == ServerRole::Worker => seat::Place::Worker {
+                id: server.id,
+                name: server.name,
+            },
+            Ok(_) => seat::Place::Home,
+            Err(error) => {
+                warn!(%error, app = %cleanup.name, "reading the app's server failed");
+                return None;
+            }
+        };
+        Some(seat::Seat::new(self, place, self.fleet.as_ref()))
+    }
+
     /// The handle the API holds.
     pub(crate) fn handle(self: &Arc<Self>) -> Deploys {
         Deploys {
@@ -466,8 +530,14 @@ impl Deployer {
         loop {
             // Deployments first: a cleanup stuck on the helper must not
             // hold them up.
-            self.drain().await;
-            if self.clean_up().await {
+            let held = self.drain().await;
+            let clean = self.clean_up().await;
+            if held {
+                tokio::select! {
+                    () = self.wake.notified() => {}
+                    () = tokio::time::sleep(HELD_RECHECK) => {}
+                }
+            } else if clean {
                 self.wake.notified().await;
             } else {
                 // Some cleanup is left: try again after a while, or sooner
@@ -484,16 +554,17 @@ impl Deployer {
     /// its name and ports once everything of it is gone; whether none is
     /// left. One that fails stays for the next try.
     pub(crate) async fn clean_up(&self) -> bool {
-        let names = match self.database.app_cleanups().await {
-            Ok(names) => names,
+        let cleanups = match self.database.app_cleanups().await {
+            Ok(cleanups) => cleanups,
             Err(error) => {
                 warn!(%error, "reading the apps to clean up after failed");
                 return false;
             }
         };
         let mut all = true;
-        for name in names {
-            all &= self.forget(&name).await
+        for cleanup in cleanups {
+            let name = cleanup.name.clone();
+            all &= self.forget(cleanup).await
                 && log_failure(
                     &format!("freeing the name {name}"),
                     self.database.finish_app_cleanup(&self.actor, &name).await,
@@ -504,15 +575,23 @@ impl Deployer {
 
     /// Removes what runs on the server of a deleted app: units left of it,
     /// its data, env file and user (through the helper), its directory and
-    /// its staged env file. Whether all of it went.
-    async fn forget(&self, app: &AppName) -> bool {
+    /// its staged env file, on the server it ran on. Whether all of it went.
+    async fn forget(&self, cleanup: AppCleanup) -> bool {
+        let app = &cleanup.name;
         info!(%app, "cleaning up after a deleted app");
-        let seat = self.seat_named(app).await;
+        let Some(seat) = self.seat_of_cleanup(&cleanup).await else {
+            return false;
+        };
         let mut done = match seat.units().await {
             Ok(units) => {
                 let mut all = true;
                 for (_, port) in units.into_iter().filter(|(owner, _)| owner == app) {
-                    all &= self.remove_instance(app, port).await;
+                    // Not `remove_instance`: the app's row is gone, so only
+                    // the cleanup's seat knows which server it ran on.
+                    all &= log_failure(
+                        &format!("removing instance {app} on port {}", port.get()),
+                        seat.remove_instance(app, port).await,
+                    );
                 }
                 all
             }
@@ -529,19 +608,25 @@ impl Deployer {
         done
     }
 
-    /// Runs queued deployments until none can start.
-    pub(crate) async fn drain(&self) {
+    /// Runs queued deployments until none can start; whether some are held
+    /// for a worker that has not called back yet.
+    pub(crate) async fn drain(&self) -> bool {
         loop {
             let queued = match self.database.deployments_in(DeploymentState::Queued).await {
                 Ok(queued) => queued,
                 Err(error) => {
                     warn!(%error, "reading the deployment queue failed");
-                    return;
+                    return false;
                 }
             };
             let apps: BTreeSet<_> = queued.iter().map(|d| d.app_id).collect();
             let mut ran = false;
+            let mut held = false;
             for app in apps {
+                if self.awaits_worker(app).await {
+                    held = true;
+                    continue;
+                }
                 match self.database.take_queued_deployment(app).await {
                     Ok(Some(deployment)) => {
                         self.run(&deployment).await;
@@ -552,7 +637,7 @@ impl Deployer {
                 }
             }
             if !ran {
-                return;
+                return held;
             }
         }
     }

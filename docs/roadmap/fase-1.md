@@ -30,7 +30,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M7 | Multi-server | 5 | ✅ 5/5 |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ✅ 5/5 |
 | M9 | DNS-01 | 4 | ✅ |
-| M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
+| M10 | Uji akhir, keamanan, ketahanan, benchmark, dokumentasi, rilis `v0.2.0` | 34 | 🔄 3/34 |
 
 ## M0 · Persiapan fase 1
 
@@ -261,11 +261,58 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M10 · Uji akhir, dokumentasi, rilis `v0.2.0`
 
-- [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`, yang saat M0 baru x86_64.
-- [ ] **10.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
-- [ ] **10.3** Dokumentasi pengguna di `docs/`: instalasi, deploy pertama, troubleshooting.
-- [ ] **10.4** Gate akhir fase (semua test, mutation, dan review ditunda dari setiap tugas sejak 2026-12-23): `cargo test` seluruh workspace, review mandiri atas seluruh diff Fase 1, review independen semua kode sensitif (`/code-review`, `/security-review`), `just check`, `just long`, `just mutants-all`, `just system-all`, `just h2spec`, dua pemeriksaan manual proxy yang belum pernah dijalankan, yaitu `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi): dijalankan sekali, hasilnya dicatat) dan Autobahn untuk WebSocket, serta audit keamanan menyeluruh. Temuan 🔴 dan 🟡 diperbaiki dalam satu putaran.
-- [ ] **10.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis).
+**Keputusan owner (2026-12-24)**: M10 dimulai dengan pengujian menyeluruh sebelum dokumentasi dan rilis. Fokusnya review kode dan keamanan tanpa toleransi (temuan keamanan, termasuk 🟢, diperbaiki), uji ketahanan server, dan benchmark pembanding dengan pesaing. Semua dijalankan di komputer owner (14 core, 30 GB RAM, KVM, Docker) dengan simulasi sedekat mungkin dengan kondisi nyata: VM KVM 1 vCPU / 512 MB, jaringan virtual, dan multi-server. Hasil disimpan di repo sebagai pembanding: `docs/benchmark/` dan `docs/security/`.
+
+Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai sebelum E dan F, supaya angka pembanding diambil dari kode final.
+
+### A · Persiapan
+- [x] **10.0a** Merge M9 ke `develop` (sudah lewat #179).
+- [x] **10.0b** ✅ Lab: VM KVM per distro, jaringan virtual terisolasi, alat beban di luar VM target, core disematkan dengan `taskset`. Skrip dan versi alat dicatat supaya bisa direproduksi.
+- [x] **10.0c** ✅ Pengaman OOM untuk gate: `systemd-inhibit` dan `MemoryMax`, keluaran ke scratchpad.
+
+### B · Gate kode (10.4)
+- [x] **10.4a** (2026-12-25; putaran 1: 64 test gagal dari 2.555, sudah diperbaiki) `cargo test` seluruh workspace dan gate lokal hijau: fmt, clippy, coverage (stable dan shipped, pengecualian di `coverage-exclusions.toml`), doc, build, packaging, anggaran, build fuzz, `cargo deny`, `cargo audit`, tautan, design token. `just check` tidak dijalankan utuh karena memuat mutation (dilewati atas perintah owner). Gate `commits` dan `changelog` baru bisa hijau saat squash-merge (butuh `Signed-off-by` dan nomor PR). Lint web tidak berlaku (belum ada `package.json`).
+- [x] **10.4b** `just long` (29 target fuzz × 1 jam tanpa temuan, proptest 100 k hijau), `just fuzz-all`, `just h2spec` (147/147). `just mutants-all` dilewati atas perintah owner (2026-12-25): mutation hanya dijalankan bila owner memintanya.
+- [x] **10.4c** (2026-12-25, dikerjakan subagent review atas semua modul; temuan di `docs/security/m10-temuan.md`) Review mandiri atas seluruh diff Fase 1 (skill `code-review-guide`).
+- [x] **10.4d** (2026-12-25) `/code-review high` atas seluruh diff (2 temuan penting diperbaiki di `c828800`); putaran kedua atas diff perbaikan dikerjakan subagent review, bukan perintah `/code-review medium`.
+- [x] **10.4e** (selesai 2026-12-25, tanpa temuan; seccomp/Landlock dan sebagian proxy belum dibaca per baris, masuk 10.6) `/security-review` untuk kode sensitif: auth, kripto, IPC, `rakitra-helper`, `rakitra-proxy`, ACME/DNS-01, mTLS multi-server.
+- [x] **10.4f** (2026-12-25) Perbaiki temuan 🔴 dan 🟡, serta 🟢 yang menyangkut keamanan.
+
+### C · Keamanan aktif (10.6)
+- [x] **10.6a** (2026-12-25) Audit dependensi dan supply chain: `cargo deny check` dan `cargo audit` bersih. Audit pnpm tidak berlaku: repo belum punya `package.json` maupun dependensi npm (panel web belum dibuat). Lihat [temuan](../security/m10-temuan.md).
+- [x] **10.6b** Verifikasi isolasi di VM: batas privilege, capability, seccomp/Landlock, setgid per app, permission file kunci. (2026-12-25, VM Debian 12, `tools/pentest/vm_isolation.sh`; lihat [temuan](../security/m10-temuan.md))
+- [x] **10.6c** Pentest proxy dan API: `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi)), Autobahn (WebSocket), request smuggling, slowloris, header/body berlebih, fuzz parser. Hasil di [m10-temuan](../security/m10-temuan.md), dijalankan terhadap build debug lokal.
+- [x] **10.6d** (2026-12-25) Pentest API panel: brute force login, bypass TOTP, session fixation, CSRF, IDOR (matriks otorisasi), injeksi, path traversal; tanpa temuan. UI web belum ada. Hasil di [m10-temuan](../security/m10-temuan.md).
+- [x] **10.6e** Serangan multi-server: join token palsu/kedaluwarsa, sertifikat mTLS dicabut/palsu, worker jahat, replay, partisi jaringan. (2026-12-25, `tools/lab/multi.sh`, lihat [temuan](../security/m10-temuan.md#multi-server-di-vm-106e-101c))
+- [x] **10.6f** Kebocoran secret di log, crash dump, `/proc`, dan backup. (2026-12-25, core dump, `/proc`, journal, database; lihat [temuan](../security/m10-temuan.md))
+- [x] **10.6g** Memory safety: `unsafe` nol, Miri/sanitizer bila memungkinkan; hasilnya menjadi dasar klaim keamanan yang jujur. AddressSanitizer (Rust dan C) tanpa error memori; Miri tidak dijalankan ([m10-temuan](../security/m10-temuan.md#addresssanitizer-106g)).
+- [x] **10.6h** Laporan keamanan di `docs/security/`: temuan, perbaikan, risiko tersisa. (2026-12-25, [laporan Fase 1](../security/laporan-fase-1.md))
+
+### D · Uji sistem dan penerimaan (10.1, 10.2)
+- [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`. Di komputer ini aarch64 hanya lewat emulasi QEMU TCG dan dicatat sebagai emulasi, bukan perangkat keras asli.
+- [x] **10.1b** (2026-12-25, lolos di debian-12, debian-13, ubuntu-22.04, ubuntu-24.04, alpine-3.25; `deploy`, `acme`, `panel` dilewati di OpenRC, lihat 10.2b) `just system-all` di lab lokal. Skenario `alpine` menemukan dan memperbaiki tiga cacat installer.
+- [x] **10.1c** Skenario multi-server: 1 main + 2 worker di VM terpisah, dengan gangguan jaringan (latensi, packet loss, putus). (2026-12-25, `tools/lab/multi.sh`, lihat [temuan](../security/m10-temuan.md#multi-server-di-vm-106e-101c))
+- [x] **10.2** (2026-12-26, [hasil](../benchmark/rakitra-vm.md#uji-penerimaan-102)) Uji penerimaan di VM 1 vCPU / 512 MB: app Node di main dan worker serta static site di main pada Debian dan Ubuntu, static site di main pada Alpine; anggaran RAM semua komponen terpenuhi. Cakupan dipersempit atas keputusan owner (2026-12-26): Node di Alpine dan static site di worker menjadi utang Fase 2.
+- [ ] **10.2b** Utang: skenario BIND/Knot sungguhan untuk RFC 2136 ([ADR 0042](../adr/0042-dns-01.md)); porting `deploy`/`acme`/`panel` ke OpenRC (8.5).
+
+### E · Ketahanan dan sumber daya (10.7)
+Setiap profil diukur di VM 1 vCPU / 512 MB, tiga kali. Dicatat: CPU, RSS per proses, swap, fd, latensi p50/p95/p99, error rate, waktu pulih.
+- [x] **10.7a** (2026-12-26) Idle (berjam-jam): baseline RAM/CPU, kebocoran, wakeup per detik. Jendela yang diukur 1 jam di VM ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [x] **10.7b** (2026-12-26) Request minimal: sekitar 100 rps, 10 koneksi. ([rakitra-vm](../benchmark/rakitra-vm.md))
+- [x] **10.7c** (2026-12-26) Request menengah: ribuan rps, ratusan koneksi, campuran static dan proxy ke app. Campuran serentak diukur di soak ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [x] **10.7d** (2026-12-26) Request ekstrem: saturasi sampai titik patah, 10k+ koneksi, body 1 GiB, slowloris. Tanpa OOM-kill dan crash. Profil 1 alamat hanya satu putaran ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [ ] **10.7e** Soak 12 jam pada beban menengah: kebocoran dan fragmentasi. Sebagian: 90 menit, tanpa tanda kebocoran ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [x] **10.7f** (2026-12-26) Chaos: `kill -9` tiap komponen, disk penuh, RAM habis, restart saat deploy, reboot. ([rakitra-vm](../benchmark/rakitra-vm.md))
+- [x] **10.7g** (2026-12-26) Beban deploy: build berulang, rollback saat beban berjalan, zero-downtime diukur dengan 0 request gagal. Build Go kecil; Node belum ([rakitra-vm](../benchmark/rakitra-vm.md)).
+
+### F · Benchmark pembanding (10.8)
+- [x] **10.8a** (2026-12-26, Dokploy dan Coolify; Coolify tidak bisa dipakai di 512 MiB, jadi ketiganya juga diukur di VM 2 vCPU / 2 GiB; [perbandingan](../benchmark/perbandingan.md)) Pasang pesaing (Dokploy dan Coolify; daftar final ditentukan owner) di VM berspesifikasi sama, ulangi 10.7a–d persis sama.
+- [x] **10.8b** (2026-12-26, [cara mengulang](../benchmark/perbandingan.md#cara-mengulang)) Metodologi yang bisa direproduksi: skrip, versi, kernel, perintah. Batasan lab (satu mesin berbagi CPU antara VM dan alat beban) dicatat apa adanya.
+- [x] **10.8c** (2026-12-26, [perbandingan](../benchmark/perbandingan.md)) Hasil mentah dan ringkasan di `docs/benchmark/`, dengan tabel perbandingan.
+
+### G · Dokumentasi dan rilis
+- [x] **10.3** Dokumentasi pengguna di `docs/panduan/`: [instalasi](../panduan/instalasi.md), [deploy pertama](../panduan/deploy-pertama.md), [troubleshooting](../panduan/troubleshooting.md). Perintah dicocokkan dengan bantuan CLI; alur penuh di server baru dibuktikan di 10.2.
+- [ ] **10.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis) (butuh persetujuan owner untuk `release/*` dan tag).
 
 ## Keputusan owner
 

@@ -519,6 +519,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_builds_and_tears_down_a_project() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         assert!(workloads::register_main(&f.app.database).await.unwrap());
         assert!(!workloads::register_main(&f.app.database).await.unwrap());
@@ -581,6 +582,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_app_is_listed_with_where_it_lives() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         workloads::register_main(&f.app.database).await.unwrap();
         let signed = f.signed_in("bearer").await;
@@ -632,6 +634,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_app_listing_takes_only_a_valid_name() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -662,6 +665,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_without_limits_runs_on_the_server_named() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let actor = Actor::new("owner", "socket").unwrap();
         let worker = f
@@ -699,6 +703,7 @@ mod tests {
 
     #[tokio::test]
     async fn names_and_limits_follow_the_rules() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         workloads::register_main(&f.app.database).await.unwrap();
         let signed = f.signed_in("bearer").await;
@@ -760,6 +765,7 @@ mod tests {
 
     #[tokio::test]
     async fn what_still_holds_something_stays() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         workloads::register_main(&f.app.database).await.unwrap();
         let signed = f.signed_in("bearer").await;
@@ -792,6 +798,7 @@ mod tests {
 
     #[tokio::test]
     async fn what_does_not_exist_is_not_found() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -843,6 +850,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_a_project_needs_sudo_mode_and_changes_need_the_csrf_token() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("cookie").await;
         let auth = [cookie(&signed), csrf_of(&signed)];
@@ -884,6 +892,7 @@ mod tests {
 
     #[tokio::test]
     async fn sudo_mode_that_ends_before_the_delete_is_written_keeps_the_project() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -913,6 +922,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_endpoint_needs_a_session_even_for_root() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let state = || State(f.app.clone());
         let root = || Extension(Peer::new(0));
@@ -944,6 +954,7 @@ mod tests {
 
     #[tokio::test]
     async fn failures_inside_answer_what_the_caller_can_act_on() {
+        rakitra_testkit::log::init();
         for (error, code) in [
             (WorkloadError::SudoEnded, ErrorCode::ReauthRequired),
             (

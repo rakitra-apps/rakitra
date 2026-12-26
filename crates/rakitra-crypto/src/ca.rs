@@ -15,7 +15,7 @@ use chacha20poly1305::{AeadInOut, Tag, XNonce};
 use rakitra_core::failpoint;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::env::{HEADER_LEN, MIN_SEALED_LEN, NONCE_LEN, TAG_LEN, header, split_header};
+use crate::env::{HEADER_LEN, MIN_SEALED_LEN, header, split_sealed};
 use crate::keyring::{CA_KEY_CONTEXT, Purpose, fill_random};
 use crate::{CryptoError, Keyring};
 
@@ -74,13 +74,7 @@ impl Keyring {
         if !(MIN_SEALED_CA_KEY_LEN..=MAX_SEALED_CA_KEY_LEN).contains(&sealed.len()) {
             return Err(CryptoError::Malformed);
         }
-        let (id, header, rest) = split_header(sealed)?;
-        let (nonce, rest) = rest
-            .split_first_chunk::<NONCE_LEN>()
-            .ok_or(CryptoError::Malformed)?;
-        let (body, tag) = rest
-            .split_last_chunk::<TAG_LEN>()
-            .ok_or(CryptoError::Malformed)?;
+        let (id, header, nonce, body, tag) = split_sealed(sealed)?;
         let cipher = self.cipher(id, Purpose::CaKey)?;
         let aad = associated_data(*header, name);
         let mut plain = Zeroizing::new(body.to_vec());
@@ -135,6 +129,23 @@ mod tests {
             keyring.open_ca_key("other", &sealed),
             Err(CryptoError::Tampered)
         ));
+    }
+
+    #[test]
+    fn a_sealed_ca_key_is_exactly_as_long_as_the_format_says() {
+        let keyring = keyring_of_one();
+        // Header, nonce and tag around the key.
+        let fixed = 5 + 24 + 16;
+
+        assert_eq!(MAX_CA_KEY_LEN, 16_384);
+        assert_eq!(MIN_SEALED_CA_KEY_LEN, fixed + 1);
+        assert_eq!(MAX_SEALED_CA_KEY_LEN, fixed + 16_384);
+        let one = Zeroizing::new("a".to_owned());
+        assert_eq!(keyring.seal_ca_key("rakitra", &one).unwrap().len(), 46);
+        let biggest = Zeroizing::new("a".repeat(MAX_CA_KEY_LEN));
+        let sealed = keyring.seal_ca_key("rakitra", &biggest).unwrap();
+        assert_eq!(sealed.len(), 16_384 + 45);
+        assert_eq!(*keyring.open_ca_key("rakitra", &sealed).unwrap(), *biggest);
     }
 
     #[test]

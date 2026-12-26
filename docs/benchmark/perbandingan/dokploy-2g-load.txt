@@ -1,0 +1,470 @@
+-- before
+  MemTotal: 2026992 KiB
+  MemAvailable: 1431804 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=103892KiB cpu_ticks=228
+  containerd: rss=52024KiB cpu_ticks=57
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.3MiB / 1.933GiB cpu=0.05%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=200.2MiB / 1.933GiB cpu=1.50%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.508MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=328KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=28.85MiB / 1.933GiB cpu=0.02%
+== minimal (100 rps, 10 conn, 30s) site.lab run 1
+  rps=100 ok=1.0000 p50=0.58ms p95=0.81ms p99=0.90ms status={'200': 3000} errors={'aborted due to deadline': 2}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1426304 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=104684KiB cpu_ticks=243
+  containerd: rss=52024KiB cpu_ticks=59
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=200.2MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.555MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=328KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=35.34MiB / 1.933GiB cpu=0.00%
+== minimal (100 rps, 10 conn, 30s) app.lab run 1
+  rps=100 ok=1.0000 p50=0.68ms p95=0.92ms p99=2.32ms status={'200': 3000} errors={'aborted due to deadline': 9}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1410796 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=104684KiB cpu_ticks=249
+  containerd: rss=52024KiB cpu_ticks=60
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=200.1MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.555MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=344KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=37.18MiB / 1.933GiB cpu=0.60%
+== minimal (100 rps, 10 conn, 30s) site.lab run 2
+  rps=100 ok=1.0000 p50=0.60ms p95=0.82ms p99=0.93ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1425504 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=104684KiB cpu_ticks=264
+  containerd: rss=52024KiB cpu_ticks=61
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.01%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=200.3MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.559MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=340KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=37.16MiB / 1.933GiB cpu=0.00%
+== minimal (100 rps, 10 conn, 30s) app.lab run 2
+  rps=100 ok=1.0000 p50=0.68ms p95=0.91ms p99=2.41ms status={'200': 3000} errors={'aborted due to deadline': 2}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1413216 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=104936KiB cpu_ticks=268
+  containerd: rss=52024KiB cpu_ticks=63
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.02%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=201MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.559MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=340KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=39.39MiB / 1.933GiB cpu=0.00%
+== minimal (100 rps, 10 conn, 30s) site.lab run 3
+  rps=100 ok=1.0000 p50=0.58ms p95=0.83ms p99=0.97ms status={'200': 3000} errors={'aborted due to deadline': 2}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1418500 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=104936KiB cpu_ticks=284
+  containerd: rss=52024KiB cpu_ticks=65
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.3MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=200.7MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.555MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=340KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=39.18MiB / 1.933GiB cpu=0.00%
+== minimal (100 rps, 10 conn, 30s) app.lab run 3
+  rps=100 ok=1.0000 p50=0.66ms p95=0.90ms p99=2.49ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1411016 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=104936KiB cpu_ticks=290
+  containerd: rss=52024KiB cpu_ticks=66
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.3MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=200MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.555MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=344KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=40.89MiB / 1.933GiB cpu=0.00%
+== medium (200 conn, unlimited, 30s) site.lab run 1
+  rps=21888 ok=1.0000 p50=8.18ms p95=18.17ms p99=24.81ms status={'200': 656492} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1313400 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=109716KiB cpu_ticks=944
+  containerd: rss=52024KiB cpu_ticks=69
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=200.8MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.742MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=340KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=124.1MiB / 1.933GiB cpu=0.00%
+== medium (200 conn, unlimited, 30s) app.lab run 1
+  rps=9779 ok=1.0000 p50=12.59ms p95=21.44ms p99=27.15ms status={'200': 293205} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1258772 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=109716KiB cpu_ticks=951
+  containerd: rss=52024KiB cpu_ticks=70
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=201MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.742MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=480KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=188.9MiB / 1.933GiB cpu=0.17%
+== medium (200 conn, unlimited, 30s) site.lab run 2
+  rps=22086 ok=1.0000 p50=7.99ms p95=18.50ms p99=27.15ms status={'200': 662432} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1262208 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=108352KiB cpu_ticks=1607
+  containerd: rss=52024KiB cpu_ticks=71
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=201.1MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.848MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=448KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=178.9MiB / 1.933GiB cpu=0.00%
+== medium (200 conn, unlimited, 30s) app.lab run 2
+  rps=9575 ok=1.0000 p50=12.89ms p95=22.03ms p99=28.32ms status={'200': 287077} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1240352 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=108352KiB cpu_ticks=1613
+  containerd: rss=52008KiB cpu_ticks=73
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=200.7MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.848MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=480KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=205.4MiB / 1.933GiB cpu=0.14%
+== medium (200 conn, unlimited, 30s) site.lab run 3
+  rps=22189 ok=1.0000 p50=8.02ms p95=18.05ms p99=25.37ms status={'200': 665525} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1218588 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=108600KiB cpu_ticks=2322
+  containerd: rss=52008KiB cpu_ticks=75
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=201.1MiB / 1.933GiB cpu=1.60%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.812MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=444KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=195.2MiB / 1.933GiB cpu=0.00%
+== medium (200 conn, unlimited, 30s) app.lab run 3
+  rps=9610 ok=1.0000 p50=12.88ms p95=21.99ms p99=28.18ms status={'200': 288112} errors={'aborted due to deadline': 200}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1221676 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=108600KiB cpu_ticks=2328
+  containerd: rss=52008KiB cpu_ticks=76
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.01%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=201.7MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.812MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=456KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=198MiB / 1.933GiB cpu=0.04%
+== extreme (1000 conn, 30s) site.lab
+  rps=16557 ok=1.0000 p50=59.35ms p95=87.21ms p99=113.92ms status={'200': 495781} errors={'aborted due to deadline': 1000}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1007212 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=110152KiB cpu_ticks=2963
+  containerd: rss=52008KiB cpu_ticks=78
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.02%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=201.1MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=5.27MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=428KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=351.1MiB / 1.933GiB cpu=0.33%
+== extreme (1000 conn, 30s) app.lab
+  rps=7075 ok=0.9988 p50=13.45ms p95=1023.26ms p99=3048.05ms status={'200': 211047} errors={'aborted due to deadline': 1000, 'timeout': 243}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 829460 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=110120KiB cpu_ticks=2969
+  containerd: rss=52008KiB cpu_ticks=80
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=48.12MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=204.7MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=5.797MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=412KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=560.6MiB / 1.933GiB cpu=0.00%
+== extreme (10000 conn, 30s) site.lab
+  rps=36253 ok=0.0239 p50=117.65ms p95=3223.46ms p99=4896.61ms status={'200': 8025, '404': 12906, '500': 68, '502': 4765} errors={'Connection refused (os error 111)': 1024544, 'Connection reset by peer (os error 104)': 82, 'aborted due to deadline': 10000, 'connection closed before message completed': 9365, 'connection error': 7749, 'error writing a body to connection': 43, 'operation was canceled': 528, 'timeout': 10453}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1371272 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=3 failed_units=0
+  dockerd: rss=101152KiB cpu_ticks=3311
+  containerd: rss=28664KiB cpu_ticks=141
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.3MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=125.6MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=3.418MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=352KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=21.91MiB / 1.933GiB cpu=0.00%
+== extreme (10000 conn, 30s) app.lab
+  rps=4647 ok=0.2267 p50=21.46ms p95=2355.31ms p99=3299.60ms status={'200': 30420} errors={'Cannot assign requested address (os error 99)': 24404, 'Connection refused (os error 111)': 63307, 'Connection reset by peer (os error 104)': 468, 'aborted due to deadline': 5364, 'connection closed before message completed': 8261, 'connection error': 866, 'error writing a body to connection': 4, 'operation was canceled': 36, 'timeout': 6403}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1329928 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=5 failed_units=0
+  dockerd: rss=94196KiB cpu_ticks=3622
+  containerd: rss=27868KiB cpu_ticks=266
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.3MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=128.7MiB / 1.933GiB cpu=0.01%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=3.418MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=312KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=24.41MiB / 1.933GiB cpu=0.00%
+== extreme from 40 addresses (1000 conn, 30s) site.lab run 1
+  sources=40 rps=16318 ok=1.0000 p50=60.82ms (median source) p99=108.98ms (worst source) status={'200': 488573} errors={'aborted due to deadline': 1000}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 973056 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=5 failed_units=0
+  dockerd: rss=79380KiB cpu_ticks=4237
+  containerd: rss=31708KiB cpu_ticks=269
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.3MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=136MiB / 1.933GiB cpu=0.01%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.207MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=336KiB / 1.933GiB cpu=0.01%
+container dokploy-traefik mem=359.5MiB / 1.933GiB cpu=0.00%
+== extreme from 40 addresses (1000 conn, 30s) app.lab run 1
+  sources=40 rps=6670 ok=0.9991 p50=14.01ms (median source) p99=7222.72ms (worst source) status={'200': 198942} errors={'aborted due to deadline': 999, 'timeout': 186}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 840864 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=5 failed_units=0
+  dockerd: rss=79380KiB cpu_ticks=4242
+  containerd: rss=31708KiB cpu_ticks=271
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.32MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=136.6MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.203MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=348KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=501.1MiB / 1.933GiB cpu=0.01%
+== extreme from 40 addresses (10000 conn, 30s) site.lab run 1
+  sources=40 rps=22275 ok=0.0109 p50=1699.95ms (median source) p99=8578.29ms (worst source) status={'200': 7182, '404': 8612, '500': 210, '502': 14529} errors={'Connection refused (os error 111)': 597996, 'aborted due to deadline': 10000, 'connection closed before message completed': 8819, 'connection error': 12142, 'timeout': 8822}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1378524 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=8 failed_units=0
+  dockerd: rss=97860KiB cpu_ticks=4563
+  containerd: rss=28308KiB cpu_ticks=315
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.32MiB / 1.933GiB cpu=0.06%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=125.6MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=3.867MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=348KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=22.53MiB / 1.933GiB cpu=0.00%
+== extreme from 40 addresses (10000 conn, 30s) app.lab run 1
+  sources=40 rps=35052 ok=0.0737 p50=18.80ms (median source) p99=5124.95ms (worst source) status={'200': 76755, '404': 29799} errors={'Connection refused (os error 111)': 892514, 'aborted due to deadline': 10000, 'connection closed before message completed': 23425, 'connection error': 10006, 'timeout': 9192, 'error reading a body from connection': 6}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 73820 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=11 failed_units=0
+  dockerd: rss=64800KiB cpu_ticks=4941
+  containerd: rss=23096KiB cpu_ticks=340
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.58MiB / 1.933GiB cpu=0.02%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=126.4MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=3.844MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=436KiB / 1.933GiB cpu=0.19%
+container dokploy-traefik mem=1.204GiB / 1.933GiB cpu=0.21%
+== extreme from 40 addresses (1000 conn, 30s) site.lab run 2
+  sources=40 rps=13652 ok=1.0000 p50=69.28ms (median source) p99=166.61ms (worst source) status={'200': 408607} errors={'aborted due to deadline': 999}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 617560 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=11 failed_units=0
+  dockerd: rss=67376KiB cpu_ticks=5620
+  containerd: rss=25348KiB cpu_ticks=342
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=36.61MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=141.4MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=5.074MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=416KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=692MiB / 1.933GiB cpu=0.00%
+== extreme from 40 addresses (1000 conn, 30s) app.lab run 2
+  sources=40 rps=8152 ok=0.9990 p50=14.03ms (median source) p99=3049.18ms (worst source) status={'200': 243340} errors={'aborted due to deadline': 1000, 'timeout': 238}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 659044 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=11 failed_units=0
+  dockerd: rss=68248KiB cpu_ticks=5627
+  containerd: rss=27088KiB cpu_ticks=343
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=36.61MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=151.8MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=5.074MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=420KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=662.1MiB / 1.933GiB cpu=0.01%
+== extreme from 40 addresses (10000 conn, 30s) site.lab run 2
+  sources=40 rps=21538 ok=0.0152 p50=52.97ms (median source) p99=8843.25ms (worst source) status={'200': 9646, '404': 23317, '502': 3348, '500': 49} errors={'Connection refused (os error 111)': 571966, 'aborted due to deadline': 10000, 'connection closed before message completed': 10724, 'connection error': 9362, 'timeout': 7809}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1342412 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=14 failed_units=0
+  dockerd: rss=59068KiB cpu_ticks=5920
+  containerd: rss=27844KiB cpu_ticks=373
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.3MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=126MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=3.309MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=344KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=22.97MiB / 1.933GiB cpu=0.00%
+== extreme from 40 addresses (10000 conn, 30s) app.lab run 2
+  sources=40 rps=20820 ok=0.0870 p50=22.83ms (median source) p99=6405.67ms (worst source) status={'200': 53460, '404': 15708} errors={'Connection refused (os error 111)': 517064, 'aborted due to deadline': 10000, 'connection closed before message completed': 9812, 'connection error': 8474, 'timeout': 10162, 'error reading a body from connection': 3}
+-- after
+  no snapshot: the server did not answer ssh
+== extreme from 40 addresses (1000 conn, 30s) site.lab run 3
+  sources=40 rps=21253 ok=0.6572 p50=63.98ms (median source) p99=118.30ms (worst source) status={'200': 418404} errors={'Connection refused (os error 111)': 217248, 'aborted due to deadline': 999, 'connection error': 1000}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 994364 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=17 failed_units=0
+  dockerd: rss=83224KiB cpu_ticks=6991
+  containerd: rss=31412KiB cpu_ticks=457
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.32MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=129.5MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.074MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=716KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=322.3MiB / 1.933GiB cpu=0.10%
+== extreme from 40 addresses (1000 conn, 30s) app.lab run 3
+  sources=40 rps=8081 ok=0.9984 p50=13.97ms (median source) p99=2753.60ms (worst source) status={'200': 241077} errors={'aborted due to deadline': 1000, 'timeout': 388}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 778652 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=17 failed_units=0
+  dockerd: rss=79912KiB cpu_ticks=6998
+  containerd: rss=31412KiB cpu_ticks=459
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.32MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=137.6MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.074MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=716KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=556.4MiB / 1.933GiB cpu=0.01%
+== extreme from 40 addresses (10000 conn, 30s) site.lab run 3
+  sources=40 rps=26296 ok=0.0082 p50=54.66ms (median source) p99=7926.37ms (worst source) status={'200': 6425, '404': 45152, '500': 141, '502': 8499} errors={'Connection refused (os error 111)': 693354, 'aborted due to deadline': 9993, 'connection closed before message completed': 8584, 'connection error': 5906, 'timeout': 10946}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 253076 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=19 failed_units=0
+  dockerd: rss=79968KiB cpu_ticks=7295
+  containerd: rss=29824KiB cpu_ticks=480
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=33.56MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=135.1MiB / 1.933GiB cpu=0.01%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.547MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=716KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=844.6MiB / 1.933GiB cpu=80.02%
+== extreme from 40 addresses (10000 conn, 30s) app.lab run 3
+  sources=40 rps=22257 ok=0.0958 p50=23.98ms (median source) p99=6346.21ms (worst source) status={'200': 62992, '404': 22605} errors={'Connection refused (os error 111)': 543164, 'aborted due to deadline': 10000, 'connection closed before message completed': 10776, 'connection error': 7639, 'timeout': 10597, 'error reading a body from connection': 10}
+-- after
+  MemTotal: 2026992 KiB
+  MemAvailable: 1307996 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=22 failed_units=0
+  dockerd: rss=85280KiB cpu_ticks=7585
+  containerd: rss=30716KiB cpu_ticks=506
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.3MiB / 1.933GiB cpu=0.09%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=128.4MiB / 1.933GiB cpu=0.01%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=3.309MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=728KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=22.86MiB / 1.933GiB cpu=0.00%
+== 1 GiB request body to the app
+  status=200 sent=1073741824 seconds=0.290680
+-- after 1 GiB
+  MemTotal: 2026992 KiB
+  MemAvailable: 1301192 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=22 failed_units=0
+  dockerd: rss=76424KiB cpu_ticks=7619
+  containerd: rss=34084KiB cpu_ticks=508
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.32MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=127.4MiB / 1.933GiB cpu=0.03%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=3.309MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=728KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=22.88MiB / 1.933GiB cpu=0.00%
+== slow requests: 2000 connections holding half a header for 60s
+  held 2000
+  an honest request meanwhile: 200
+-- during slow requests
+  MemTotal: 2026992 KiB
+  MemAvailable: 1271396 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=22 failed_units=0
+  dockerd: rss=78548KiB cpu_ticks=7622
+  containerd: rss=34084KiB cpu_ticks=509
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=31.32MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=127.4MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=3.629MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=324KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=71.86MiB / 1.933GiB cpu=0.00%
+  still open after 60s 39
+== recovery after the extremes
+  recovered in .014687950s
+  rps=100 ok=1.0000 p50=0.67ms p95=0.94ms p99=1.55ms status={'200': 1000} errors={'aborted due to deadline': 1}
+-- end
+  MemTotal: 2026992 KiB
+  MemAvailable: 1250760 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=22 failed_units=0
+  dockerd: rss=77988KiB cpu_ticks=7632
+  containerd: rss=34084KiB cpu_ticks=510
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=41.79MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=137.3MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=3.637MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=324KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=77.66MiB / 1.933GiB cpu=0.00%
