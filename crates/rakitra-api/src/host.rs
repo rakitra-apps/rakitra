@@ -9,7 +9,7 @@ use utoipa::openapi::path::{HttpMethod, PathItemBuilder};
 use utoipa::openapi::response::Responses;
 use utoipa::openapi::response::ResponsesBuilder;
 
-use super::{NO_SESSION, emergency, error, operation, with_body};
+use super::{NO_SESSION, emergency, error, json_response, operation, with_body};
 
 /// `POST`: load the firewall, to be undone after 60 seconds unless
 /// confirmed ([`FirewallRequest`]).
@@ -20,6 +20,49 @@ pub const HOST_FIREWALL_CONFIRM_PATH: &str = "/v1/host/firewall/confirm";
 
 /// `POST`: apply one hardening step ([`HardenRequest`]).
 pub const HOST_HARDEN_PATH: &str = "/v1/host/harden";
+
+/// `GET`: whether certificates are ordered ([`AcmeStatus`]). `PUT`: agree
+/// to the CA's terms and order them ([`AcmeRequest`]).
+pub const HOST_ACME_PATH: &str = "/v1/host/acme";
+
+/// Where Let's Encrypt publishes the terms the operator agrees to.
+pub const ACME_TERMS_URL: &str = "https://letsencrypt.org/repository/";
+
+/// The CA that certificates are ordered from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AcmeCaName {
+    /// Let's Encrypt.
+    Production,
+    /// Let's Encrypt's staging CA, whose certificates browsers refuse.
+    Staging,
+    /// Another CA, set with `rakitrad --acme-directory`.
+    Custom,
+}
+
+/// The answer of `GET /v1/host/acme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcmeStatus {
+    /// The CA, when certificates are ordered; nothing when they are not.
+    pub ca: Option<AcmeCaName>,
+    /// Whether `rakitrad` was started with `--acme-terms-agreed`, which
+    /// wins over `PUT`.
+    pub set_by_flag: bool,
+}
+
+/// The body of `PUT /v1/host/acme`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcmeRequest {
+    /// Must be `true`: the operator agrees to the CA's terms.
+    pub terms_agreed: bool,
+    /// Order from the staging CA instead of the production one.
+    #[serde(default)]
+    pub staging: bool,
+    /// A contact address, sent to the CA only.
+    pub email: Option<String>,
+}
 
 /// The body of `POST /v1/host/firewall`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -97,7 +140,38 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
         )),
         "HardenRequest",
     );
+    let acme_status = emergency(operation(
+        "acme_status",
+        "Whether certificates are ordered, and from which CA",
+        Responses::builder()
+            .response("200", json_response("The status", "AcmeStatus"))
+            .response("401", error(NO_SESSION))
+            .response("403", error("Only an owner or root may")),
+    ));
+    let agree = with_body(
+        emergency(operation(
+            "agree_acme",
+            "Agrees to the CA's terms: certificates are ordered from then \
+             on, without a restart",
+            Responses::builder()
+                .response("204", ResponseBuilder::new().description("Agreed").build())
+                .response("401", error(NO_SESSION))
+                .response("403", error("Only an owner or root may"))
+                .response(
+                    "409",
+                    error("rakitrad's flags decide, so this changes nothing"),
+                ),
+        )),
+        "AcmeRequest",
+    );
     paths
+        .path(
+            HOST_ACME_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Get, acme_status)
+                .operation(HttpMethod::Put, agree)
+                .build(),
+        )
         .path(
             HOST_FIREWALL_PATH,
             PathItemBuilder::new()

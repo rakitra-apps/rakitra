@@ -66,8 +66,8 @@ pub use dns::{
 };
 pub use hooks::{GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, MAX_HOOK_BODY_BYTES};
 pub use host::{
-    FirewallRequest, HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH,
-    HardenRequest, HardenStep,
+    ACME_TERMS_URL, AcmeCaName, AcmeRequest, AcmeStatus, FirewallRequest, HOST_ACME_PATH,
+    HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH, HardenRequest, HardenStep,
 };
 pub use logs::{
     APP_LOG_STREAM_PATH, APP_LOGS_PATH, DEFAULT_LOG_LINES, EVENT_STREAM, LogEntryInfo, Logs,
@@ -172,6 +172,7 @@ pub const PATHS: &[&str] = &[
     HEALTH_PATH,
     GITHUB_HOOK_PATH,
     GITLAB_HOOK_PATH,
+    HOST_ACME_PATH,
     HOST_FIREWALL_PATH,
     HOST_FIREWALL_CONFIRM_PATH,
     HOST_HARDEN_PATH,
@@ -943,6 +944,9 @@ impl ErrorCode {
     GitWebhookSecret,
     AuditEventInfo,
     AuditEvents,
+    AcmeCaName,
+    AcmeStatus,
+    AcmeRequest,
     FirewallRequest,
     HardenStep,
     HardenRequest,
@@ -2022,6 +2026,7 @@ mod tests {
                 (HEALTH_PATH.to_owned(), set(&["get"])),
                 (GITHUB_HOOK_PATH.to_owned(), set(&["post"])),
                 (GITLAB_HOOK_PATH.to_owned(), set(&["post"])),
+                (HOST_ACME_PATH.to_owned(), set(&["get", "put"])),
                 (HOST_FIREWALL_PATH.to_owned(), set(&["post"])),
                 (HOST_FIREWALL_CONFIRM_PATH.to_owned(), set(&["post"])),
                 (HOST_HARDEN_PATH.to_owned(), set(&["post"])),
@@ -2126,6 +2131,8 @@ mod tests {
             (HOST_FIREWALL_PATH, "post"),
             (HOST_FIREWALL_CONFIRM_PATH, "post"),
             (HOST_HARDEN_PATH, "post"),
+            (HOST_ACME_PATH, "get"),
+            (HOST_ACME_PATH, "put"),
         ];
         let (mut signed, mut by_root) = (0, 0);
 
@@ -2143,7 +2150,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (56, 10));
+        assert_eq!((signed, by_root), (56, 12));
     }
 
     #[test]
