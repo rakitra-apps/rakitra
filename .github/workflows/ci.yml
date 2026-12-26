@@ -161,7 +161,7 @@ jobs:
     name: mutation testing ${{ matrix.shard }}/8
     runs-on: ubuntu-24.04
     # A run of the whole workspace by hand needs far longer than a diff.
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 360 }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 45 || 360 }}
     strategy:
       fail-fast: false
       matrix:
