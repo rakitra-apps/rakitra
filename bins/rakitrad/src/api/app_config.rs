@@ -48,7 +48,7 @@ pub(super) async fn domains(
             domains: found
                 .iter()
                 .map(|(domain, certificate)| {
-                    domain_info(domain, certificate.as_ref(), app.now(), app.ordering)
+                    domain_info(domain, certificate.as_ref(), app.now(), app.acme.ordering())
                 })
                 .collect(),
         }),
@@ -79,7 +79,7 @@ pub(super) async fn add_domain(
     // A domain just added has no certificate yet.
     respond(
         StatusCode::CREATED,
-        added.map(|added| domain_info(&added, None, app.now(), app.ordering)),
+        added.map(|added| domain_info(&added, None, app.now(), app.acme.ordering())),
     )
 }
 
@@ -134,7 +134,7 @@ fn panel_domain_info(
 ) -> PanelDomain {
     PanelDomain {
         host: domain.host.to_string(),
-        certificate: certificate_info(false, certificate, app.now(), app.ordering),
+        certificate: certificate_info(false, certificate, app.now(), app.acme.ordering()),
     }
 }
 
@@ -153,7 +153,7 @@ pub(super) async fn domain(
     respond(
         StatusCode::OK,
         found.map(|(found, certificate)| {
-            domain_info(&found, certificate.as_ref(), app.now(), app.ordering)
+            domain_info(&found, certificate.as_ref(), app.now(), app.acme.ordering())
         }),
     )
 }
@@ -193,7 +193,7 @@ pub(super) async fn renew_domain(
         &app.database,
         &permit,
         id,
-        app.ordering,
+        app.acme.ordering(),
         now,
         RENEW_BEFORE_MS,
     )
@@ -218,7 +218,7 @@ pub(super) async fn renew_domain(
     }
     answer(
         StatusCode::ACCEPTED,
-        &domain_info(&domain, certificate.as_ref(), now, app.ordering),
+        &domain_info(&domain, certificate.as_ref(), now, app.acme.ordering()),
     )
 }
 

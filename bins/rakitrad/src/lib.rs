@@ -30,6 +30,7 @@ use tracing::{error, info, warn};
 pub mod access;
 pub mod account;
 pub mod acme;
+mod acme_control;
 mod acme_scheduler;
 mod agent;
 mod agent_endpoint;
@@ -183,6 +184,9 @@ struct AcmeSettings {
 
 /// Let's Encrypt's production directory, the default of `--acme-directory`.
 const DEFAULT_ACME_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
+
+/// Let's Encrypt's staging directory, for trying things out.
+const STAGING_ACME_DIRECTORY: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
 
 /// The longest `--acme-directory` or `--acme-email` accepted.
 const MAX_ACME_TEXT: usize = 254;
@@ -615,6 +619,7 @@ async fn serve(
         .await
         .context("registering the main server")?;
     let routes = proxy_routes::RoutesChanged::default();
+    let control = acme_control(config, &database).await?;
     let fleet = fleet::Fleet::new();
     let deployer = Arc::new(
         deploy::Deployer::new(
@@ -649,7 +654,14 @@ async fn serve(
         proxy_routes::PACE,
         proxy_routes::WORKER_WATCH,
     ));
-    let ordering = order_certificates(config, &database, &keys.keyring, &routes, Some(&fleet));
+    let ordering = order_certificates(
+        config,
+        &control,
+        &database,
+        &keys.keyring,
+        &routes,
+        Some(&fleet),
+    );
     let retaining = tokio::spawn(retention::keep(
         database.clone(),
         config.audit_retention,
@@ -684,7 +696,7 @@ async fn serve(
     let app = api::App::new(database, keys.keyring, Arc::new(now_unix_ms))
         .with_deploys(deploys)
         .with_routes(routes)
-        .with_ordering(ordering.is_some());
+        .with_acme(control);
     serve_sockets(app, &bound, panel.as_ref(), shutdown).await;
     // A purge or a rotation batch already handed to the writer still
     // finishes; closing the database waits for it. A batch is one
@@ -860,26 +872,76 @@ async fn stop(task: Option<tokio::task::JoinHandle<()>>) {
     let _ = task.await;
 }
 
-/// Starts ordering and renewing certificates, or says why none is ordered.
-/// One task holds the relay that hands the challenges to the proxy and the
+/// Whether certificates are ordered at start: by the flags, or by the
+/// agreement the database holds.
+async fn acme_control(config: &Config, database: &Database) -> Result<acme_control::AcmeControl> {
+    let consent = database
+        .acme_consent()
+        .await
+        .context("reading the agreement to the CA's terms")?;
+    Ok(acme_control::AcmeControl::new(
+        config.acme.clone(),
+        consent.as_ref(),
+        config.proxy.is_some(),
+    ))
+}
+
+/// Starts ordering and renewing certificates as `control` says, now or as
+/// soon as someone agrees to the CA's terms; `None` without a proxy. One
+/// task holds the relay that hands the challenges to the proxy and the
 /// scheduler that orders; cancelling it stops both.
 fn order_certificates(
     config: &Config,
+    control: &acme_control::AcmeControl,
     database: &Database,
     keyring: &Arc<rakitra_crypto::Keyring>,
     routes: &proxy_routes::RoutesChanged,
     fleet: Option<&Arc<fleet::Fleet>>,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    let Some(acme) = &config.acme else {
-        info!("no --acme-terms-agreed: no certificate is ordered");
+    let Some(proxy) = config.proxy.clone() else {
+        if config.acme.is_some() {
+            warn!(
+                "--acme-terms-agreed without --proxy-uid: no certificate is ordered, since rakitra-proxy answers the CA"
+            );
+        }
         return None;
     };
-    let Some(proxy) = &config.proxy else {
-        warn!(
-            "--acme-terms-agreed without --proxy-uid: no certificate is ordered, since rakitra-proxy answers the CA"
-        );
-        return None;
-    };
+    let mut wanted = control.subscribe();
+    if wanted.borrow().is_none() {
+        info!("no certificate is ordered until the CA's terms are agreed to: rakitra acme enable");
+    }
+    let database = database.clone();
+    let keyring = Arc::clone(keyring);
+    let routes = routes.clone();
+    let fleet = fleet.cloned();
+    Some(tokio::spawn(async move {
+        loop {
+            let current = wanted.borrow_and_update().clone();
+            let changed = match current {
+                None => wanted.changed().await,
+                // A change of the agreement drops the running order; its
+                // challenges leave the proxy by themselves.
+                Some(acme) => tokio::select! {
+                    () = order_from(&acme, &proxy, &database, &keyring, &routes, fleet.as_ref()) => return,
+                    changed = wanted.changed() => changed,
+                },
+            };
+            if changed.is_err() {
+                return;
+            }
+        }
+    }))
+}
+
+/// Orders and renews from the CA of `acme` for as long as it is polled.
+async fn order_from(
+    acme: &AcmeSettings,
+    proxy: &proxy_routes::ProxyLink,
+    database: &Database,
+    keyring: &Arc<rakitra_crypto::Keyring>,
+    routes: &proxy_routes::RoutesChanged,
+    fleet: Option<&Arc<fleet::Fleet>>,
+) {
     info!(
         directory = %acme.directory,
         contact = acme.email.is_some(),
@@ -905,9 +967,7 @@ fn order_certificates(
         clock: acme_scheduler::now_unix_ms,
     };
     let changed = routes.subscribe();
-    Some(tokio::spawn(async move {
-        tokio::join!(keeper, scheduler.run(changed, acme_scheduler::PERIOD));
-    }))
+    tokio::join!(keeper, scheduler.run(changed, acme_scheduler::PERIOD));
 }
 
 /// Starts keeping `proxy`'s route table and certificates in step, or says why it is not.
@@ -1499,7 +1559,24 @@ mod tests {
 
     impl OrderingFixture {
         fn start(&self, config: &Config) -> Option<tokio::task::JoinHandle<()>> {
-            order_certificates(config, &self.database, &self.keyring, &self.routes, None)
+            let control =
+                acme_control::AcmeControl::new(config.acme.clone(), None, config.proxy.is_some());
+            self.start_with(config, &control)
+        }
+
+        fn start_with(
+            &self,
+            config: &Config,
+            control: &acme_control::AcmeControl,
+        ) -> Option<tokio::task::JoinHandle<()>> {
+            order_certificates(
+                config,
+                control,
+                &self.database,
+                &self.keyring,
+                &self.routes,
+                None,
+            )
         }
     }
 
@@ -1517,10 +1594,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nothing_is_ordered_without_the_terms_or_without_a_proxy() {
-        for (acme, proxy) in [(false, true), (true, false), (false, false)] {
+    async fn without_a_proxy_no_task_orders() {
+        for acme in [true, false] {
             let f = ordering_fixture();
-            assert!(f.start(&ordering_config(acme, proxy)).is_none());
+            assert!(f.start(&ordering_config(acme, false)).is_none());
         }
     }
 
@@ -1528,6 +1605,26 @@ mod tests {
     async fn certificates_are_ordered_with_the_terms_and_a_proxy() {
         let f = ordering_fixture();
         let ordering = f.start(&ordering_config(true, true)).unwrap();
+        assert!(!ordering.is_finished());
+        stop(Some(ordering)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agreement_given_later_starts_the_orders_without_a_restart() {
+        let f = ordering_fixture();
+        let config = ordering_config(false, true);
+        let control = acme_control::AcmeControl::new(None, None, true);
+        let ordering = f.start_with(&config, &control).unwrap();
+        tokio::task::yield_now().await;
+        assert!(!control.ordering());
+
+        control.agree(&rakitra_db::AcmeConsent {
+            ca: rakitra_db::AcmeCa::Staging,
+            email: None,
+        });
+        tokio::task::yield_now().await;
+
+        assert!(control.ordering());
         assert!(!ordering.is_finished());
         stop(Some(ordering)).await;
     }
