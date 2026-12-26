@@ -1,40 +1,40 @@
-# 0001 · Satu repository (monorepo), tanpa submodule
+# 0001 · A single repository (monorepo), without submodules
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-09
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner
+- **Status**: Accepted
+- **Date**: 2026-12-09
+- **Proposed by**: project maintainers
+- **Approved by**: owner
 
-## Konteks
+## Context
 
-Rakitra terdiri dari beberapa binary (`rakitrad`, `rakitra-helper`, `rakitra-proxy`, `rakitra-run`, `rakitra`, `rakitra-vpn`), crate bersama, Web UI, situs, installer, dan dokumentasi. Pilihannya: satu repository, atau satu repo pusat yang memuat repo lain sebagai git submodule.
+Rakitra consists of several binaries (`rakitrad`, `rakitra-helper`, `rakitra-proxy`, `rakitra-run`, `rakitra`, `rakitra-vpn`), shared crates, the web UI, the website, the installer and documentation. The choice was between one repository, or a central repository that contains the others as git submodules.
 
-Batasan yang berlaku:
-- Semua binary memakai satu versi dan satu `CHANGELOG.md`.
-- Protokol IPC antar binary harus selalu sinkron dan diuji bersama.
-- Alur kerja memakai Gitflow, dengan review dan persetujuan owner untuk setiap merge.
-- Sebagian besar implementasi dikerjakan Claude Code, yang bekerja paling andal bila seluruh konteks ada di satu tempat.
+The constraints:
+- All binaries share one version and one `CHANGELOG.md`.
+- The IPC protocol between binaries must always stay in sync and be tested together.
+- The workflow uses Gitflow, with review and owner approval for every merge.
+- Most of the implementation is done with an AI coding assistant, which works most reliably when all the context is in one place.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-1. **Monorepo**: satu Cargo workspace + `web/` + `site/` + `docs/` dalam satu repo.
-   - Kelebihan: satu perubahan lintas komponen = satu branch, satu PR, satu review; versi dan changelog tunggal; CI, coverage, dan e2e lintas binary dalam satu pipeline.
-   - Kekurangan: repo lebih besar; CI perlu menjalankan job berdasarkan path yang berubah agar tetap cepat.
-2. **Repo pusat + submodule**: setiap komponen di repo sendiri.
-   - Kelebihan: pemisahan akses per komponen.
-   - Kekurangan: setiap perubahan lintas komponen butuh beberapa PR yang harus di-merge berurutan ditambah commit "bump submodule"; setiap submodule butuh branch Gitflow sendiri; risiko pointer basi, detached HEAD, dan clone tanpa `--recursive`; versi tunggal sulit dijaga.
+1. **Monorepo**: one Cargo workspace plus `web/`, `site/` and `docs/` in one repository.
+   - Pros: a change across components is one branch, one pull request and one review; a single version and changelog; CI, coverage and end to end tests across binaries in one pipeline.
+   - Cons: a bigger repository; CI has to run jobs based on changed paths to stay fast.
+2. **Central repository plus submodules**: each component in its own repository.
+   - Pros: access can be separated per component.
+   - Cons: every change across components needs several pull requests merged in order plus a "bump submodule" commit; each submodule needs its own Gitflow branches; risk of stale pointers, detached HEAD and clones without `--recursive`; a single version is hard to keep.
 
-## Keputusan
+## Decision
 
-**Monorepo, tanpa submodule.**
+**Monorepo, without submodules.**
 
-Repo terpisah hanya untuk hal yang siklus hidupnya memang berbeda, dan berdiri sendiri (bukan submodule):
-- `homebrew-rakitra`: tap Homebrew untuk CLI di macOS (Homebrew mewajibkan repo tersendiri)
-- `rakitra-templates`: katalog aplikasi one-click (Fase 4), diperbarui tanpa menunggu rilis Rakitra
-- Fork privat untuk perbaikan kerentanan sebelum diumumkan (GitHub Security Advisory)
+Separate repositories only exist for things with a genuinely different life cycle, and they stand on their own (not as submodules):
+- `homebrew-rakitra`: the Homebrew tap for the CLI on macOS (Homebrew requires its own repository)
+- `rakitra-templates`: the one click application catalogue (Phase 4), updated without waiting for a Rakitra release
+- A private fork for fixing vulnerabilities before they are announced (GitHub Security Advisory)
 
-## Konsekuensi
+## Consequences
 
-- Struktur repo mengikuti [01-architecture](../01-architecture.md#struktur-repository).
-- CI memakai filter path agar PR yang hanya menyentuh `web/` tidak menjalankan e2e VM, dan sebaliknya. Gate wajib (changelog, lint, test yang relevan, coverage) tetap berjalan.
-- Git submodule tidak boleh ditambahkan tanpa ADR baru yang menggantikan ADR ini.
+- The repository layout follows [01-architecture](../01-architecture.md#repository-layout).
+- CI uses path filters so a pull request that only touches `web/` does not run VM tests, and the other way round. Required gates (changelog, lint, relevant tests, coverage) still run.
+- Git submodules may not be added without a new ADR that supersedes this one.

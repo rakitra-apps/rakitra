@@ -1,127 +1,127 @@
-# 0002 · Format wire IPC: JSON dengan length prefix
+# 0002 · IPC wire format: length prefixed JSON
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-09
-- **Pengusul**: Claude Code (format dipilih owner saat perencanaan Fase 0)
-- **Disetujui oleh**: owner, 2026-12-09
+- **Status**: Accepted
+- **Date**: 2026-12-09
+- **Proposed by**: project maintainers (format chosen by the owner while planning Phase 0)
+- **Approved by**: owner, 2026-12-09
 
-## Konteks
+## Context
 
-Binary Rakitra saling berbicara lewat Unix domain socket ([01-architecture](../01-architecture.md#komunikasi-antar-binary)):
+Rakitra binaries talk to each other over Unix domain sockets ([01-architecture](../01-architecture.md#communication-between-binaries)):
 
-- `rakitrad` ke `rakitra-helper`, yang berjalan sebagai root;
-- `rakitrad` ke `rakitra-proxy`.
+- `rakitrad` to `rakitra-helper`, which runs as root;
+- `rakitrad` to `rakitra-proxy`.
 
-Jalur ke helper adalah batas privilege terpenting di sistem. Karena itu formatnya harus memenuhi syarat berikut:
+The path to the helper is the most important privilege boundary in the system. So the format has to be:
 
-- **Ketat**: setiap pesan di-parse menjadi enum Rust bertipe, dan field yang tidak dikenal ditolak.
-- **Terbatas**: penerima tahu ukuran pesan sebelum membacanya, sehingga peer tidak bisa membuatnya menahan memori tanpa batas. Ini penting karena anggaran RAM helper ≤ 3 MB.
-- **Berversi**: binary dengan versi protokol berbeda, misalnya saat upgrade bertahap, harus menolak dengan error yang jelas. Salah tafsir tidak boleh terjadi.
-- **Mudah diperiksa**: pesan bisa dibaca saat debugging dan di-fuzz.
-- **Hemat dependensi**: hanya `serde` dan `serde_json`, yang memang sudah dipakai di tempat lain.
+- **Strict**: every message is parsed into a typed Rust enum, and unknown fields are rejected.
+- **Bounded**: the receiver knows the size of a message before reading it, so a peer cannot make it hold unlimited memory. This matters because the helper's RAM budget is at most 3 MB.
+- **Versioned**: binaries with different protocol versions, for example during a staggered upgrade, must refuse with a clear error. Misinterpretation must not happen.
+- **Easy to inspect**: messages can be read while debugging, and fuzzed.
+- **Light on dependencies**: only `serde` and `serde_json`, which are already used elsewhere.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-1. **JSON dengan length prefix u32**: panjang payload dalam 4 byte big-endian, lalu satu objek JSON.
-   - Kelebihan: bisa dibaca manusia; ukuran diketahui sebelum dibaca; parser `serde_json` sudah teruji dan punya batas kedalaman (128).
-   - Kekurangan: lebih besar dan sedikit lebih lambat daripada format biner. Pesan IPC kecil dan jarang, jadi ini tidak berpengaruh.
-2. **Format biner (`postcard`/`bincode`)**:
-   - Kelebihan: kecil dan cepat.
-   - Kekurangan:
-     - Tidak menyimpan nama field. Perubahan urutan field atau varian bisa terbaca diam-diam sebagai pesan lain kalau versi tidak dicek.
-     - Sulit dibaca saat debugging.
-     - Menambah dependensi.
-3. **JSON per baris (NDJSON)**:
-   - Kelebihan: sederhana.
-   - Kekurangan: ukuran pesan baru diketahui setelah ketemu newline, sehingga penerima harus menampung data tanpa tahu batasnya.
-4. **HTTP di atas UDS**:
-   - Kelebihan: sudah familiar.
-   - Kekurangan: parser HTTP dan dependensi `hyper` di helper terlalu berat untuk anggaran 3 MB. Permukaan serangannya juga lebih luas dari yang dibutuhkan.
-5. **Protobuf / Cap'n Proto**:
-   - Kelebihan: evolusi skema yang matang.
-   - Kekurangan: butuh codegen dan dependensi tambahan. Fitur evolusinya juga tidak terpakai, karena semua binary dirilis bersama dari satu repo ([ADR 0001](0001-monorepo.md)).
+1. **JSON with a u32 length prefix**: the payload length in 4 big endian bytes, then one JSON object.
+   - Pros: human readable; size known before reading; the `serde_json` parser is well tested and has a depth limit (128).
+   - Cons: larger and slightly slower than a binary format. IPC messages are small and rare, so this does not matter.
+2. **Binary format (`postcard`/`bincode`)**:
+   - Pros: small and fast.
+   - Cons:
+     - Field names are not stored. A change in field or variant order can silently be read as another message if the version is not checked.
+     - Hard to read while debugging.
+     - Adds a dependency.
+3. **One JSON object per line (NDJSON)**:
+   - Pros: simple.
+   - Cons: the message size is only known when a newline appears, so the receiver must buffer data without knowing the limit.
+4. **HTTP over a Unix socket**:
+   - Pros: familiar.
+   - Cons: an HTTP parser and the `hyper` dependency in the helper are too heavy for a 3 MB budget. The attack surface is also larger than needed.
+5. **Protobuf or Cap'n Proto**:
+   - Pros: mature schema evolution.
+   - Cons: needs code generation and extra dependencies. The evolution features go unused, because all binaries are released together from one repository ([ADR 0001](0001-monorepo.md)).
 
-## Keputusan
+## Decision
 
-Pilihan 1, dengan aturan berikut. Implementasinya ada di `crates/rakitra-ipc`.
+Option 1, with the rules below. The implementation is in `crates/rakitra-ipc`.
 
-**Transport dan koneksi**
+**Transport and connections**
 - Unix domain socket (`SOCK_STREAM`).
-- Satu koneksi membawa tepat satu request dan satu response, lalu ditutup. Tidak ada multiplexing dan tidak ada koneksi yang menunggu request berikutnya. Membuka koneksi UDS itu murah, sedangkan aturan ini menghapus dua masalah sekaligus: koneksi idle, dan stream yang posisinya tidak jelas setelah error.
+- One connection carries exactly one request and one response, then closes. There is no multiplexing and no connection waiting for a next request. Opening a Unix socket connection is cheap, and this rule removes two problems at once: idle connections, and streams whose position is unclear after an error.
 
-**Frame**
-- Panjang payload `u32` big-endian, diikuti payload sepanjang itu.
-- Setiap link menetapkan batasnya sendiri lewat `Limits`: panjang maksimum frame (1 byte sampai paling banyak 1 MiB) dan batas waktu. Helper memakai batas kecil (puluhan KiB) agar muat di anggaran RAM 3 MB.
-- Panjang 0 atau di atas batas ditolak **sebelum** payload dibaca atau memori dialokasikan.
-- Pengirim berhenti meng-encode begitu payload melewati batas, sehingga pesan yang terlalu besar tidak pernah memenuhi memori.
-- Memori per koneksi di penerima: payload (paling banyak sebesar batas link) ditambah nilai hasil decode-nya, yang bisa lebih besar dari JSON-nya. Server membatasi jumlah koneksi yang dilayani bersamaan.
+**Frames**
+- A big endian `u32` payload length followed by a payload of that length.
+- Each link sets its own limits through `Limits`: the maximum frame length (1 byte to at most 1 MiB) and a deadline. The helper uses a small limit (tens of KiB) to fit in its 3 MB RAM budget.
+- A length of 0 or above the limit is rejected **before** the payload is read or memory allocated.
+- The sender stops encoding once the payload passes the limit, so an oversized message never fills memory.
+- Memory per connection at the receiver: the payload (at most the link limit) plus its decoded value, which can be larger than the JSON. The server limits how many connections it serves at once.
 
 **Payload**
-- Satu objek JSON UTF-8, salah satu dari dua bentuk:
-  - pesan: `{"v":1,"id":"<UUIDv7>","body":<pesan>}`;
-  - penolakan: `{"v":1,"rejected":"version_mismatch" | "invalid_frame" | "invalid_message"}`.
-- Kedua bentuk memakai `deny_unknown_fields`. Payload yang bukan objek ditolak, termasuk bentuk array yang sebenarnya juga diterima `serde`.
-- `Envelope` tidak punya `Deserialize` publik. Satu-satunya jalan masuk adalah `Envelope::from_payload`, yang mengecek versi lebih dulu.
+- One UTF-8 JSON object, in one of two shapes:
+  - message: `{"v":1,"id":"<UUIDv7>","body":<message>}`;
+  - rejection: `{"v":1,"rejected":"version_mismatch" | "invalid_frame" | "invalid_message"}`.
+- Both shapes use `deny_unknown_fields`. A payload that is not an object is rejected, including the array form that `serde` would also accept.
+- `Envelope` has no public `Deserialize`. The only way in is `Envelope::from_payload`, which checks the version first.
 
-**Versi**
-- `v` (`u16`) adalah satu-satunya field yang dijamin ada di semua versi protokol. Penerima membaca `v` lebih dulu dan mengabaikan sisa payload. Kalau nilainya berbeda dari versinya sendiri, penerima melaporkan `VersionMismatch { ours, theirs }`, bukan error parsing.
-- Setiap perubahan pada envelope atau pada tipe pesan mana pun (field, varian, atau tipe baru) menaikkan `PROTOCOL_VERSION`.
-  - Aturan ini berlaku sejak rilis pertama (v0.1.0). Sebelum itu tidak ada binary terpasang yang bisa salah tafsir, jadi pesan yang ditambahkan selama fase 0 (misalnya `rakitra_ipc::helper`) tetap masuk versi `1`. Perjelasan ini disetujui owner pada 2026-12-10.
-- Tidak ada negosiasi: kedua sisi harus memakai versi yang sama persis.
+**Versions**
+- `v` (`u16`) is the only field guaranteed to exist in every protocol version. The receiver reads `v` first and ignores the rest of the payload. If it differs from its own version, it reports `VersionMismatch { ours, theirs }`, not a parse error.
+- Every change to the envelope or to any message type (field, variant or new type) increments `PROTOCOL_VERSION`.
+  - This rule applies from the first release (v0.1.0). Before it there is no installed binary that could misinterpret anything, so messages added during Phase 0 (for example `rakitra_ipc::helper`) stay in version `1`. This clarification was approved by the owner on 2026-12-10.
+- There is no negotiation: both sides must use exactly the same version.
 
-**Penolakan**
-- Server yang gagal menerima pesan karena isinya (versi lain, frame kosong atau terlalu besar, pesan tidak valid) membalas dengan frame penolakan dalam versinya sendiri, lalu menutup koneksi. `Rejection::for_error` menentukan balasannya.
-- Masalah koneksi (tertutup, timeout, error socket) tidak dibalas.
-- Klien juga membaca `v` lebih dulu. Klien dengan versi lain melihat `VersionMismatch`, sedangkan klien dengan versi yang sama melihat `Rejected { reason }`. Kedua sisi mendapat error yang jelas.
+**Rejections**
+- A server that fails to accept a message because of its content (another version, an empty or oversized frame, an invalid message) replies with a rejection frame in its own version, then closes the connection. `Rejection::for_error` decides the reply.
+- Connection problems (closed, timeout, socket error) get no reply.
+- The client also reads `v` first. A client with another version sees `VersionMismatch`, while one with the same version sees `Rejected { reason }`. Both sides get a clear error.
 
-**ID request**
-- `id` adalah `RequestId` dari `rakitra-core`. Response membawa `id` yang sama, sehingga log `rakitrad` dan helper bisa dihubungkan. Penolakan tidak membawa `id`, karena request yang ditolak belum tentu terbaca.
+**Request ID**
+- `id` is a `RequestId` from `rakitra-core`. The response carries the same `id`, so `rakitrad` and helper logs can be linked. A rejection carries no `id`, because the rejected request may never have been readable.
 
-**Aturan untuk tipe pesan**
+**Rules for message types**
 
-Envelope sudah ketat. Tipe pesan di dalamnya ditulis oleh crate lain dan harus mengikuti aturan ini, karena perilaku bawaan `serde` lebih longgar:
-- Enum pesan memakai representasi bawaan `serde` (externally tagged) dengan `rename_all = "snake_case"`, misalnya `"ping"` atau `{"write_unit":{…}}`. Setiap struct dan enum memakai `deny_unknown_fields`.
-- Field `Option` tetap wajib ditulis (boleh `null`): pakai `#[serde(deserialize_with = "Option::deserialize")]`. Tanpa itu, field yang tidak ada diam-diam menjadi `None`.
-- Map (`HashMap`, `BTreeMap`) tidak dipakai di pesan ke helper. Kalau sangat perlu, pakai deserializer yang menolak key ganda, karena bawaan `serde_json` memakai nilai terakhir.
-- String yang diteruskan ke sistem operasi (path, nama user, argumen) dibungkus newtype yang memvalidasi isinya dan menolak byte NUL.
-- `serde` juga menerima struct di dalam pesan dalam bentuk array (`["hi"]` untuk `{"text":"hi"}`). Ini tidak melanggar tipe dan tidak dianggap celah, tetapi validasi tidak boleh bergantung pada nama field.
-- Secret di dalam pesan dibungkus `SecretString`/`SecretBox`, karena `Debug` milik `Envelope` mencetak isi pesan.
+The envelope is already strict. The message types inside it are written by other crates and must follow these rules, because the default behaviour of `serde` is looser:
+- Message enums use the default `serde` representation (externally tagged) with `rename_all = "snake_case"`, for example `"ping"` or `{"write_unit":{…}}`. Every struct and enum uses `deny_unknown_fields`.
+- An `Option` field must still be written (it may be `null`): use `#[serde(deserialize_with = "Option::deserialize")]`. Without it a missing field silently becomes `None`.
+- Maps (`HashMap`, `BTreeMap`) are not used in messages to the helper. If really needed, use a deserializer that rejects duplicate keys, because `serde_json` by default keeps the last value.
+- Strings passed on to the operating system (paths, user names, arguments) are wrapped in newtypes that validate their content and reject NUL bytes.
+- `serde` also accepts a struct inside a message as an array (`["hi"]` for `{"text":"hi"}`). This does not break types and is not considered a hole, but validation may not depend on field names.
+- Secrets inside messages are wrapped in `SecretString` or `SecretBox`, because the `Debug` of `Envelope` prints the message content.
 
 **Peer**
-- Kedua sisi memeriksa UID lawan lewat `require_peer_uid` (`SO_PEERCRED`) sebelum membaca atau menulis apa pun:
-  - di `helper.sock`, server hanya menerima UID `rakitrad`, dan `rakitrad` hanya bicara ke server ber-UID 0;
-  - di `proxy.sock`, `rakitrad` hanya bicara ke server ber-UID `rakitra-proxy`.
-- Cek di sisi klien mencegah `rakitrad` mengirim data sensitif ke proses lain yang kebetulan memakai path socket yang sama.
+- Both sides check the other's UID with `require_peer_uid` (`SO_PEERCRED`) before reading or writing anything:
+  - on `helper.sock`, the server accepts only the `rakitrad` UID, and `rakitrad` only talks to a server with UID 0;
+  - on `proxy.sock`, `rakitrad` only talks to a server with the `rakitra-proxy` UID.
+- The check on the client side stops `rakitrad` from sending sensitive data to another process that happens to use the same socket path.
 
-**Batas waktu**
-- Setiap baca dan tulis frame punya batas waktu yang mencakup seluruh frame: dari menunggu byte pertama sampai byte terakhir. Peer yang mengirim pelan-pelan tidak bisa menahan koneksi melewati batas itu.
-- Karena satu koneksi hanya membawa satu request, tidak ada waktu idle yang perlu dibedakan. Batas waktu klien untuk menunggu response ditentukan per panggilan, sesuai lamanya operasi.
+**Deadlines**
+- Every frame read and write has a deadline covering the whole frame: from waiting for the first byte to the last byte. A slow sending peer cannot hold the connection past it.
+- Because one connection carries one request, there is no idle time to distinguish. The client's deadline for waiting on a response is set per call, matching the length of the operation.
 
 **Cancel safety**
-- Fungsi baca dan tulis tidak cancel-safe. Setelah error, timeout, atau future yang dibatalkan, posisi di stream tidak diketahui, sehingga koneksi harus ditutup.
+- The read and write functions are not cancel safe. After an error, timeout or cancelled future, the position in the stream is unknown, so the connection must be closed.
 
-**Error**
-- Error parsing hanya menyimpan posisi (baris dan kolom), bukan pesan asli `serde_json`. Pesan asli bisa mengutip nilai dari payload, dan payload bisa berisi secret yang lalu masuk ke log.
+**Errors**
+- A parse error only keeps the position (line and column), not the original `serde_json` message. The original message can quote values from the payload, and the payload can hold secrets that would end up in the log.
 
-## Konsekuensi
+## Consequences
 
-- **Lebih mudah**:
-  - Pesan bisa dilihat dan dibuat dengan tangan untuk debugging.
-  - Ketidakcocokan versi selalu terdeteksi dengan pesan yang jelas di kedua sisi.
-  - Memori per koneksi dibatasi oleh batas frame link itu.
-- **Lebih sulit**:
-  - Payload biner (misalnya isi file) harus di-encode, misalnya base64, dan tetap di bawah batas link. Data yang lebih besar dikirim lewat file di direktori yang hak aksesnya dibatasi, dan pesan IPC hanya membawa path-nya. Kebutuhan seperti ini dibahas di ADR tersendiri.
-  - Perubahan kecil pada pesan mana pun menaikkan versi, sehingga upgrade bertahap antar binary harus dilakukan bersamaan.
-  - Penulis tipe pesan harus mengikuti aturan di atas, karena `serde` tidak menegakkannya sendiri.
-- **Dokumen**:
-  - [01-architecture](../01-architecture.md#komunikasi-antar-binary) merujuk ADR ini.
-  - [ADR README](README.md) mendaftarkannya.
-- **Test dan CI**:
-  - `rakitra-ipc` mengetes:
-    - batas frame (0, 1, batas link, batas + 1, `u32::MAX`);
-    - koneksi tertutup di setiap posisi byte;
-    - timeout untuk peer yang diam, berhenti di tengah, atau mengirim sedikit demi sedikit;
-    - ketidakcocokan versi, penolakan, field tak dikenal, key ganda, nesting sangat dalam, angka dalam berbagai penulisan, dan UTF-8 tidak valid;
-    - pengecekan UID peer.
-  - Target fuzz `ipc_envelope` dan `ipc_frame` ada di `fuzz/`.
-  - Mutation testing mingguan untuk seluruh crate dengan target 100 % ([testing](../dev/testing.md#mutation-testing)).
+- **Easier**:
+  - Messages can be read and written by hand for debugging.
+  - A version mismatch is always detected, with a clear message on both sides.
+  - Memory per connection is bounded by that link's frame limit.
+- **Harder**:
+  - Binary payloads (for example file content) have to be encoded, for example as base64, and stay under the link limit. Larger data is sent through a file in a directory with restricted access, and the IPC message only carries its path. Such needs are covered in their own ADR.
+  - A small change to any message increments the version, so upgrades of the binaries must happen together.
+  - Authors of message types must follow the rules above, because `serde` does not enforce them itself.
+- **Documents**:
+  - [01-architecture](../01-architecture.md#communication-between-binaries) refers to this ADR.
+  - The [ADR index](README.md) lists it.
+- **Tests and CI**:
+  - `rakitra-ipc` tests:
+    - frame limits (0, 1, the link limit, limit + 1, `u32::MAX`);
+    - the connection closing at every byte position;
+    - timeouts for a peer that stays silent, stops midway or sends a little at a time;
+    - version mismatch, rejections, unknown fields, duplicate keys, very deep nesting, numbers written in various ways and invalid UTF-8;
+    - the peer UID check.
+  - Fuzz targets `ipc_envelope` and `ipc_frame` are in `fuzz/`.
+  - Weekly mutation testing of the whole crate with a target of 100% ([testing](../dev/testing.md#mutation-testing)).
