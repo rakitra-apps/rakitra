@@ -120,3 +120,12 @@ Approved on 2026-12-27.
 | K16 | Changing the image (step 1.3) | `deploy --image` takes a new image and saves it on the app |
 | K17 | Persistent volumes (step 1.3) | Deferred to 1.5 |
 | K18 | Running tests | CI, system tests, gates, fuzzing, mutation runs and reviews run only when Phase 2 is about to be released. Until then a step runs `cargo fmt` and `cargo check` |
+| K19 | Dockerfile source (step 1.4) | A container app without an image is built from its source (upload or Git) |
+| K20 | Dockerfile builds (step 1.4) | `podman build` as `rk-<app>` in a transient unit with the limits of a native build; internet allowed, host loopback closed; stopped when the app's storage passes 5 GiB or the disk runs short |
+| K21 | `rakitra.toml` (step 1.4) | Only `[container] dockerfile`; relaxing the sandbox stays in the API and CLI |
+| K22 | YAML parser (step 1.5) | `saphyr-parser`, if its licence and advisories pass; anchors, aliases, tags and unknown keys refused |
+| K23 | Compose network (step 1.5) | One Podman pod per Compose app, so services talk over the pod's loopback |
+| K24 | Volumes (step 1.5) | Named volumes per app, removed with the app after a confirmation that says so. An app with a volume deploys by stop then start |
+| K25 | Docker (step 1.6) | Containers run as the IDs of `rk-<app>`, with `--cap-drop=all` and a network per app, without an opt out. Images and Dockerfiles only. Rakitra neither installs nor configures Docker |
+| K26 | Workers, Alpine, installer (step 1.7) | Workers build and run with the same helper; Alpine gets a container mode without `no_new_privs`; the installer adds the Podman packages with `--containers` |
+| K27 | Spikes | Measurements in VMs before the formats of 1.4 to 1.7 are fixed are allowed; they are not test runs |
