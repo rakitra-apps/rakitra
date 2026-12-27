@@ -29,6 +29,7 @@ pub mod exec;
 pub mod guest;
 pub mod image;
 pub mod isolation;
+pub mod managed;
 pub mod mirror;
 pub mod panel;
 pub mod smoke;
@@ -127,6 +128,9 @@ pub enum Error {
     /// The `connections` scenario failed.
     #[error(transparent)]
     Connections(#[from] connections::ConnectionsError),
+    /// The `managed` scenario failed.
+    #[error(transparent)]
+    Managed(#[from] managed::ManagedError),
     /// The guest's package mirror cannot be made.
     #[error(transparent)]
     Mirror(#[from] mirror::MirrorError),
@@ -480,6 +484,10 @@ fn scenarios(
                 let _ = writeln!(out, "{name}: {line}");
             }
             let _ = writeln!(out, "{name}: connections passed");
+            for line in managed::run(vm)? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: managed passed");
         }
         // Last: it replaces the test daemons with the installed services.
         if let Some(packaging) = &request.packaging {
@@ -993,6 +1001,7 @@ mod tests {
         let mut issued = false;
         let mut removed = false;
         let (mut strict, mut deleted) = (false, false);
+        let mut managed = managed::tests::Fake::default();
         let mut panel = PanelState::default();
         FakeRunner::new(move |cmd: &Cmd| {
             let program = cmd
@@ -1068,6 +1077,8 @@ mod tests {
                         } else {
                             "404\nnot found\n"
                         })
+                    } else if let Some(answer) = managed::tests::answers(&line, &mut managed) {
+                        answer
                     } else if let Some(answer) =
                         connections::tests::answers(&line, &mut strict, &mut deleted)
                     {
@@ -1168,7 +1179,7 @@ mod tests {
             ),
             "{out}"
         );
-        assert!(out.ends_with("debian-12: connections passed\n"), "{out}");
+        assert!(out.ends_with("debian-12: managed passed\n"), "{out}");
         assert!(s.dir.path().join("logs/debian-12/session.log").exists());
         let runs: Vec<_> = fs::read_dir(s.dir.path().join("runs")).unwrap().collect();
         assert!(

@@ -129,6 +129,8 @@ Code that needs a real system (init system, nftables, cgroups, Linux users, root
   - `smoke`: the platform minimum (kernel 5.15 or newer, init system, cgroup v2) and that the release binaries run;
   - `deploy` (systemd images): the daemons are installed as the installer does, an app is deployed through the CLI and then reached through `rakitra-proxy` on its domain;
   - `containers` (systemd images): Podman is installed from a local apt mirror, then a container app is deployed from a registry inside the VM, redeployed and rolled back without a failed request, checked against the host's loopback, and the memory of each unit is reported;
+  - `connections` (systemd images): a strict native, Podman and Docker app each reach their declared connection and nothing else of the server;
+  - `managed` (systemd images): the levels of server management are kept, and for Docker and Podman a container with a volume, a network, a secret and a config, and a stack, are created, used and removed. The value of the secret must be nowhere but in the container. The services of the system are controlled at `full`;
   - `acme` (systemd images): `rakitrad` orders a certificate from Pebble (HTTP-01 and TLS-ALPN-01), the proxy redirects HTTP to HTTPS, and an early renewal is refused. The host downloads Pebble with a pinned hash and sends it into the VM, which stays without network.
   - `units` (systemd images, last): the real installer runs, then the helper, proxy and rakitrad must serve under the shipped units without ever being restarted;
   - `alpine` (OpenRC image): the host prepares a local apk mirror in the VM (index and packages from the Alpine release, signatures checked by `apk` in the VM), so the installer's `apk add` runs without network.

@@ -24,7 +24,7 @@
 //! All are std only, so the image needs neither curl nor a toolchain.
 
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
@@ -331,7 +331,7 @@ pub fn answer(stream: &mut (impl Read + Write), body: &str) -> io::Result<()> {
     respond(stream, body)
 }
 
-/// What `GET /reach/IP:PORT` answers; `None` for any other target.
+/// What `GET /reach/HOST:PORT` answers; `None` for any other target.
 fn reach(target: &str) -> Option<String> {
     let target = target.strip_prefix("/reach/")?;
     // A connection is named by the variable Rakitra sets for it.
@@ -340,7 +340,8 @@ fn reach(target: &str) -> Option<String> {
     } else {
         target.to_owned()
     };
-    let addr: SocketAddr = target.parse().ok()?;
+    // A name, such as a service of a stack, is resolved first.
+    let addr = target.to_socket_addrs().ok()?.next()?;
     let open = TcpStream::connect_timeout(&addr, IO_TIMEOUT).is_ok();
     Some(format!("{}\n", if open { "open" } else { "closed" }))
 }
