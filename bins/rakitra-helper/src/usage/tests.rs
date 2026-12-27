@@ -53,3 +53,46 @@ fn the_instances_of_one_app_are_added_up() {
     let none = measure(&dir.path().join("missing"), "web--").unwrap();
     assert_eq!(none.instances, 0);
 }
+
+#[tokio::test]
+async fn a_proc_that_cannot_be_understood_measures_nothing() {
+    let good = [
+        ("loadavg", "0.10 0.20 0.30 1/2 3\n"),
+        ("meminfo", "MemTotal: 4 kB\nMemAvailable: 2 kB\n"),
+        ("uptime", "60.00 1.00\n"),
+    ];
+    for (name, bad) in [
+        ("loadavg", "1.x 2.0 3.0\n"),
+        ("loadavg", "x.1 2.0 3.0\n"),
+        ("loadavg", "4294968.0 2.0 3.0\n"),
+        ("meminfo", "MemTotal: x kB\n"),
+        ("meminfo", "MemTotal: 4 kB\n"),
+        ("uptime", "soon\n"),
+    ] {
+        let fixture = Fixture::new();
+        let proc = &fixture.system.paths.proc;
+        std::fs::create_dir_all(proc).unwrap();
+        std::fs::create_dir_all(&fixture.system.paths.apps).unwrap();
+        for (file, text) in good {
+            std::fs::write(proc.join(file), text).unwrap();
+        }
+        std::fs::write(proc.join(name), bad).unwrap();
+
+        let measured = host(&fixture.system).await;
+
+        assert_eq!(measured.unwrap_err().reason, HelperFailure::Io, "{bad:?}");
+    }
+    let fixture = Fixture::new();
+    assert!(host(&fixture.system).await.is_err(), "no meminfo");
+}
+
+#[test]
+fn a_cgroup_that_is_not_a_directory_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+
+    let measured = measure(&file, "web--");
+
+    assert_eq!(measured.unwrap_err().reason, HelperFailure::Io);
+}

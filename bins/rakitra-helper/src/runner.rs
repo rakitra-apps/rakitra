@@ -981,6 +981,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_missing_program_cannot_start_however_it_is_run() {
+        while_forking(async {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("build.log");
+            std::fs::write(&log, "").unwrap();
+            let real = runner(RUN_TIMEOUT);
+            let missing = SystemCommand::new("/nonexistent", ["x"]);
+            let fine = SystemCommand::new("/usr/bin/true", ["x"]);
+            let limits = OutputLimits {
+                line: 1024,
+                total: 1024,
+            };
+            let terminal = std::fs::File::open("/dev/null").unwrap();
+
+            let failed = [
+                real.record(&missing, &log).await,
+                real.record(&fine, &dir.path().join("none/build.log")).await,
+                real.pipe(&missing, &fine).await,
+                real.pipe(&fine, &missing).await,
+                real.read_lines(&missing, limits, |_| ControlFlow::Continue(()))
+                    .await,
+                real.attach(&missing, terminal.into()).map(drop),
+            ];
+
+            for outcome in failed {
+                assert!(matches!(outcome, Err(RunError::Spawn(_))), "{outcome:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_pipe_fails_when_either_side_does() {
+        while_forking(async {
+            let real = runner(RUN_TIMEOUT);
+            let fine = SystemCommand::new("/usr/bin/true", ["x"]);
+            let fails = SystemCommand::new("/usr/bin/false", ["x"]);
+            let slow =
+                SystemCommand::new("/usr/bin/sleep", ["5"]).with_timeout(Duration::from_millis(50));
+
+            real.pipe(&fine, &fine).await.unwrap();
+            for (from, to) in [(&fails, &fine), (&fine, &fails)] {
+                let outcome = real.pipe(from, to).await;
+                assert!(matches!(outcome, Err(RunError::Exit(Some(1)))));
+            }
+            let outcome = real.pipe(&slow, &fine).await;
+            assert!(matches!(outcome, Err(RunError::TimedOut)), "{outcome:?}");
+        });
+    }
+
+    #[test]
+    fn a_recorded_program_is_bound_by_its_time_and_its_status() {
+        while_forking(async {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("build.log");
+            std::fs::write(&log, "").unwrap();
+            let real = runner(RUN_TIMEOUT);
+            let fine = SystemCommand::new("/usr/bin/true", ["x"]);
+            let slow =
+                SystemCommand::new("/usr/bin/sleep", ["5"]).with_timeout(Duration::from_millis(50));
+
+            real.record(&fine, &log).await.unwrap();
+            let outcome = real.record(&slow, &log).await;
+
+            assert!(matches!(outcome, Err(RunError::TimedOut)), "{outcome:?}");
+        });
+    }
+
+    #[test]
     fn a_missing_program_cannot_start() {
         while_forking(async {
             let command = SystemCommand::new("/nonexistent/rakitra-test", Vec::<OsString>::new());

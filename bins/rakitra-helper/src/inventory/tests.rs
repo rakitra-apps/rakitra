@@ -437,3 +437,24 @@ async fn a_level_that_cannot_be_written_is_not_said_to_be_lowered() {
         assert_eq!(lowered.unwrap_err().reason, HelperFailure::Io);
     }
 }
+
+#[test]
+fn a_line_that_is_short_of_a_field_is_no_entry() {
+    for (kind, full) in [
+        (ResourceKind::Containers, "i\tn\tm\ts\tt\tp\tl"),
+        (ResourceKind::Images, "i\tr\tt\ts"),
+        (ResourceKind::Volumes, "n\td\tl"),
+        (ResourceKind::Networks, "i\tn\td\tl"),
+        (ResourceKind::DiskUse, "k\t1\t1\ts\tr"),
+    ] {
+        assert!(docker_item(kind, full).is_some(), "{kind:?}");
+        let fields: Vec<&str> = full.split('\t').collect();
+        for short in 1..fields.len() {
+            let line = fields[..short].join("\t");
+            assert_eq!(docker_item(kind, &line), None, "{kind:?} {line:?}");
+        }
+    }
+    assert_eq!(docker_item(ResourceKind::Pods, "a"), None);
+    assert_eq!(docker_item(ResourceKind::DiskUse, "k\tx\t1\ts\tr"), None);
+    assert_eq!(docker_item(ResourceKind::DiskUse, "k\t1\tx\ts\tr"), None);
+}
