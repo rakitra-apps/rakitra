@@ -50,6 +50,10 @@ async fn ask(
     ask_within(app, server, request, WORKER_TIMEOUT).await
 }
 
+/// How long after the helper's answer is due the request still has, to audit
+/// and answer.
+const ANSWER_MARGIN: Duration = Duration::from_secs(10);
+
 /// [`ask`], waiting `timeout` for a worker.
 async fn ask_within(
     app: &App,
@@ -57,6 +61,8 @@ async fn ask_within(
     request: HelperRequest,
     timeout: Duration,
 ) -> Result<HelperResponse, ErrorCode> {
+    // Pulling, building and stopping take longer than a request normally may.
+    super::allow(timeout.saturating_add(ANSWER_MARGIN));
     let answer = match server.role {
         ServerRole::Worker => app
             .deploys

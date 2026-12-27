@@ -534,6 +534,20 @@ fn host_routes() -> Router<App> {
         )
 }
 
+tokio::task_local! {
+    /// The deadlines of the request being answered, so that a handler can
+    /// push them back once it starts something slow.
+    static LEASES: Leases;
+}
+
+/// Gives the request being answered at least `lasting` from now. Call it only
+/// once the caller is known to be allowed: a request nobody allowed must not
+/// hold its connection open.
+fn allow(lasting: Duration) {
+    // Outside a request there is no deadline to move.
+    let _ = LEASES.try_with(|leases| leases.extend(lasting));
+}
+
 /// Refuses bodies a request may not carry, limits the time a request may
 /// take, and adds the headers every answer carries.
 async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next) -> Response {
@@ -543,12 +557,13 @@ async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next
         let started = tokio::time::Instant::now();
         let lease = Lease::new(timeout);
         let connection = request.extensions().get::<Lease>().cloned();
-        request.extensions_mut().insert(Leases {
+        let leases = Leases {
             connection,
             request: lease.clone(),
-        });
+        };
+        request.extensions_mut().insert(leases.clone());
         tokio::select! {
-            response = next.run(request) => response,
+            response = LEASES.scope(leases, next.run(request)) => response,
             () = lease.expired() => {
                 // The handler may have moved the deadline: say how long it was.
                 warn!(lasted_ms = started.elapsed().as_millis(), "a request took too long");
@@ -807,6 +822,23 @@ mod tests {
             Some("nosniff"),
             "{answer:?}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_handler_can_ask_for_more_time() {
+        let lease = crate::server::Lease::new(TIMEOUT);
+        let leases = Leases {
+            connection: None,
+            request: lease.clone(),
+        };
+
+        // Outside a request there is nothing to move.
+        allow(TIMEOUT * 9);
+        LEASES.scope(leases, async { allow(TIMEOUT * 6) }).await;
+
+        let early = tokio::time::timeout(TIMEOUT * 3, lease.expired()).await;
+        assert!(early.is_err());
+        lease.expired().await;
     }
 
     #[tokio::test]
