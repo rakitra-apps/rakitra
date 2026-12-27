@@ -151,9 +151,10 @@ impl RuntimeDriver for NativeDriver {
         match self.helper.ask(request).await? {
             HelperResponse::Logs { entries, cursor } => Ok(AppLog { entries, cursor }),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
-            HelperResponse::Pong | HelperResponse::Version { .. } | HelperResponse::Done => {
-                Err(RuntimeError::UnexpectedAnswer)
-            }
+            HelperResponse::Pong
+            | HelperResponse::Version { .. }
+            | HelperResponse::Done
+            | HelperResponse::Image { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 }

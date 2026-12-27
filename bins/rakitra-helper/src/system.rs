@@ -18,8 +18,10 @@ use tracing::warn;
 use crate::app_dirs::{self, Ids};
 use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
-use crate::runner::{RunError, Runner};
-use crate::{build, env_file, fetch, git_auth, logs, openrc, site, subids, unit, users};
+use crate::runner::{PODMAN, RunError, Runner};
+use crate::{
+    build, containers, env_file, fetch, git_auth, logs, openrc, site, subids, unit, users,
+};
 
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +72,10 @@ pub(crate) struct Paths {
     pub(crate) group: PathBuf,
     /// The files of the host hardening (ADR 0024).
     pub(crate) host: HostPaths,
+    /// The `podman` program, looked for before a container app is set up.
+    pub(crate) podman: PathBuf,
+    /// Where the runtime state of container apps lives, made by systemd.
+    pub(crate) container_run: PathBuf,
 }
 
 impl Paths {
@@ -96,6 +102,8 @@ impl Paths {
             sites: PathBuf::from(site::SITES_DIR),
             group: PathBuf::from("/etc/group"),
             host: HostPaths::system(),
+            podman: PathBuf::from(PODMAN),
+            container_run: Path::new("/run").join(containers::RUN_DIR),
         }
     }
 }
@@ -196,6 +204,17 @@ impl<R: Runner> System<R> {
             },
             HelperRequest::DeleteAppUser { app } => users::delete(self, app).await,
             HelperRequest::AllocateSubIds { app } => subids::allocate(self, app).await,
+            HelperRequest::PullImage { app, image, memory } => {
+                return containers::pull(self, app, image, *memory)
+                    .await
+                    .map_or_else(
+                        |failure| failed(&failure),
+                        |digest| HelperResponse::Image { digest },
+                    );
+            }
+            HelperRequest::RemoveImages { app, keep } => {
+                containers::remove_images(self, app, keep.as_slice()).await
+            }
             HelperRequest::WriteUnit { spec } => self.init.write(self, spec).await,
             HelperRequest::RemoveUnit { app, port } => self.init.remove(self, app, *port).await,
             HelperRequest::Service { app, port, action } => {
@@ -436,6 +455,8 @@ pub(crate) mod tests {
                 git_auth: root.join("run-helper/git"),
                 sites: root.join("sites"),
                 group: root.join("group"),
+                podman: root.join("podman"),
+                container_run: root.join("run-containers"),
                 host: HostPaths {
                     firewall: root.join("etc-rakitra/firewall.nft"),
                     sysctl: root.join("sysctl.d/90-rakitra.conf"),
@@ -580,6 +601,8 @@ pub(crate) mod tests {
                 git_auth: PathBuf::from("/run/rakitra-helper/git"),
                 sites: PathBuf::from("/srv/rakitra/sites"),
                 group: PathBuf::from("/etc/group"),
+                podman: PathBuf::from("/usr/bin/podman"),
+                container_run: PathBuf::from("/run/rakitra-containers"),
                 host: HostPaths::system(),
             }
         );

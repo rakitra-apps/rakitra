@@ -175,7 +175,7 @@ WantedBy=multi-user.target
 }
 
 /// `systemctl` with the options every call gets.
-fn systemctl<'a>(args: impl IntoIterator<Item = &'a str>) -> SystemCommand {
+pub(crate) fn systemctl<'a>(args: impl IntoIterator<Item = &'a str>) -> SystemCommand {
     SystemCommand::new(
         SYSTEMCTL,
         ["--no-ask-password", "--quiet"].into_iter().chain(args),
@@ -183,7 +183,7 @@ fn systemctl<'a>(args: impl IntoIterator<Item = &'a str>) -> SystemCommand {
 }
 
 /// Makes systemd read the units again.
-async fn reload<R: Runner>(system: &System<R>) -> Result<(), Failure> {
+pub(crate) async fn reload<R: Runner>(system: &System<R>) -> Result<(), Failure> {
     system
         .runner
         .run(&systemctl(["daemon-reload"]))

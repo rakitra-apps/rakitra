@@ -10,8 +10,8 @@
 use std::time::Duration;
 
 use rakitra_core::{
-    AppName, AppPort, CommandArg, CpuQuota, DeploymentId, LogCursor, LogLines, MemorySize,
-    ReleaseId, ReleasePath,
+    AppName, AppPort, CommandArg, CpuQuota, DeploymentId, ImageDigest, ImageRef, LogCursor,
+    LogLines, MemorySize, ReleaseId, ReleasePath,
 };
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +123,33 @@ pub fn fetch_answer_limits() -> Limits {
     }
 }
 
+/// How long one image pull may take.
+pub const PULL_TIME_LIMIT: Duration = Duration::from_secs(600);
+
+/// How long `rakitrad` waits for the answer to
+/// [`HelperRequest::PullImage`] and [`HelperRequest::RemoveImages`]: the
+/// pull's own limit, plus the time of an ordinary request.
+pub const IMAGE_ANSWER_TIMEOUT: Duration =
+    Duration::from_secs(PULL_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
+
+/// The limits for reading the answer to an image request: as
+/// [`helper_answer_limits`], with [`IMAGE_ANSWER_TIMEOUT`].
+///
+/// # Panics
+///
+/// Never: the constants above are valid limits, which a test checks.
+#[must_use]
+pub fn image_answer_limits() -> Limits {
+    match Limits::new(HELPER_MAX_FRAME_LEN, IMAGE_ANSWER_TIMEOUT) {
+        Ok(limits) => limits,
+        Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
+    }
+}
+
+/// The most images one [`HelperRequest::RemoveImages`] keeps: 256 digests
+/// of 71 bytes fit well inside [`HELPER_MAX_FRAME_LEN`].
+pub const MAX_IMAGE_KEEP: usize = 256;
+
 /// The most arguments an app's start command may have.
 pub const MAX_UNIT_ARGS: usize = 64;
 
@@ -189,6 +216,25 @@ pub enum HelperRequest {
     AllocateSubIds {
         /// The app.
         app: AppName,
+    },
+    /// Downloads the image of a container app into the app's own storage,
+    /// as its user, and answers with its digest (ADR 0045). The answer comes
+    /// when the pull is over: read it with [`image_answer_limits`].
+    PullImage {
+        /// The app.
+        app: AppName,
+        /// The image to download.
+        image: ImageRef,
+        /// The most memory the download may use.
+        memory: MemorySize,
+    },
+    /// Removes the images of a container app, except those with one of the
+    /// digests to keep. Read the answer with [`image_answer_limits`].
+    RemoveImages {
+        /// The app.
+        app: AppName,
+        /// The digests of the images to keep.
+        keep: ImageKeep,
     },
     /// Writes the systemd unit of one instance of an app and reloads systemd.
     WriteUnit {
@@ -301,6 +347,7 @@ impl HelperRequest {
             Self::RunBuild { .. } => build_answer_limits(),
             Self::FetchGit { .. } => fetch_answer_limits(),
             Self::PublishSite { .. } => site_answer_limits(),
+            Self::PullImage { .. } | Self::RemoveImages { .. } => image_answer_limits(),
             Self::Ping
             | Self::Version
             | Self::ApplyFirewall { .. }
@@ -574,6 +621,44 @@ impl<'de> Deserialize<'de> for SiteKeep {
     }
 }
 
+/// The images [`HelperRequest::RemoveImages`] keeps, at most
+/// [`MAX_IMAGE_KEEP`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ImageKeep(Vec<ImageDigest>);
+
+impl ImageKeep {
+    /// The digests.
+    #[must_use]
+    pub fn as_slice(&self) -> &[ImageDigest] {
+        &self.0
+    }
+}
+
+/// More than [`MAX_IMAGE_KEEP`] digests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("at most 256 images can be kept at once")]
+pub struct TooManyImages;
+
+impl TryFrom<Vec<ImageDigest>> for ImageKeep {
+    type Error = TooManyImages;
+
+    fn try_from(digests: Vec<ImageDigest>) -> Result<Self, Self::Error> {
+        if digests.len() > MAX_IMAGE_KEEP {
+            return Err(TooManyImages);
+        }
+        Ok(Self(digests))
+    }
+}
+
+impl<'de> Deserialize<'de> for ImageKeep {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // The frame limit bounds the list before it is counted.
+        let digests = Vec::<ImageDigest>::deserialize(deserializer)?;
+        Self::try_from(digests).map_err(serde::de::Error::custom)
+    }
+}
+
 /// What [`HelperRequest::Service`] does to an instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -601,6 +686,11 @@ pub enum HelperResponse {
     },
     /// The request was carried out, or there was nothing left to do.
     Done,
+    /// The answer to [`HelperRequest::PullImage`].
+    Image {
+        /// The digest of the downloaded image.
+        digest: ImageDigest,
+    },
     /// The answer to [`HelperRequest::ReadLogs`].
     Logs {
         /// The entries read, oldest first.
@@ -1349,5 +1439,73 @@ b""#,
     fn the_firewall_window_is_a_minute() {
         assert_eq!(FIREWALL_CONFIRM_WINDOW, Duration::from_secs(60));
         assert!(APP_PORT_RANGE.contains(&20_000) && APP_PORT_RANGE.contains(&29_999));
+    }
+
+    const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn image_requests_have_a_fixed_wire_form() {
+        let pull = HelperRequest::PullImage {
+            app: app(),
+            image: "docker.io/library/nginx:1.27".parse().unwrap(),
+            memory: "384M".parse().unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_string(&pull).unwrap(),
+            r#"{"pull_image":{"app":"web","image":"docker.io/library/nginx:1.27","memory":"384M"}}"#
+        );
+        let remove = HelperRequest::RemoveImages {
+            app: app(),
+            keep: ImageKeep::try_from(vec![DIGEST.parse().unwrap()]).unwrap(),
+        };
+        let text = serde_json::to_string(&remove).unwrap();
+        assert_eq!(
+            text,
+            format!(r#"{{"remove_images":{{"app":"web","keep":["{DIGEST}"]}}}}"#)
+        );
+        assert_eq!(
+            serde_json::from_str::<HelperRequest>(&text).unwrap(),
+            remove
+        );
+        for request in [pull, remove] {
+            assert_eq!(request.answer_limits().timeout(), Duration::from_secs(750));
+        }
+    }
+
+    #[test]
+    fn a_pulled_image_is_answered_with_its_digest() {
+        let response = HelperResponse::Image {
+            digest: DIGEST.parse().unwrap(),
+        };
+        let text = format!(r#"{{"image":{{"digest":"{DIGEST}"}}}}"#);
+        assert_eq!(serde_json::to_string(&response).unwrap(), text);
+        assert_eq!(
+            serde_json::from_str::<HelperResponse>(&text).unwrap(),
+            response
+        );
+    }
+
+    #[test]
+    fn image_requests_refuse_what_is_not_an_image_or_a_digest() {
+        for bad in [
+            r#"{"pull_image":{"app":"web","image":"nginx","memory":"384M"}}"#,
+            r#"{"pull_image":{"app":"web","image":"docker.io/library/nginx"}}"#,
+            r#"{"pull_image":{"app":"web","image":"docker.io/library/nginx","memory":"384M","x":1}}"#,
+            r#"{"remove_images":{"app":"web","keep":["latest"]}}"#,
+            r#"{"remove_images":{"app":"web"}}"#,
+        ] {
+            assert!(serde_json::from_str::<HelperRequest>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn at_most_256_images_are_kept_at_once() {
+        let digest: ImageDigest = DIGEST.parse().unwrap();
+        let most = ImageKeep::try_from(vec![digest.clone(); MAX_IMAGE_KEEP]).unwrap();
+        assert_eq!(most.as_slice().len(), 256);
+        assert_eq!(
+            ImageKeep::try_from(vec![digest; MAX_IMAGE_KEEP + 1]),
+            Err(TooManyImages)
+        );
     }
 }

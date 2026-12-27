@@ -38,6 +38,9 @@ pub(crate) const RC_UPDATE: &str = "/sbin/rc-update";
 /// `systemd-run`, which starts a build step as a transient unit.
 pub(crate) const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 
+/// `podman`, which runs container apps (ADR 0045).
+pub(crate) const PODMAN: &str = "/usr/bin/podman";
+
 /// `cp`, which a build's first step runs as the app's user.
 pub(crate) const CP: &str = "/bin/cp";
 

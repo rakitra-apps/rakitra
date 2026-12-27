@@ -98,9 +98,10 @@ impl HelperClient {
         match self.ask(request).await? {
             HelperResponse::Done => Ok(()),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
-            HelperResponse::Pong | HelperResponse::Version { .. } | HelperResponse::Logs { .. } => {
-                Err(RuntimeError::UnexpectedAnswer)
-            }
+            HelperResponse::Pong
+            | HelperResponse::Version { .. }
+            | HelperResponse::Logs { .. }
+            | HelperResponse::Image { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 }

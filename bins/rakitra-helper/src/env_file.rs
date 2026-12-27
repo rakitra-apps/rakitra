@@ -19,6 +19,7 @@ use rakitra_core::AppName;
 use rakitra_ipc::helper::{HelperFailure, MAX_ENV_FILE_LEN};
 
 use crate::build;
+use crate::containers;
 use crate::manager::ServiceManager as _;
 use crate::runner::Runner;
 use crate::system::{
@@ -113,6 +114,8 @@ pub(crate) async fn remove_app_data<R: Runner>(
     // No build may write into the build directory while it goes.
     let slot = build::Slot::take(&system.building, &format!("removing app {app}"))?;
     build::stop_builds(system, &slot).await?;
+    // The keeper of a container app holds its namespaces and mounts.
+    containers::remove_keeper(system, app).await?;
     let data = system.paths.app_data.join(app.as_str());
     let build = system.paths.build_cache.join(app.as_str());
     let env_dir = system.paths.env.clone();
