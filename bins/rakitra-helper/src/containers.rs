@@ -1007,7 +1007,7 @@ mod tests {
     use rakitra_ipc::helper::{HelperRequest, HelperResponse, ImageKeep};
 
     use super::*;
-    use crate::system::tests::{Fixture, app, user_line};
+    use crate::system::tests::{Fixture, app, tolerated, user_line};
 
     const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const OTHER: &str = "sha256:abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd";
@@ -1517,6 +1517,63 @@ mod tests {
                 .ran()
                 .iter()
                 .any(|line| line.ends_with("stop -- rakitra-ctr-web.service"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_release_on_podman_survives_only_the_failures_that_answer_a_question() {
+        let write = |spec: ContainerUnitSpec| HelperRequest::WriteContainerUnit { spec };
+        let listed = || {
+            let fixture = ready();
+            store_something(&fixture);
+            fixture.runner().print_next(
+                "image ls",
+                format!("{} {OTHER} docker.io/library/nginx\n", id('c')),
+            );
+            fixture
+        };
+        let cases = [
+            (
+                "pull",
+                tolerated(ready, || pull_request("docker.io/library/nginx:1.27")).await,
+            ),
+            ("remove images", tolerated(listed, remove_request).await),
+            (
+                "write a unit",
+                tolerated(ready, || write(unit_spec())).await,
+            ),
+            ("write a pod", tolerated(ready, || write(pod_spec())).await),
+            (
+                "remove the data",
+                tolerated(ready, || HelperRequest::RemoveAppData { app: app() }).await,
+            ),
+        ];
+
+        for (case, survived) in cases {
+            assert_eq!(survived, Vec::<String>::new(), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_limit_that_is_not_asked_for_is_not_set_and_one_that_is_holds() {
+        let places = Places {
+            base: PathBuf::from("/b"),
+            run: PathBuf::from("/r"),
+            host_ports: vec![5432, 6379],
+        };
+        let mut spec = unit_spec();
+        spec.memory = None;
+        spec.cpu = Some("50%".parse().unwrap());
+
+        let text = render_instance(&spec, &places, 255);
+
+        assert!(!text.contains("MemoryMax="), "{text}");
+        assert_eq!(line(&text, "CPUQuota="), "CPUQuota=50%");
+        assert!(text.contains("allow_host_loopback=true"), "{text}");
+        let [flag, _] = network(&spec, &places, Init::OpenRc);
+        assert_eq!(
+            flag,
+            format!("{},-T,5432,-T,6379", network_flag(Init::OpenRc))
         );
     }
 }
