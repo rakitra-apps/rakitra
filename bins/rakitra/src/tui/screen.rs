@@ -2,6 +2,9 @@
 //! what a key asks for. No input, output or network here.
 
 use rakitra_api::AppListing;
+use secrecy::SecretString;
+
+use super::act::Action;
 
 /// How a cell or a message reads. Each has a word of its own on screen,
 /// so colour is never the only sign.
@@ -33,17 +36,51 @@ impl From<&AppListing> for AppRef {
     }
 }
 
+/// What is shown of one app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    Logs,
+    Deployments,
+    Releases,
+}
+
+impl Tab {
+    pub(super) const ALL: [Self; 3] = [Self::Logs, Self::Deployments, Self::Releases];
+
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Logs => "Logs",
+            Self::Deployments => "Deployments",
+            Self::Releases => "Releases",
+        }
+    }
+
+    /// The tab `steps` to the right, round the end.
+    pub(super) fn step(self, steps: usize) -> Self {
+        let at = Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0);
+        let next = at.saturating_add(steps).checked_rem(Self::ALL.len());
+        next.and_then(|next| Self::ALL.get(next).copied())
+            .unwrap_or(self)
+    }
+}
+
 /// Where the UI is. The pages opened before it are kept to go back to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Page {
     /// Every app.
     Apps,
+    /// One app.
+    App(AppRef, Tab),
+    /// What the build of a deployment printed.
+    Build(AppRef, String),
 }
 
 /// What a row stands for: what the keys of its page act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Item {
     App(AppRef),
+    Deployment(String),
+    Release { id: String, live: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,17 +92,37 @@ pub(super) struct Row {
 /// The body of a page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Content {
-    /// Lines above the table, such as a state of the whole page.
+    /// Lines above the table. Without a table they are the page, and it
+    /// follows their end.
     pub(super) lines: Vec<(String, Tone)>,
     /// The column names; empty when the page is text only.
     pub(super) header: &'static [&'static str],
     pub(super) rows: Vec<Row>,
 }
 
+impl Content {
+    /// A page of one line of text.
+    pub(super) fn message(text: &str) -> Self {
+        Self {
+            lines: vec![(text.to_owned(), Tone::Muted)],
+            ..Self::default()
+        }
+    }
+}
+
 /// What a key asks the session to do.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum Command {
     None,
     Quit,
+    /// Ask for what the page shows.
     Reload,
+    /// Change something, then ask again.
+    Act(Action),
+    /// Re-enter sudo mode, then do `retry`.
+    Reauth {
+        password: SecretString,
+        code: Option<SecretString>,
+        retry: Action,
+    },
 }

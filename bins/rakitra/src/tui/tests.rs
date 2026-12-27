@@ -3,8 +3,12 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::screen::{Command, Page, Tab, Tone};
+use super::state::State;
 use super::view::{self, Theme};
-use super::*;
+use super::{apps, fatal, notify};
+use rakitra_client::Error;
+use std::collections::HashMap;
 
 pub(super) fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
@@ -90,7 +94,7 @@ fn the_selection_stays_within_the_rows() {
     let mut state = listed(&["a", "b"]);
     assert_eq!(state.table.selected(), Some(0));
     for _ in 0..3 {
-        assert_eq!(state.key(key(KeyCode::Down)), Command::None);
+        assert!(matches!(state.key(key(KeyCode::Down)), Command::None));
     }
     assert_eq!(state.table.selected(), Some(1));
     state.key(key(KeyCode::Char('k')));
@@ -114,10 +118,10 @@ fn a_list_that_shrinks_keeps_a_row_selected_or_none() {
 #[test]
 fn q_and_control_c_leave() {
     let mut state = listed(&[]);
-    assert_eq!(state.key(key(KeyCode::Char('q'))), Command::Quit);
+    assert!(matches!(state.key(key(KeyCode::Char('q'))), Command::Quit));
     let interrupt = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    assert_eq!(state.key(interrupt), Command::Quit);
-    assert_eq!(state.key(key(KeyCode::Char('c'))), Command::None);
+    assert!(matches!(state.key(interrupt), Command::Quit));
+    assert!(matches!(state.key(key(KeyCode::Char('c'))), Command::None));
 }
 
 #[test]
@@ -144,4 +148,83 @@ fn no_color_wins_over_colorterm() {
     assert_eq!(Theme::from_env(Some(""), Some("24bit")), Theme::TrueColor);
     assert_eq!(Theme::from_env(None, Some("yes")), Theme::Ansi);
     assert_eq!(Theme::from_env(None, None), Theme::Ansi);
+}
+
+/// Presses `codes` one after another and gives the last command.
+fn press(state: &mut State, codes: &[KeyCode]) -> Command {
+    let mut command = Command::None;
+    for code in codes {
+        command = state.key(key(*code));
+    }
+    command
+}
+
+#[test]
+fn enter_opens_an_app_and_escape_goes_back_to_its_row() {
+    let mut state = listed(&["a", "b"]);
+    let command = press(&mut state, &[KeyCode::Down, KeyCode::Enter]);
+    assert!(matches!(command, Command::Reload));
+    assert!(matches!(&state.page, Page::App(app, Tab::Logs) if app.name == "b"));
+    assert!(matches!(
+        press(&mut state, &[KeyCode::Esc]),
+        Command::Reload
+    ));
+    assert_eq!(state.page, Page::Apps);
+    assert_eq!(state.table.selected(), Some(1));
+    assert!(matches!(press(&mut state, &[KeyCode::Esc]), Command::None));
+}
+
+#[test]
+fn tabs_are_picked_by_number_and_go_round() {
+    let mut state = listed(&["a"]);
+    press(&mut state, &[KeyCode::Enter, KeyCode::Char('3')]);
+    assert!(matches!(state.page, Page::App(_, Tab::Releases)));
+    press(&mut state, &[KeyCode::Char('1'), KeyCode::BackTab]);
+    assert!(matches!(state.page, Page::App(_, Tab::Releases)));
+    press(&mut state, &[KeyCode::Tab]);
+    assert!(matches!(state.page, Page::App(_, Tab::Logs)));
+    assert!(matches!(
+        press(&mut state, &[KeyCode::Char('9')]),
+        Command::None
+    ));
+}
+
+#[test]
+fn a_deployment_is_sent_only_after_y() {
+    let mut state = listed(&["web"]);
+    press(&mut state, &[KeyCode::Char('d')]);
+    assert!(screen(&mut state, Theme::Plain).contains("Deploy web?"));
+    assert!(matches!(
+        press(&mut state, &[KeyCode::Enter]),
+        Command::None
+    ));
+    assert!(state.modal.is_none());
+    let command = press(&mut state, &[KeyCode::Char('d'), KeyCode::Char('y')]);
+    assert!(matches!(command, Command::Act(_)));
+}
+
+#[test]
+fn a_password_is_never_drawn_and_a_paste_presses_no_key() {
+    let mut state = listed(&["web"]);
+    press(&mut state, &[KeyCode::Char('d')]);
+    let Command::Act(action) = press(&mut state, &[KeyCode::Char('y')]) else {
+        panic!("no action");
+    };
+    state.modal = Some(super::modal::Modal::Form(super::modal::Form::password(
+        action,
+    )));
+    state.paste("hunter2\n");
+    let drawn = screen(&mut state, Theme::Plain);
+    assert!(!drawn.contains("hunter2"), "{drawn}");
+    assert!(drawn.contains("•••••••"), "{drawn}");
+    let command = press(&mut state, &[KeyCode::Enter]);
+    assert!(matches!(command, Command::Reauth { code: None, .. }));
+}
+
+#[test]
+fn a_paste_without_a_field_does_nothing() {
+    let mut state = listed(&["web"]);
+    state.paste("dyq");
+    assert!(state.modal.is_none());
+    assert_eq!(state.page, Page::Apps);
 }

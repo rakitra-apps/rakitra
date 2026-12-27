@@ -6,13 +6,14 @@ use rakitra_tokens::{
     STATUS_WARNING,
 };
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Row, Table, TableState};
+use ratatui::widgets::{Block, Clear, Paragraph, Row, Table, TableState, Wrap};
 
-use super::State;
-use super::screen::{Content, Page, Tone};
+use super::modal::Modal;
+use super::screen::{Content, Page, Tab, Tone};
+use super::state::State;
 use crate::sanitize;
 
 /// The widest a column grows to fit its cells.
@@ -90,13 +91,37 @@ const fn ansi(color: Ansi) -> Color {
 fn title(page: &Page) -> String {
     match page {
         Page::Apps => "Apps".to_owned(),
+        Page::App(app, _) => app.name.clone(),
+        Page::Build(app, id) => format!("{}  build of {id}", app.name),
     }
 }
 
 fn keys(page: &Page) -> &'static str {
     match page {
-        Page::Apps => "↑↓ move  r refresh  q quit",
+        Page::Apps => "↑↓ move  enter open  d deploy  r refresh  q quit",
+        Page::App(_, Tab::Logs) => "↑↓ scroll  tab next  d deploy  esc back  q quit",
+        Page::App(_, Tab::Deployments) => {
+            "↑↓ move  enter build output  tab next  d deploy  esc back  q quit"
+        }
+        Page::App(_, Tab::Releases) => {
+            "↑↓ move  enter roll back  tab next  d deploy  esc back  q quit"
+        }
+        Page::Build(..) => "↑↓ scroll  esc back  q quit",
     }
+}
+
+/// The tabs of an app, the one shown in reverse video.
+fn tabs(shown: Tab, theme: Theme) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (number, tab) in (1..).zip(Tab::ALL) {
+        let style = if tab == shown {
+            theme.primary().add_modifier(Modifier::REVERSED)
+        } else {
+            theme.tone(Tone::Muted)
+        };
+        spans.push(Span::styled(format!(" {number} {} ", tab.name()), style));
+    }
+    Line::from(spans)
 }
 
 pub(super) fn draw(frame: &mut Frame<'_>, state: &mut State, theme: Theme) {
@@ -107,25 +132,52 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &mut State, theme: Theme) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    let heading = Line::from(vec![
+    let mut heading = vec![Line::from(vec![
         Span::styled("Rakitra", theme.primary()),
         Span::styled(
             format!("  {}", sanitize(&state.remote)),
             theme.tone(Tone::Muted),
         ),
-        Span::raw(format!("  {}", sanitize(&title(state.page())))),
-    ]);
+        Span::raw(format!("  {}", sanitize(&title(&state.page)))),
+    ])];
+    if let Page::App(_, tab) = state.page {
+        heading.push(tabs(tab, theme));
+    }
     frame.render_widget(Paragraph::new(heading), head);
-    content(frame, body, &state.content, &mut state.table, theme);
+    content(frame, body, state, theme);
     if let Some((text, tone)) = &state.notice {
         let line = Line::styled(sanitize(text), theme.tone(*tone));
         frame.render_widget(Paragraph::new(line), notice);
     }
-    let line = Line::styled(keys(state.page()), theme.tone(Tone::Muted));
+    let line = Line::styled(keys(&state.page), theme.tone(Tone::Muted));
     frame.render_widget(Paragraph::new(line), help);
+    if let Some(shown) = &state.modal {
+        modal(frame, body, shown, theme);
+    }
 }
 
-fn content(
+fn content(frame: &mut Frame<'_>, area: Rect, state: &mut State, theme: Theme) {
+    let content = &state.content;
+    let line = |(text, tone): &(String, Tone)| Line::styled(sanitize(text), theme.tone(*tone));
+    if content.header.is_empty() {
+        // A text page follows its end, unless it was scrolled up.
+        let height = usize::from(area.height);
+        let end = content.lines.len().saturating_sub(state.scroll);
+        let end = end.max(height.min(content.lines.len()));
+        let shown: Vec<_> = content
+            .lines
+            .iter()
+            .take(end)
+            .skip(end.saturating_sub(height))
+            .map(line)
+            .collect();
+        frame.render_widget(Paragraph::new(shown), area);
+        return;
+    }
+    table(frame, area, content, &mut state.table, theme);
+}
+
+fn table(
     frame: &mut Frame<'_>,
     area: Rect,
     content: &Content,
@@ -141,9 +193,6 @@ fn content(
         .map(|(text, tone)| Line::styled(sanitize(text), theme.tone(*tone)))
         .collect();
     frame.render_widget(Paragraph::new(lines), top);
-    if content.header.is_empty() {
-        return;
-    }
     let widths = widths(content);
     let rows = content.rows.iter().map(|row| {
         Row::new(
@@ -157,6 +206,62 @@ fn content(
         .column_spacing(2)
         .row_highlight_style(Modifier::REVERSED);
     frame.render_stateful_widget(widget, rest, table);
+}
+
+/// A box in the middle of `area`.
+fn modal(frame: &mut Frame<'_>, area: Rect, modal: &Modal, theme: Theme) {
+    let (title, lines) = match modal {
+        Modal::Confirm { question, .. } => (
+            "Confirm",
+            vec![
+                Line::raw(sanitize(question)),
+                Line::styled("y yes  any other key no", theme.tone(Tone::Muted)),
+            ],
+        ),
+        Modal::Form(form) => {
+            let mut lines: Vec<_> = form
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(at, field)| {
+                    let style = if at == form.focus {
+                        theme.primary()
+                    } else {
+                        theme.tone(Tone::Muted)
+                    };
+                    let mark = if at == form.focus { "> " } else { "  " };
+                    Line::from(vec![
+                        Span::styled(format!("{mark}{}: ", field.label), style),
+                        Span::raw(sanitize(&field.shown())),
+                    ])
+                })
+                .collect();
+            lines.push(Line::styled(
+                "enter send  tab next field  esc cancel",
+                theme.tone(Tone::Muted),
+            ));
+            (form.title, lines)
+        }
+    };
+    let width = area.width.min(76);
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(4)
+        .min(area.height);
+    let [middle] = Layout::vertical([Constraint::Length(height)])
+        .flex(Flex::Center)
+        .areas(area);
+    let [middle] = Layout::horizontal([Constraint::Length(width)])
+        .flex(Flex::Center)
+        .areas(middle);
+    frame.render_widget(Clear, middle);
+    let block = Block::bordered().title(title).border_style(theme.primary());
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        middle,
+    );
 }
 
 /// Each column as wide as its widest cell, the last one taking the rest.

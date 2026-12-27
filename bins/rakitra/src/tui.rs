@@ -7,36 +7,46 @@
 //!
 //! [ADR 0057]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0057-terminal-ui.md
 
+mod act;
+mod app;
 mod apps;
+mod load;
+mod modal;
 mod screen;
+mod state;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests;
 mod view;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io;
 use std::pin::pin;
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use rakitra_api::{APP_DEPLOYMENTS_PATH, APP_USAGE_PATH, APPS_PATH, AppListing, AppListings};
-use rakitra_api::{AppUsageInfo, Deployments};
+use rakitra_api::ErrorCode;
 use rakitra_client::{Client, Error};
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::widgets::TableState;
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEvent, KeyEventKind,
+};
+use ratatui::crossterm::execute;
 
-use self::screen::{Command, Content, Page, Tone};
+use self::act::Action;
+use self::load::{load, measure};
+use self::modal::{Form, Modal};
+use self::screen::{Command, Tone};
+use self::state::{State, is_interrupt};
 use self::view::Theme;
-use crate::call::{self, path};
-use crate::{Context, EXIT_FAILURE, Failure, Io, Options, request, usage};
+use crate::session::reauth_over;
+use crate::{Context, EXIT_FAILURE, Failure, Io, Options, Target, call, request, usage};
 
 /// How long the loop rests when no key waits.
 const TICK: Duration = Duration::from_millis(50);
 
-/// The most keys kept while a request is under way.
+/// The most keys and pastes kept while a request is under way.
 const TYPED_KEPT: usize = 256;
 
 /// Why the session ended early.
@@ -59,6 +69,13 @@ impl From<io::Error> for End {
     }
 }
 
+/// What the person did.
+#[derive(Debug)]
+enum Typed {
+    Key(KeyEvent),
+    Paste(String),
+}
+
 /// The subcommand `tui`.
 pub(crate) fn command() -> clap::Command {
     clap::Command::new("tui")
@@ -67,116 +84,6 @@ pub(crate) fn command() -> clap::Command {
             "Watch and manage apps in a full screen terminal UI.\n\n\
              It needs a terminal on stdin and stdout. NO_COLOR turns colour off.",
         )
-}
-
-/// What the UI shows and remembers.
-#[derive(Debug)]
-struct State {
-    /// The name of the remote.
-    remote: String,
-    /// The pages opened, the last one shown. Never empty.
-    pages: Vec<Page>,
-    content: Content,
-    table: TableState,
-    notice: Option<(String, Tone)>,
-    apps: Vec<AppListing>,
-    stats: HashMap<String, apps::Stats>,
-    /// Apps whose numbers are still to be asked.
-    queue: VecDeque<AppListing>,
-    /// When the page was last asked for.
-    loaded: Instant,
-}
-
-impl State {
-    fn new(remote: String) -> Self {
-        Self {
-            remote,
-            pages: vec![Page::Apps],
-            content: Content::default(),
-            table: TableState::default(),
-            notice: None,
-            apps: Vec::new(),
-            stats: HashMap::new(),
-            queue: VecDeque::new(),
-            loaded: Instant::now(),
-        }
-    }
-
-    fn page(&self) -> &Page {
-        self.pages.last().unwrap_or(&Page::Apps)
-    }
-
-    /// Puts `content` on screen, keeping the selection on a row that is
-    /// still there.
-    fn show(&mut self, content: Content) {
-        let last = content.rows.len().checked_sub(1);
-        let selected = self.table.selected().unwrap_or(0);
-        self.table.select(last.map(|last| selected.min(last)));
-        self.content = content;
-    }
-
-    /// How often the page asks again on its own.
-    const fn refresh(page: &Page) -> Option<Duration> {
-        match page {
-            Page::Apps => Some(Duration::from_secs(5)),
-        }
-    }
-
-    fn key(&mut self, key: KeyEvent) -> Command {
-        if is_interrupt(key) {
-            return Command::Quit;
-        }
-        self.notice = None;
-        match key.code {
-            KeyCode::Char('q') => Command::Quit,
-            KeyCode::Char('r') => Command::Reload,
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.table.select_previous();
-                Command::None
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                let last = self.content.rows.len().saturating_sub(1);
-                let next = self.table.selected().map_or(0, |row| row.saturating_add(1));
-                self.table.select(Some(next.min(last)));
-                Command::None
-            }
-            _ => Command::None,
-        }
-    }
-}
-
-/// Asks for what the page shows.
-async fn load(client: &mut Client, state: &mut State) -> Result<(), Error> {
-    state.loaded = Instant::now();
-    match state.page() {
-        Page::Apps => {
-            let listings: AppListings = client.get(APPS_PATH).await?;
-            state.apps = listings.apps;
-            state.queue = state.apps.iter().cloned().collect();
-            let content = apps::content(&state.apps, &state.stats);
-            state.show(content);
-        }
-    }
-    Ok(())
-}
-
-/// Asks what one app of the queue uses and how its last deployment went.
-async fn measure(client: &mut Client, state: &mut State) -> Result<(), Error> {
-    let Some(app) = state.queue.pop_front() else {
-        return Ok(());
-    };
-    let usage: AppUsageInfo = client.get(&path(APP_USAGE_PATH, &app.id)?).await?;
-    let newest: Deployments = client
-        .get(&format!("{}?limit=1", path(APP_DEPLOYMENTS_PATH, &app.id)?))
-        .await?;
-    let stats = state.stats.entry(app.id).or_default();
-    stats.read(usage);
-    stats.deployed(newest.deployments.first());
-    if matches!(state.page(), Page::Apps) {
-        let content = apps::content(&state.apps, &state.stats);
-        state.show(content);
-    }
-    Ok(())
 }
 
 /// An error the session cannot go on after: the session ended, or the
@@ -201,34 +108,34 @@ fn notify(state: &mut State, outcome: Result<(), Error>) -> Result<(), Error> {
     }
 }
 
-/// The next key pressed, if one waits.
-fn waiting_key() -> io::Result<Option<KeyEvent>> {
+/// The next key or paste, if one waits.
+fn waiting() -> io::Result<Option<Typed>> {
     while event::poll(Duration::ZERO)? {
-        if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-        {
-            return Ok(Some(key));
+        match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => return Ok(Some(Typed::Key(key))),
+            Event::Paste(text) => return Ok(Some(Typed::Paste(text))),
+            _ => {}
         }
     }
     Ok(None)
 }
 
-/// `work`, unless `Ctrl-C` is pressed first: `None` then. Other keys
-/// pressed meanwhile are kept in `typed`.
+/// `work`, unless `Ctrl-C` is pressed first: `None` then. What else is
+/// typed meanwhile is kept in `typed`.
 async fn or_interrupted<T>(
     work: impl Future<Output = T>,
-    typed: &mut VecDeque<KeyEvent>,
+    typed: &mut VecDeque<Typed>,
 ) -> io::Result<Option<T>> {
     let mut work = pin!(work);
     let mut interrupted = pin!(async {
         loop {
             tokio::time::sleep(TICK).await;
-            while let Some(key) = waiting_key()? {
-                if is_interrupt(key) {
+            while let Some(input) = waiting()? {
+                if matches!(input, Typed::Key(key) if is_interrupt(key)) {
                     return Ok::<(), io::Error>(());
                 }
                 if typed.len() < TYPED_KEPT {
-                    typed.push_back(key);
+                    typed.push_back(input);
                 }
             }
         }
@@ -245,62 +152,167 @@ async fn or_interrupted<T>(
     .await
 }
 
-fn is_interrupt(key: KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c')
-}
-
 /// Gives the terminal back when the UI ends, whatever way it ends.
 struct Screen(DefaultTerminal);
 
 impl Screen {
     fn open() -> io::Result<Self> {
-        ratatui::try_init().map(Self)
+        let screen = Self(ratatui::try_init()?);
+        // So that pasted lines are text, not keys that do things.
+        execute!(io::stdout(), EnableBracketedPaste)?;
+        Ok(screen)
     }
 }
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        // Nothing is left to do if the terminal is gone.
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
         ratatui::restore();
     }
 }
 
+/// What the loop has to ask rakitrad.
+enum Job {
+    Load,
+    Measure,
+    Act(Action),
+    Reauth(Command),
+}
+
+/// Makes the change of `action`. Sudo mode asks for the password first;
+/// any other refusal is shown.
+async fn act(client: &mut Client, state: &mut State, action: Action) -> Result<bool, Error> {
+    match action.send(client).await {
+        Ok(()) => {
+            if let Some(page) = action.then.clone() {
+                state.replace(page, None);
+            }
+            state.notice = Some((action.done, Tone::Good));
+            Ok(true)
+        }
+        Err(Error::Api { detail, .. })
+            if detail.code == ErrorCode::ReauthRequired && !action.reauthed =>
+        {
+            state.notice = None;
+            state.modal = Some(Modal::Form(Form::password(action)));
+            Ok(false)
+        }
+        Err(error) => notify(state, Err(error)).map(|()| false),
+    }
+}
+
+/// Re-enters sudo mode and gives back the action to do then.
+async fn reauth(
+    client: &mut Client,
+    context: &Context,
+    target: &Target,
+    state: &mut State,
+    command: Command,
+) -> Option<Action> {
+    let Command::Reauth {
+        password,
+        code,
+        mut retry,
+    } = command
+    else {
+        return None;
+    };
+    match reauth_over(client, context, target, &password, code.as_ref()).await {
+        Ok(()) => {
+            retry.reauthed = true;
+            Some(retry)
+        }
+        Err(failure) if failure.code == "second_factor_required" && code.is_none() => {
+            state.notice = None;
+            state.modal = Some(Modal::Form(Form::code(password, retry)));
+            None
+        }
+        Err(failure) => {
+            state.notice = Some((failure.message, Tone::Bad));
+            None
+        }
+    }
+}
+
 /// Runs the UI until the person leaves it.
-async fn session(client: &mut Client, mut state: State, theme: Theme) -> Result<(), End> {
+async fn session(
+    client: &mut Client,
+    context: &Context,
+    target: &Target,
+    theme: Theme,
+) -> Result<(), End> {
+    let mut state = State::new(target.name.to_string());
     load(client, &mut state).await?;
     let mut screen = Screen::open()?;
     let mut typed = VecDeque::new();
-    let mut stale = false;
+    let mut next = None;
     loop {
         screen
             .0
             .draw(|frame| view::draw(frame, &mut state, theme))?;
-        let key = match typed.pop_front() {
-            Some(key) => Some(key),
-            None => waiting_key()?,
-        };
-        if let Some(key) = key {
-            match state.key(key) {
-                Command::Quit => return Ok(()),
-                Command::Reload => stale = true,
-                Command::None => {}
+        if next.is_none() {
+            let input = match typed.pop_front() {
+                Some(input) => Some(input),
+                None => waiting()?,
+            };
+            match input {
+                Some(Typed::Paste(text)) => state.paste(&text),
+                Some(Typed::Key(key)) => match state.key(key) {
+                    Command::Quit => return Ok(()),
+                    Command::Reload => next = Some(Job::Load),
+                    Command::Act(action) => next = Some(Job::Act(action)),
+                    command @ Command::Reauth { .. } => next = Some(Job::Reauth(command)),
+                    Command::None => {}
+                },
+                None => {
+                    let due = state
+                        .refresh()
+                        .is_some_and(|every| state.loaded.elapsed() >= every);
+                    // The app list is asked again only once every app of
+                    // the last one has its numbers.
+                    if !state.queue.is_empty() {
+                        next = Some(Job::Measure);
+                    } else if due {
+                        next = Some(Job::Load);
+                    } else {
+                        tokio::time::sleep(TICK).await;
+                    }
+                }
+            }
+            if next.is_some() && !matches!(next, Some(Job::Load | Job::Measure)) {
+                state.notice = Some(("Working…".to_owned(), Tone::Info));
             }
             continue;
         }
-        let due = State::refresh(state.page())
-            .is_some_and(|every| state.loaded.elapsed() >= every && state.queue.is_empty());
-        let outcome = if stale || due {
-            stale = false;
-            or_interrupted(load(client, &mut state), &mut typed).await?
-        } else if state.queue.is_empty() {
-            tokio::time::sleep(TICK).await;
-            continue;
-        } else {
-            or_interrupted(measure(client, &mut state), &mut typed).await?
+        let Some(job) = next.take() else { continue };
+        let asked = state.modal.is_some();
+        let work = async {
+            match job {
+                Job::Load => {
+                    let loaded = load(client, &mut state).await;
+                    notify(&mut state, loaded).map(|()| None)
+                }
+                Job::Measure => {
+                    let measured = measure(client, &mut state).await;
+                    notify(&mut state, measured).map(|()| None)
+                }
+                Job::Act(action) => act(client, &mut state, action)
+                    .await
+                    .map(|done| done.then_some(Job::Load)),
+                Job::Reauth(command) => Ok(reauth(client, context, target, &mut state, command)
+                    .await
+                    .map(Job::Act)),
+            }
         };
-        let Some(outcome) = outcome else {
+        let Some(outcome) = or_interrupted(work, &mut typed).await? else {
             return Ok(());
         };
-        notify(&mut state, outcome)?;
+        next = outcome?;
+        // What was typed before a question showed is no answer to it.
+        if !asked && state.modal.is_some() {
+            typed.clear();
+        }
     }
 }
 
@@ -323,12 +335,11 @@ pub(crate) fn tui(
         std::env::var("NO_COLOR").ok().as_deref(),
         std::env::var("COLORTERM").ok().as_deref(),
     );
-    let state = State::new(target.name.to_string());
     request(
         context,
         &target.remote.address,
         target.remote.token.clone(),
-        async |client| match session(client, state, theme).await {
+        async |client| match session(client, context, &target, theme).await {
             Ok(()) => Ok(Ok(())),
             Err(End::Terminal(error)) => Ok(Err(error)),
             Err(End::Api(error)) => Err(error),
