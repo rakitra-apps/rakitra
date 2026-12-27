@@ -244,7 +244,7 @@ impl RuntimeDriver for NativeDriver {
 mod tests {
     use std::path::PathBuf;
 
-    use rakitra_ipc::helper::{HelperFailure, LogEntry, Program};
+    use rakitra_ipc::helper::{ContainerRun, HelperFailure, LogEntry, Program};
 
     use super::*;
     use crate::StatusError;
@@ -352,6 +352,84 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn each_container_change_is_one_helper_request() {
+        let digest: ImageDigest = format!("sha256:{}", "a".repeat(64)).parse().unwrap();
+        let helper = FakeHelper::start(vec![
+            HelperResponse::Image {
+                digest: digest.clone(),
+            },
+            HelperResponse::Done,
+            HelperResponse::Done,
+            HelperResponse::Done,
+        ]);
+        let driver = driver(&helper);
+        let deployment: DeploymentId = "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap();
+        let build = ImageBuild {
+            dockerfile: "Dockerfile".parse().unwrap(),
+            context: None,
+            service: None,
+        };
+        let unit = ContainerUnitSpec {
+            app: app(),
+            engine: ContainerEngine::Podman,
+            port: port(),
+            release: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8e".parse().unwrap(),
+            run: ContainerRun::Image(format!("docker.io/library/nginx@{digest}").parse().unwrap()),
+            container_port: "80".parse().unwrap(),
+            memory: None,
+            cpu: None,
+            env: Vec::new().try_into().unwrap(),
+            writable_root: false,
+            capabilities: std::collections::BTreeSet::new(),
+        };
+
+        let built = driver
+            .build_image(&app(), ContainerEngine::Podman, deployment, &build)
+            .await
+            .unwrap();
+        driver.write_container(&unit).await.unwrap();
+        driver
+            .remove_images(&app(), ContainerEngine::Podman, ImageKeep::default())
+            .await
+            .unwrap();
+        driver.apply_connections(Network::default()).await.unwrap();
+
+        assert_eq!(built, digest);
+        assert_eq!(
+            helper.asked(),
+            [
+                HelperRequest::BuildImage {
+                    app: app(),
+                    engine: ContainerEngine::Podman,
+                    deployment,
+                    build,
+                },
+                HelperRequest::WriteContainerUnit { spec: unit },
+                HelperRequest::RemoveImages {
+                    app: app(),
+                    engine: ContainerEngine::Podman,
+                    keep: ImageKeep::default(),
+                },
+                HelperRequest::ApplyConnections {
+                    network: Network::default(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn logs_answered_with_something_else_are_refused() {
+        let helper = FakeHelper::start(vec![HelperResponse::Done]);
+
+        let error = driver(&helper)
+            .logs(&app(), None, "10".parse().unwrap())
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, RuntimeError::UnexpectedAnswer), "{error:?}");
     }
 
     #[tokio::test]
