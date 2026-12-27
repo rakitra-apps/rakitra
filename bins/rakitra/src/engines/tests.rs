@@ -154,182 +154,191 @@ fn served(
 
 const DONE: (&str, &str) = ("204 No Content", "");
 
+/// A command, the request it sends and what it says.
+type Change = (
+    &'static [&'static str],
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+const CHANGES: &[Change] = &[
+    (
+        &["container", "start", "web1", "docker", "db"],
+        "post /containers/docker/db/actions",
+        r#"{"action":"start"}"#,
+        "Started container db.\n",
+    ),
+    (
+        &["container", "restart", "web1", "docker", "db"],
+        "post /containers/docker/db/actions",
+        r#"{"action":"restart"}"#,
+        "Restarted container db.\n",
+    ),
+    (
+        &["container", "remove", "web1", "docker", "db", "--yes"],
+        "delete /containers/docker/db",
+        "",
+        "Removed container db.\n",
+    ),
+    (
+        &["pod", "start", "web1", "p"],
+        "post /pods/p/actions",
+        r#"{"action":"start"}"#,
+        "Started pod p.\n",
+    ),
+    (
+        &["pod", "stop", "web1", "p"],
+        "post /pods/p/actions",
+        r#"{"action":"stop"}"#,
+        "Stopped pod p.\n",
+    ),
+    (
+        &["pod", "restart", "web1", "p"],
+        "post /pods/p/actions",
+        r#"{"action":"restart"}"#,
+        "Restarted pod p.\n",
+    ),
+    (
+        &["pod", "remove", "web1", "p", "--yes"],
+        "delete /pods/p",
+        "",
+        "Removed pod p.\n",
+    ),
+    (
+        &["image", "pull", "web1", "docker", "nginx:1"],
+        "post /images/docker/pull",
+        r#"{"image":"nginx:1"}"#,
+        "Pulled nginx:1.\n",
+    ),
+    (
+        &["image", "push", "web1", "docker", "nginx:1"],
+        "post /images/docker/push",
+        r#"{"image":"nginx:1"}"#,
+        "Pushed nginx:1.\n",
+    ),
+    (
+        &["image", "tag", "web1", "docker", "a", "b"],
+        "post /images/docker/tag",
+        r#"{"source":"a","target":"b"}"#,
+        "Tagged b.\n",
+    ),
+    (
+        &["image", "remove", "web1", "docker", "a", "--yes"],
+        "post /images/docker/remove",
+        r#"{"image":"a"}"#,
+        "Removed image a.\n",
+    ),
+    (
+        &["image", "prune", "web1", "docker", "--yes"],
+        "post /images/docker/prune",
+        "",
+        "Removed the images nothing uses.\n",
+    ),
+    (
+        &[
+            "image",
+            "build",
+            "web1",
+            "docker",
+            "https://h/r",
+            "t",
+            "--branch",
+            "main",
+        ],
+        "post /images/docker/build",
+        r#"{"url":"https://h/r","branch":"main","tag":"t"}"#,
+        "Built t.\n",
+    ),
+    (
+        &["volume", "create", "web1", "docker", "data"],
+        "post /volumes/docker/create",
+        r#"{"name":"data"}"#,
+        "Created volume data.\n",
+    ),
+    (
+        &["volume", "remove", "web1", "docker", "data", "--yes"],
+        "post /volumes/docker/remove",
+        r#"{"name":"data"}"#,
+        "Removed volume data.\n",
+    ),
+    (
+        &["volume", "prune", "web1", "docker", "--yes"],
+        "post /volumes/docker/prune",
+        "",
+        "Removed the volumes nothing uses.\n",
+    ),
+    (
+        &["network", "create", "web1", "docker", "back", "--internal"],
+        "post /networks/docker/create",
+        r#"{"name":"back","internal":true}"#,
+        "Created network back.\n",
+    ),
+    (
+        &["network", "remove", "web1", "docker", "back", "--yes"],
+        "post /networks/docker/remove",
+        r#"{"name":"back"}"#,
+        "Removed network back.\n",
+    ),
+    (
+        &["network", "prune", "web1", "docker", "--yes"],
+        "post /networks/docker/prune",
+        "",
+        "Removed the networks nothing uses.\n",
+    ),
+    (
+        &["registry", "logout", "web1", "ghcr.io"],
+        "delete /registries/ghcr.io",
+        "",
+        "Forgot the login of ghcr.io.\n",
+    ),
+    (
+        &["service", "start", "web1", "nginx"],
+        "post /services/nginx/actions",
+        r#"{"action":"start"}"#,
+        "Started nginx.\n",
+    ),
+    (
+        &["service", "stop", "web1", "nginx"],
+        "post /services/nginx/actions",
+        r#"{"action":"stop"}"#,
+        "Stopped nginx.\n",
+    ),
+    (
+        &["service", "restart", "web1", "nginx"],
+        "post /services/nginx/actions",
+        r#"{"action":"restart"}"#,
+        "Restarted nginx.\n",
+    ),
+    (
+        &["service", "enable", "web1", "nginx"],
+        "post /services/nginx/actions",
+        r#"{"action":"enable"}"#,
+        "Enabled nginx.\n",
+    ),
+    (
+        &["service", "disable", "web1", "nginx"],
+        "post /services/nginx/actions",
+        r#"{"action":"disable"}"#,
+        "Disabled nginx.\n",
+    ),
+    (
+        &["secret", "remove", "web1", "key", "--yes"],
+        "delete /secrets/key",
+        "",
+        "Removed secret key.\n",
+    ),
+    (
+        &["config", "remove", "web1", "key", "--yes"],
+        "delete /configs/key",
+        "",
+        "Removed config key.\n",
+    ),
+];
+
 #[test]
 fn a_change_sends_its_request_and_says_what_it_did() {
-    let cases: &[(&[&str], &str, &str, &str)] = &[
-        (
-            &["container", "start", "web1", "docker", "db"],
-            "post /containers/docker/db/actions",
-            r#"{"action":"start"}"#,
-            "Started container db.\n",
-        ),
-        (
-            &["container", "restart", "web1", "docker", "db"],
-            "post /containers/docker/db/actions",
-            r#"{"action":"restart"}"#,
-            "Restarted container db.\n",
-        ),
-        (
-            &["container", "remove", "web1", "docker", "db", "--yes"],
-            "delete /containers/docker/db",
-            "",
-            "Removed container db.\n",
-        ),
-        (
-            &["pod", "start", "web1", "p"],
-            "post /pods/p/actions",
-            r#"{"action":"start"}"#,
-            "Started pod p.\n",
-        ),
-        (
-            &["pod", "stop", "web1", "p"],
-            "post /pods/p/actions",
-            r#"{"action":"stop"}"#,
-            "Stopped pod p.\n",
-        ),
-        (
-            &["pod", "restart", "web1", "p"],
-            "post /pods/p/actions",
-            r#"{"action":"restart"}"#,
-            "Restarted pod p.\n",
-        ),
-        (
-            &["pod", "remove", "web1", "p", "--yes"],
-            "delete /pods/p",
-            "",
-            "Removed pod p.\n",
-        ),
-        (
-            &["image", "pull", "web1", "docker", "nginx:1"],
-            "post /images/docker/pull",
-            r#"{"image":"nginx:1"}"#,
-            "Pulled nginx:1.\n",
-        ),
-        (
-            &["image", "push", "web1", "docker", "nginx:1"],
-            "post /images/docker/push",
-            r#"{"image":"nginx:1"}"#,
-            "Pushed nginx:1.\n",
-        ),
-        (
-            &["image", "tag", "web1", "docker", "a", "b"],
-            "post /images/docker/tag",
-            r#"{"source":"a","target":"b"}"#,
-            "Tagged b.\n",
-        ),
-        (
-            &["image", "remove", "web1", "docker", "a", "--yes"],
-            "post /images/docker/remove",
-            r#"{"image":"a"}"#,
-            "Removed image a.\n",
-        ),
-        (
-            &["image", "prune", "web1", "docker", "--yes"],
-            "post /images/docker/prune",
-            "",
-            "Removed the images nothing uses.\n",
-        ),
-        (
-            &[
-                "image",
-                "build",
-                "web1",
-                "docker",
-                "https://h/r",
-                "t",
-                "--branch",
-                "main",
-            ],
-            "post /images/docker/build",
-            r#"{"url":"https://h/r","branch":"main","tag":"t"}"#,
-            "Built t.\n",
-        ),
-        (
-            &["volume", "create", "web1", "docker", "data"],
-            "post /volumes/docker/create",
-            r#"{"name":"data"}"#,
-            "Created volume data.\n",
-        ),
-        (
-            &["volume", "remove", "web1", "docker", "data", "--yes"],
-            "post /volumes/docker/remove",
-            r#"{"name":"data"}"#,
-            "Removed volume data.\n",
-        ),
-        (
-            &["volume", "prune", "web1", "docker", "--yes"],
-            "post /volumes/docker/prune",
-            "",
-            "Removed the volumes nothing uses.\n",
-        ),
-        (
-            &["network", "create", "web1", "docker", "back", "--internal"],
-            "post /networks/docker/create",
-            r#"{"name":"back","internal":true}"#,
-            "Created network back.\n",
-        ),
-        (
-            &["network", "remove", "web1", "docker", "back", "--yes"],
-            "post /networks/docker/remove",
-            r#"{"name":"back"}"#,
-            "Removed network back.\n",
-        ),
-        (
-            &["network", "prune", "web1", "docker", "--yes"],
-            "post /networks/docker/prune",
-            "",
-            "Removed the networks nothing uses.\n",
-        ),
-        (
-            &["registry", "logout", "web1", "ghcr.io"],
-            "delete /registries/ghcr.io",
-            "",
-            "Forgot the login of ghcr.io.\n",
-        ),
-        (
-            &["service", "start", "web1", "nginx"],
-            "post /services/nginx/actions",
-            r#"{"action":"start"}"#,
-            "Started nginx.\n",
-        ),
-        (
-            &["service", "stop", "web1", "nginx"],
-            "post /services/nginx/actions",
-            r#"{"action":"stop"}"#,
-            "Stopped nginx.\n",
-        ),
-        (
-            &["service", "restart", "web1", "nginx"],
-            "post /services/nginx/actions",
-            r#"{"action":"restart"}"#,
-            "Restarted nginx.\n",
-        ),
-        (
-            &["service", "enable", "web1", "nginx"],
-            "post /services/nginx/actions",
-            r#"{"action":"enable"}"#,
-            "Enabled nginx.\n",
-        ),
-        (
-            &["service", "disable", "web1", "nginx"],
-            "post /services/nginx/actions",
-            r#"{"action":"disable"}"#,
-            "Disabled nginx.\n",
-        ),
-        (
-            &["secret", "remove", "web1", "key", "--yes"],
-            "delete /secrets/key",
-            "",
-            "Removed secret key.\n",
-        ),
-        (
-            &["config", "remove", "web1", "key", "--yes"],
-            "delete /configs/key",
-            "",
-            "Removed config key.\n",
-        ),
-    ];
-    for (args, line, body, said) in cases {
+    for (args, line, body, said) in CHANGES {
         let (outcome, sent) = served(args, &[DONE], None, false);
         assert_eq!(outcome.code, 0, "{args:?}: {}", outcome.stderr);
         assert_eq!(outcome.stdout, *said, "{args:?}");

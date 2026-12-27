@@ -323,12 +323,12 @@ mod tests {
             }
         }
 
-        async fn type_bytes(&mut self, typed: Vec<u8>) -> Result<(), Error> {
-            self.take(String::from_utf8_lossy(&typed).into_owned())
+        fn type_bytes(&mut self, typed: Vec<u8>) -> impl Future<Output = Result<(), Error>> {
+            std::future::ready(self.take(String::from_utf8_lossy(&typed).into_owned()))
         }
 
-        async fn resize(&mut self, rows: u16, cols: u16) -> Result<(), Error> {
-            self.take(format!("{rows}x{cols}"))
+        fn resize(&mut self, rows: u16, cols: u16) -> impl Future<Output = Result<(), Error>> {
+            std::future::ready(self.take(format!("{rows}x{cols}")))
         }
     }
 
@@ -345,15 +345,15 @@ mod tests {
         }
     }
 
-    fn output(text: &'static str) -> Result<TerminalEvent, Error> {
-        Ok(TerminalEvent::Output(text.as_bytes().to_vec().into()))
+    fn output(text: &'static str) -> TerminalEvent {
+        TerminalEvent::Output(text.as_bytes().to_vec().into())
     }
 
     #[tokio::test]
     async fn output_is_written_and_a_new_size_is_sent_once() {
         let sent = Rc::default();
         let shell = Played {
-            events: [output("$ "), Ok(TerminalEvent::Ended("bye".to_owned()))].into(),
+            events: [Ok(output("$ ")), Ok(TerminalEvent::Ended("bye".to_owned()))].into(),
             quiet: Duration::from_millis(20),
             sent: Rc::clone(&sent),
             ..Played::default()
@@ -401,7 +401,7 @@ mod tests {
         let resizing = join(deaf(), received, &mut Vec::new(), None, || Some((1, 1))).await;
         assert!(resizing.is_err());
 
-        for event in [output("x"), Err(Error::Timeout)] {
+        for event in [Ok(output("x")), Err(Error::Timeout)] {
             let shell = Played {
                 events: [event].into(),
                 ..Played::default()

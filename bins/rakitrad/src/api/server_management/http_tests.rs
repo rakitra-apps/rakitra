@@ -146,15 +146,15 @@ fn failed(reason: HelperFailure) -> HelperResponse {
     HelperResponse::Failed { reason }
 }
 
-fn created(request: &HelperRequest) -> Option<HelperResponse> {
-    Some(match request {
+fn created(request: &HelperRequest) -> HelperResponse {
+    match request {
         HelperRequest::CreateContainer { .. } | HelperRequest::CreatePod { .. } => {
             HelperResponse::Created {
                 id: "abc123".to_owned(),
             }
         }
         _ => HelperResponse::Done,
-    })
+    }
 }
 
 #[tokio::test]
@@ -474,7 +474,7 @@ async fn actions_on_containers_and_pods_are_carried_out_and_recorded() {
 
 #[tokio::test]
 async fn containers_and_pods_are_created_from_what_is_asked() {
-    let rig = rig_with(Box::new(created)).await;
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
     let container = json!({
         "engine": "podman",
         "name": "web",
@@ -507,7 +507,7 @@ async fn containers_and_pods_are_created_from_what_is_asked() {
 
 #[tokio::test]
 async fn a_container_or_pod_that_cannot_be_is_refused_before_the_helper() {
-    let rig = rig_with(Box::new(created)).await;
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
     let container = |key: &str, value: Value| {
         let mut body = json!({
             "engine": "docker",
@@ -542,7 +542,7 @@ async fn a_container_or_pod_that_cannot_be_is_refused_before_the_helper() {
     let pod = json!({"name": "-x"});
     let refused = rig.call("POST", "pods", Some(&pod)).await;
     assert_error(&refused, ErrorCode::BadRequest);
-    assert!(rig.asked().is_empty());
+    assert_eq!(rig.asked().len(), 0);
 }
 
 #[tokio::test]
@@ -620,7 +620,7 @@ fn writes(asked: &[HelperRequest]) -> usize {
 async fn the_files_of_a_container_are_written_again_when_they_are_needed() {
     let script: Script = Box::new(|request| match request {
         HelperRequest::ContainerItems { .. } => Some(HelperResponse::ItemsPresent { all: false }),
-        other => created(other),
+        other => Some(created(other)),
     });
     let rig = rig_with(script).await;
     keep_items(&rig).await;
@@ -651,14 +651,14 @@ async fn the_files_of_a_container_are_written_again_when_they_are_needed() {
     let removed = rig.call("DELETE", "containers/docker/web", None).await;
     let records = rig.f.app.database.container_items().await.unwrap();
     assert_eq!(removed.status, 204);
-    assert!(records.is_empty());
+    assert_eq!(records.len(), 0);
 }
 
 #[tokio::test]
 async fn the_record_of_a_container_that_is_gone_is_forgotten() {
     let script: Script = Box::new(|request| match request {
         HelperRequest::ContainerItems { .. } => Some(failed(HelperFailure::NotFound)),
-        other => created(other),
+        other => Some(created(other)),
     });
     let rig = rig_with(script).await;
     keep_items(&rig).await;
@@ -688,15 +688,15 @@ async fn the_record_of_a_container_that_is_gone_is_forgotten() {
 
 #[tokio::test]
 async fn a_secret_that_does_not_exist_stops_the_creation() {
-    let rig = rig_with(Box::new(created)).await;
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
     let made = rig.call("POST", "containers", Some(&reading())).await;
     assert_error(&made, ErrorCode::NotFound);
-    assert!(rig.asked().is_empty());
+    assert_eq!(rig.asked().len(), 0);
 }
 
 #[tokio::test]
 async fn a_worker_is_sent_its_secrets_sealed_to_its_key() {
-    let rig = rig_with(Box::new(created)).await;
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
     let (id, worker) = rig.worker().await;
     let value = json!({"value": "s3cret"});
     for tail in ["secrets/token", "configs/app"] {
@@ -753,7 +753,7 @@ secrets:
 
 #[tokio::test]
 async fn a_stack_is_made_as_one_network_and_its_containers() {
-    let rig = rig_with(Box::new(created)).await;
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
     keep_items(&rig).await;
 
     let made = rig.call("POST", "stacks", Some(&compose(SHOP))).await;
@@ -776,7 +776,7 @@ async fn a_stack_that_cannot_be_made_whole_is_taken_back() {
         }
         HelperRequest::RemoveNetwork { .. } => Some(failed(HelperFailure::Io)),
         HelperRequest::ContainerAction { .. } => Some(HelperResponse::Pong),
-        other => created(other),
+        other => Some(created(other)),
     });
     let rig = rig_with(script).await;
     keep_items(&rig).await;
@@ -799,7 +799,7 @@ async fn a_stack_that_cannot_be_made_whole_is_taken_back() {
 
 #[tokio::test]
 async fn a_stack_that_cannot_be_is_refused() {
-    let rig = rig_with(Box::new(created)).await;
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
     let one = "services:\n  web:\n    image: docker.io/library/nginx:1\n";
 
     for (engine, name, text) in [
@@ -813,7 +813,7 @@ async fn a_stack_that_cannot_be_is_refused() {
         let answer = rig.call("POST", "stacks", Some(&body)).await;
         assert_eq!(answer.status, 400, "{name} {text}: {answer:?}");
     }
-    assert!(rig.asked().is_empty());
+    assert_eq!(rig.asked().len(), 0);
 }
 
 #[tokio::test]
@@ -925,7 +925,7 @@ async fn a_change_of_an_engine_that_cannot_be_is_refused() {
         let answer = rig.call(method, tail, body).await;
         assert_error(&answer, ErrorCode::NotFound);
     }
-    assert!(rig.asked().is_empty());
+    assert_eq!(rig.asked().len(), 0);
 }
 
 #[tokio::test]
@@ -1008,8 +1008,8 @@ impl Rig {
     }
 }
 
-fn measured(request: &HelperRequest) -> Option<HelperResponse> {
-    Some(match request {
+fn measured(request: &HelperRequest) -> HelperResponse {
+    match request {
         HelperRequest::AppUsage { .. } => HelperResponse::AppUsage {
             usage: Some(AppUsage {
                 instances: 2,
@@ -1019,15 +1019,15 @@ fn measured(request: &HelperRequest) -> Option<HelperResponse> {
         },
         HelperRequest::ReadBuildLog { offset, .. } => HelperResponse::BuildLog {
             text: "built".to_owned(),
-            next: offset + 5,
+            next: offset.saturating_add(5),
         },
         _ => HelperResponse::Pong,
-    })
+    }
 }
 
 #[tokio::test]
 async fn the_use_of_an_app_and_what_its_build_prints_are_read() {
-    let rig = rig_with(Box::new(measured)).await;
+    let rig = rig_with(Box::new(|request| Some(measured(request)))).await;
     let (app, deployment) = web(&rig).await;
 
     let used = rig.read(&format!("/v1/apps/{app}/usage")).await;
@@ -1072,7 +1072,7 @@ async fn the_use_of_what_does_not_exist_or_cannot_be_asked_is_refused() {
 
 #[tokio::test]
 async fn a_database_call_that_fails_never_reports_a_use() {
-    let rig = rig_with(Box::new(measured)).await;
+    let rig = rig_with(Box::new(|request| Some(measured(request)))).await;
     let (app, deployment) = web(&rig).await;
 
     for path in [

@@ -386,7 +386,7 @@ mod tests {
             capabilities: std::collections::BTreeSet::new(),
         };
 
-        let built = driver
+        let image = driver
             .build_image(&app(), ContainerEngine::Podman, deployment, &build)
             .await
             .unwrap();
@@ -397,7 +397,7 @@ mod tests {
             .unwrap();
         driver.apply_connections(Network::default()).await.unwrap();
 
-        assert_eq!(built, digest);
+        assert_eq!(image, digest);
         assert_eq!(
             helper.asked(),
             [

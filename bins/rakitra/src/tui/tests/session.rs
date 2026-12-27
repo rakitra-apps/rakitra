@@ -620,3 +620,34 @@ async fn keys_that_cannot_be_read_end_the_wait() {
         .unwrap_err();
     assert_eq!(error.to_string(), "no keys");
 }
+
+#[test]
+fn a_list_of_a_server_is_read_no_further_than_the_most_it_lists() {
+    let service = r#"{"name":"nginx","state":"active","boot":"enabled","protected":false}"#;
+    let item = r#"{"type":"container","id":"1","name":"db","image":"pg","state":"running","status":"up","ports":"","rakitra":true}"#;
+    let services = format!(
+        r#"{{"services":[{}],"next":2000}}"#,
+        vec![service; 2000].join(",")
+    );
+    let containers = format!(
+        r#"{{"items":[{}],"next":2000}}"#,
+        vec![item; 2000].join(",")
+    );
+    let mut steps: Vec<Step> = keys("v").collect();
+    steps.push(Step::Key(KeyCode::Enter));
+    steps.extend(keys("6"));
+    let played = play(
+        &[
+            ok(APPS),
+            ok(SERVERS),
+            ok(MANAGE),
+            ok(&containers),
+            ok(MANAGE),
+            ok(&services),
+        ],
+        steps,
+    );
+    assert_eq!(played.failed, None);
+    // Neither list was asked for a second page.
+    assert_eq!(played.sent.len(), 6);
+}

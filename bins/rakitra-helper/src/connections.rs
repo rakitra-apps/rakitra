@@ -1293,7 +1293,7 @@ mod tests {
         let fixture = fixture();
         let state = fixture.system.paths.connections.join(STATE);
         let web = name("web");
-        assert!(variables(&fixture.system, &web).await.unwrap().is_empty());
+        assert_eq!(variables(&fixture.system, &web).await.unwrap().len(), 0);
 
         std::fs::create_dir_all(&fixture.system.paths.connections).unwrap();
         std::fs::write(&state, "not json").unwrap();

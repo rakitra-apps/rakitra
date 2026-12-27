@@ -107,7 +107,7 @@ async fn images_change_from_manage_up() {
             fixture.ask(request).await,
             refused(HelperFailure::LevelTooLow)
         );
-        assert!(fixture.ran().is_empty());
+        assert_eq!(fixture.ran().len(), 0);
     }
 }
 
@@ -180,7 +180,7 @@ async fn an_image_rakitra_made_is_left_alone() {
             fixture.ask(request).await,
             refused(HelperFailure::Protected)
         );
-        assert!(fixture.ran().is_empty());
+        assert_eq!(fixture.ran().len(), 0);
     }
 }
 
@@ -392,7 +392,7 @@ async fn what_is_kept_is_neither_made_nor_removed() {
             refused(HelperFailure::Protected)
         );
     }
-    assert!(fixture.ran().is_empty());
+    assert_eq!(fixture.ran().len(), 0);
     for (words, request) in [
         ("volume inspect", remove_volume("data")),
         ("network inspect", remove_network("back")),
@@ -652,7 +652,10 @@ fn openrc() -> Fixture {
     fixture
 }
 
-fn listed(answer: HelperResponse) -> (Vec<(String, String, String, bool)>, Option<u32>) {
+/// A unit: its name, state, boot setting and whether it is protected.
+type Row = (String, String, String, bool);
+
+fn listed(answer: HelperResponse) -> (Vec<Row>, Option<u32>) {
     match answer {
         HelperResponse::Services { services, next } => (
             services
@@ -665,7 +668,7 @@ fn listed(answer: HelperResponse) -> (Vec<(String, String, String, bool)>, Optio
     }
 }
 
-fn row(name: &str, state: &str, boot: &str, kept: bool) -> (String, String, String, bool) {
+fn row(name: &str, state: &str, boot: &str, kept: bool) -> Row {
     (name.to_owned(), state.to_owned(), boot.to_owned(), kept)
 }
 
@@ -698,9 +701,10 @@ async fn the_services_of_systemd_are_listed_by_name() {
 #[tokio::test]
 async fn a_long_list_of_services_comes_in_pages() {
     let fixture = full();
-    let files: String = (0..rakitra_ipc::MAX_INVENTORY_ITEMS + 3)
+    let files = (0..rakitra_ipc::MAX_INVENTORY_ITEMS + 3)
         .map(|index| format!("s{index:05}.service enabled\n"))
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     fixture
         .runner()
         .print_next("list-unit-files", files.clone());
@@ -729,7 +733,7 @@ async fn the_services_of_openrc_are_read_from_its_directories() {
             row("sshd", "stopped", "disabled", true),
         ]
     );
-    assert!(fixture.ran().is_empty());
+    assert_eq!(fixture.ran().len(), 0);
 
     let mut bare = full();
     bare.system.init = Init::OpenRc;
