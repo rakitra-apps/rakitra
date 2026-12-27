@@ -449,4 +449,59 @@ mod tests {
         );
         assert!(matches!(result, Err(AptError::Download { .. })));
     }
+
+    #[test]
+    fn a_broken_escape_or_another_archive_is_no_package() {
+        for line in [
+            "'file:/var/lib/rakitra-mirror/debian/pool/x%.deb' x 1",
+            "'file:/var/lib/rakitra-mirror/debian/pool/x%zz.deb' x 1",
+            "'file:/var/lib/rakitra-mirror/other/pool/x.deb' x 1",
+            "'file:/var/lib/rakitra-mirror/debian/x.deb' x 1",
+            "'file:/var/lib/rakitra-mirror/debian/pool/x.txt' x 1",
+            "'file:/var/lib/rakitra-mirror/debian/pool/../x.deb' x 1",
+            "'file:/var/lib/rakitra-mirror/debian' x 1",
+            "'file:/var/lib/rakitra-mirrorx/debian/pool/x.deb' x 1",
+            "'file:/var/lib/rakitra-mirror/debian/pool/x.deb",
+        ] {
+            assert!(package(debian_12(), line).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_written_stops_the_install() {
+        let cache = rakitra_testkit::private_dir().unwrap();
+        let blocked = cache.path().join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        let (_dir, tools) = fake_tools();
+        let (result, _) = with_vm(
+            |_, _| Ok(ok("")),
+            |vm| install(vm, &tools, "debian-12", &blocked, &PACKAGES),
+        );
+        assert!(matches!(result, Err(AptError::Cache { .. })), "{result:?}");
+    }
+
+    #[test]
+    fn a_vm_that_stops_working_at_any_step_fails_the_install() {
+        for broken in 0.. {
+            let cache = rakitra_testkit::private_dir().unwrap();
+            let (_dir, tools) = fake_tools();
+            let (result, lines) = with_vm(
+                move |line, index| {
+                    if index == broken {
+                        return Err(crate::fake::unrunnable());
+                    }
+                    Ok(if line.contains("'--print-uris'") {
+                        ok(&format!("{LINE}\n"))
+                    } else {
+                        ok("")
+                    })
+                },
+                |vm| install(vm, &tools, "debian-12", cache.path(), &PACKAGES),
+            );
+            if lines.len() <= broken {
+                break;
+            }
+            assert!(result.is_err(), "step {broken}: {}", lines[broken]);
+        }
+    }
 }

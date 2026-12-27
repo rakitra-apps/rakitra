@@ -1277,4 +1277,83 @@ mod tests {
         assert_eq!(reach("/"), None);
         assert_eq!(reach("/reach/nowhere"), None);
     }
+
+    fn run_main(list: &[&str], port: Option<&str>) -> (ExitCode, String) {
+        let mut out = Vec::new();
+        let code = main_with_args(&args(list), port, &mut out);
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn main_runs_a_probe_and_a_watch() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_str().unwrap();
+        let (code, text) = run_main(&["probe", data, "/nonexistent"], None);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(text.contains("write_data=yes\n"), "{text}");
+
+        let addr = app().to_string();
+        for version in ["-", "v2"] {
+            let list = ["watch", &addr, "web.test", version, version, "--", "false"];
+            let (code, text) = run_main(&list, None);
+            assert_eq!(code, ExitCode::FAILURE);
+            assert!(text.starts_with("error: "), "{text}");
+        }
+    }
+
+    #[test]
+    fn main_reports_addresses_it_cannot_serve_on() {
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = taken.local_addr().unwrap();
+        let port = addr.port().to_string();
+        let (code, text) = run_main(&["serve-public"], Some(&port));
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(text.contains("cannot listen on 0.0.0.0:"), "{text}");
+        let (code, text) = run_main(&["registry", &addr.to_string(), "/layouts"], None);
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(text.contains("cannot listen on "), "{text}");
+    }
+
+    #[test]
+    fn mode_refuses_a_registry_without_an_address_and_an_absolute_dir() {
+        assert!(
+            mode(&args(&["registry", "here", "/layouts"]), None)
+                .unwrap_err()
+                .contains("is not an address")
+        );
+        assert_eq!(
+            mode(&args(&["registry", "127.0.0.1:5000", "layouts"]), None),
+            Err(USAGE.to_owned())
+        );
+    }
+
+    #[test]
+    fn the_registry_answers_each_client_on_its_own_thread() {
+        let (dir, digest) = layout();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let path = dir.path().to_str().unwrap().to_owned();
+        thread::spawn(move || serve_registry(&listener, &path));
+
+        assert_eq!(get(addr, "registry", "/v2/", None).unwrap(), "200\n{}");
+        let blob = get(addr, "registry", &format!("/v2/app/blobs/{digest}"), None).unwrap();
+        assert_eq!(blob, "200\n{\"layers\":[]}");
+    }
+
+    #[test]
+    fn a_layout_that_names_no_digest_has_no_manifest() {
+        let (dir, _) = layout();
+        for index in ["{}", "{\"digest\":\"sha256:1\"}", "{\"digest\":\""] {
+            std::fs::write(dir.path().join("v1/index.json"), index).unwrap();
+            assert!(registry_object(dir.path(), "/v2/app/manifests/v1").is_none());
+        }
+        let digest = format!("sha256:{}", "g".repeat(64));
+        assert!(registry_object(dir.path(), &format!("/v2/app/blobs/{digest}")).is_none());
+        assert!(registry_object(dir.path(), "/v2/app/manifests/.hidden").is_none());
+    }
+
+    #[test]
+    fn a_connection_that_is_not_set_reaches_nothing() {
+        assert_eq!(reach("/reach/RAKITRA_CONNECT_NEVER_SET"), None);
+    }
 }
