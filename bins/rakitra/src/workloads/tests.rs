@@ -1715,3 +1715,55 @@ fn app_strict_puts_the_mode() {
         ]
     );
 }
+
+#[test]
+fn app_show_says_how_a_built_container_app_is_set_up() {
+    for (source, image) in [
+        ("true", "named by its Compose file"),
+        ("false", "built from its source"),
+    ] {
+        let info = app_info().replace(
+            r#""name":"web","#,
+            &format!(
+                r#""name":"web","runtime":"docker","container":{{"compose":{source},"port":80,"writable_root":true,"capabilities":["CHOWN","SETUID"]}},"#
+            ),
+        );
+        let script = Script::new(&[("200 OK", &listings()), ("200 OK", &info)]);
+
+        let outcome = rakitra(&["app", "show", "web"], &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        for row in [image, "writable root  yes\n", "CHOWN, SETUID\n"] {
+            assert!(outcome.stdout.contains(row), "{row}: {}", outcome.stdout);
+        }
+    }
+}
+
+#[test]
+fn app_create_of_a_container_built_from_its_source_names_no_image() {
+    for (flag, body) in [
+        ("--container", r#"{"name":"web","container":{"port":80}}"#),
+        (
+            "--compose",
+            r#"{"name":"web","container":{"compose":true,"port":80}}"#,
+        ),
+    ] {
+        let script = Script::new(&[
+            ("200 OK", &projects()),
+            ("200 OK", &environments()),
+            ("201 Created", &container_app_info()),
+        ]);
+
+        let outcome = rakitra(
+            &[
+                "app", "create", "web", "-p", "shop", "-e", "prod", flag, "--port", "80",
+            ],
+            &script.context,
+            None,
+            None,
+        );
+
+        assert_eq!(outcome.code, EXIT_OK, "{flag}: {}", outcome.stderr);
+        assert_eq!(script.seen()[2].body, body, "{flag}");
+    }
+}

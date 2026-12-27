@@ -532,3 +532,91 @@ fn the_command_fails_before_it_takes_the_screen() {
         assert!(out.stderr.contains(code), "{}", out.stderr);
     }
 }
+
+#[test]
+fn services_are_read_page_by_page_until_one_does_not_move_on() {
+    let first = r#"{"services":[{"name":"nginx","state":"active","boot":"enabled","protected":false}],"next":1}"#;
+    let stuck = r#"{"services":[{"name":"redis","state":"active","boot":"enabled","protected":false}],"next":1}"#;
+    let mut steps: Vec<Step> = keys("v").collect();
+    steps.push(Step::Key(KeyCode::Enter));
+    steps.extend(keys("6"));
+    let played = play(
+        &[
+            ok(APPS),
+            ok(SERVERS),
+            ok(MANAGE),
+            ok(CONTAINERS),
+            ok(MANAGE),
+            ok(first),
+            ok(stuck),
+        ],
+        steps,
+    );
+    assert_eq!(played.failed, None);
+    played.shows(&["nginx", "redis"]);
+    let base = format!("/v1/servers/{SERVER}/services");
+    assert_eq!(played.sent[5].0, format!("get {base}?offset=0"));
+    assert_eq!(played.sent[6].0, format!("get {base}?offset=1"));
+}
+
+#[test]
+fn a_session_that_ends_while_a_server_is_listed_is_left() {
+    let gone = r#"{"error":{"code":"unauthenticated","message":"signed out"}}"#;
+    let mut steps: Vec<Step> = keys("v").collect();
+    steps.push(Step::Key(KeyCode::Enter));
+    let played = play(
+        &[
+            ok(APPS),
+            ok(SERVERS),
+            ok(MANAGE),
+            ("401 Unauthorized", gone),
+        ],
+        steps,
+    );
+    assert!(played.failed.unwrap().contains("signed out"));
+}
+
+/// Gives the same key `left` times, then nothing, only while a request is
+/// under way.
+struct Busy {
+    left: usize,
+}
+
+impl Keys for Busy {
+    fn next(&mut self, busy: bool) -> io::Result<Option<Typed>> {
+        assert!(busy);
+        let Some(left) = self.left.checked_sub(1) else {
+            return Ok(None);
+        };
+        self.left = left;
+        Ok(Some(Typed::Key(key(KeyCode::Char('a')))))
+    }
+}
+
+struct Broken;
+
+impl Keys for Broken {
+    fn next(&mut self, _busy: bool) -> io::Result<Option<Typed>> {
+        Err(io::Error::other("no keys"))
+    }
+}
+
+#[tokio::test]
+async fn only_so_much_typed_during_a_request_is_kept() {
+    let mut typed = VecDeque::new();
+    let mut keys = Busy { left: 10_000 };
+    let work = tokio::time::sleep(crate::tui::TICK * 3);
+    let done = or_interrupted(work, &mut keys, &mut typed).await.unwrap();
+    assert_eq!(done, Some(()));
+    assert_eq!(typed.len(), crate::tui::TYPED_KEPT);
+}
+
+#[tokio::test]
+async fn keys_that_cannot_be_read_end_the_wait() {
+    let mut typed = VecDeque::new();
+    let work = std::future::pending::<()>();
+    let error = or_interrupted(work, &mut Broken, &mut typed)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "no keys");
+}

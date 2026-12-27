@@ -431,3 +431,20 @@ fn a_question_and_a_password_form_send_the_action_they_hold() {
     assert_eq!(filled(code, &["123456"]), "reauth true");
     assert_eq!(filled(Form::password(action), &["pw"]), "reauth false");
 }
+
+#[test]
+fn a_key_with_nothing_to_act_on_does_nothing() {
+    // The mode of the app is not known before its connections are read.
+    let unread = on(Page::App(web(), Tab::Connections), resource("x"));
+    assert_eq!(pressed(unread, KeyCode::Char('s')), "nothing");
+    let secret = held(Kind::Secrets, "key");
+    assert_eq!(pressed(secret, KeyCode::Enter), "nothing");
+}
+
+#[test]
+fn a_load_that_failed_keeps_what_the_page_already_shows() {
+    let mut state = held(Kind::Secrets, "key");
+    let shown = state.content.clone();
+    state.give_up_loading();
+    assert_eq!(state.content, shown);
+}

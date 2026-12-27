@@ -616,3 +616,20 @@ fn an_address_trusted_nowhere_has_no_root_to_check_against() {
     };
     assert!(failure.message.contains("not valid"), "{}", failure.message);
 }
+
+#[test]
+fn the_host_of_a_request_names_the_port_only_when_it_is_not_the_default() {
+    let server = TlsServer::start(Vec::new());
+    let (_dir, context) = server.context(true);
+    for (address, host) in [
+        ("https://localhost", "localhost"),
+        ("https://localhost:8443", "localhost:8443"),
+        ("https://[::1]:8443", "[::1]:8443"),
+    ] {
+        let Ok(Address::Https(address)) = address.parse::<Address>() else {
+            panic!("{address}");
+        };
+        let connector = tls_connector(&context.tls, &address).unwrap();
+        assert_eq!(connector.host(), host);
+    }
+}
