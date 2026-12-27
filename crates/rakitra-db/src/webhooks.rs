@@ -249,7 +249,8 @@ impl Database {
                     });
                 }
                 let id = queued.id.to_string();
-                let row = params![id, app, None::<String>, "git", queued.actor, now];
+                let no_image = None::<String>;
+                let row = params![id, app, None::<String>, "git", queued.actor, now, no_image];
                 tx.execute(sql::INSERT_DEPLOYMENT, row)?;
                 let about = queued.id;
                 (WebhookPush::Queued(queued), "deployment.create", about)
