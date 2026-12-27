@@ -486,6 +486,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn each_wrong_answer_is_named() {
+        for (part, answer, what) in [
+            ("'/v2/'", "404\n", "the registry of the guest answers"),
+            ("'rakitra-box--*'", "", "one instance"),
+            (
+                "'rakitra-box--*'",
+                "rakitra-box--.service loaded active running x\n",
+                "one instance",
+            ),
+            (
+                "'rakitra-box--*'",
+                "rakitra-box--2x.service loaded active running x\n",
+                "one instance",
+            ),
+            ("'logs'", "nothing\n", "the log of the app is read"),
+            ("box2", "rakitra-ctr-box2.service loaded\n", "leaves nothing behind"),
+        ] {
+            let (result, _) = scenario(move |line, deleted| {
+                if line.contains(part) && (part != "box2" || line.contains("'list-units'")) {
+                    ok(answer)
+                } else {
+                    healthy(line, deleted)
+                }
+            });
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(what), "{part} {answer:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn data_that_stays_after_a_delete_is_named() {
+        let (result, _) = scenario(|line, deleted| {
+            if line.starts_with("'test' '-e'") {
+                ok("")
+            } else {
+                healthy(line, deleted)
+            }
+        });
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("leaves nothing behind"), "{error}");
+    }
+
+    #[test]
     fn a_vm_that_stops_working_at_any_step_fails_the_scenario() {
         for broken in 0.. {
             let cache = rakitra_testkit::private_dir().unwrap();
