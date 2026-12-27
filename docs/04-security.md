@@ -171,7 +171,7 @@ Authorization happens in the service layer (`rakitrad::access`), not only in HTT
 
 ## Server management
 
-Planned for Phase 2 ([ADR 0048](adr/0048-server-management-security.md)). Managing Docker, Podman and native services is off by default. Each server has a level that only root on that server can raise and that the helper enforces. At the `full` level, a stolen owner session or code execution in `rakitrad` is root on that server.
+Planned for Phase 2 ([ADR 0048](adr/0048-server-management-security.md)). Managing Docker, Podman and native services is off by default. Each server has a level that only root on that server can raise and that the helper enforces. At the `full` level, a stolen owner session or code execution in `rakitrad` is root on that server. The operations and the resources they act on are in [ADR 0050](adr/0050-server-management-operations.md): every operation is a typed request of the helper, and what Rakitra made for its apps is read only.
 
 ## Secrets
 

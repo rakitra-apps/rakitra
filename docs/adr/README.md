@@ -73,3 +73,4 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0047](0047-docker.md) | Docker apps: the helper runs the `docker` command | Accepted |
 | [0048](0048-server-management-security.md) | Security of Docker, Podman and server management | Accepted |
 | [0049](0049-app-connections.md) | Connections between apps and strict rules | Accepted |
+| [0050](0050-server-management-operations.md) | Server management: operations, scope and transport | Accepted |

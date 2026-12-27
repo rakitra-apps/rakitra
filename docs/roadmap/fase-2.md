@@ -23,7 +23,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 |---|---|---|---|
 | M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
 | M2 | Connections between apps: declared connections, strict rules per app | 5 | ✅ 5/5 |
-| M3 | Docker, Podman and server management | 10 | ⬜ 0/10 |
+| M3 | Docker, Podman and server management | 10 | 🟨 1/10 |
 | M4 | Basic web UI | 9 | ⬜ 0/9 |
 | M5 | Terminal UI | 4 | ⬜ 0/4 |
 | M6 | Final testing, documentation, release | 5 | ⬜ 0/5 |
@@ -75,7 +75,7 @@ Everything the Docker and Podman of a server offer, managed from Rakitra, so tha
 - **This is root equivalent.** Full control of Docker can read and write any file of the server, so a stolen panel session gives the whole server. 3.1 decides the protections: owner only, a second factor, re-authentication, audit log, and typed operations in the helper with no raw access to the socket.
 - Podman has no Swarm, and keeps a separate set of resources per user. Docker configs and secrets exist only in Swarm mode.
 
-- [ ] **3.1** ⬜ 🔒 📝 Design and ADR: [ADR 0048](../adr/0048-server-management-security.md) (security, accepted 2026-12-27), then which operations, resources of root and other users, workers, RAM budgets. Spike on the tier 1 distributions. Replaces parts of [ADR 0047](../adr/0047-docker.md) and K25.
+- [x] **3.1** ✅ 🔒 📝 Design and ADR: [ADR 0048](../adr/0048-server-management-security.md) (security, accepted 2026-12-27) and [ADR 0050](../adr/0050-server-management-operations.md) (which operations, resources of root and other users, workers, RAM budgets). Spike on Debian 12, Ubuntu 22.04 and Alpine 3.25. Replaces parts of [ADR 0047](../adr/0047-docker.md) and K25.
 - [ ] **3.2** ⬜ 🔒 Inventory of containers, pods, images, volumes, networks and disk use, on the main server and on workers.
 - [ ] **3.3** ⬜ 🔒 Containers and pods: create, start, stop, restart, remove, inspect, stats and logs.
 - [ ] **3.4** ⬜ 🔒 A terminal inside a container.
