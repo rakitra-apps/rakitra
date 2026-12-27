@@ -231,3 +231,83 @@ async fn an_app_others_connect_to_is_not_deleted() {
     f.db.delete_app(&owner(), f.web.id).await.unwrap();
     f.db.delete_app(&owner(), f.store.id).await.unwrap();
 }
+
+/// Runs `sql` past the checks of the schema, as damage on disk would.
+async fn damage(db: &Database, sql: &'static str) {
+    db.write(move |conn| {
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON")?;
+        conn.execute_batch(sql)?;
+        conn.execute_batch("PRAGMA ignore_check_constraints = OFF")?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_damaged_connection_is_corrupt_not_guessed() {
+    for sql in [
+        "UPDATE connections SET port = 0",
+        "UPDATE connections SET port = 70000",
+        "UPDATE connections SET name = 'NOT A NAME'",
+        "UPDATE connections SET target_address = 'nowhere'",
+    ] {
+        let f = fixture().await;
+        let target = NewTarget::Address(address("10.0.0.5:6379"));
+        f.db.add_connection(&owner(), f.web.id, &name("cache"), target)
+            .await
+            .unwrap();
+        damage(&f.db, sql).await;
+
+        for read in [
+            f.db.app_network(f.web.id).await.map(drop),
+            f.db.server_network(f.server.id).await.map(drop),
+        ] {
+            assert!(
+                matches!(read, Err(DbError::Corrupt { .. })),
+                "{sql}: {read:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_missing_table_fails_every_use_and_writes_nothing() {
+    for sql in [
+        "DROP TABLE connections",
+        "DROP TABLE instances",
+        "DROP TABLE audit_log",
+    ] {
+        let f = fixture().await;
+        let target = NewTarget::App(f.store.id);
+        f.db.add_connection(&owner(), f.web.id, &name("store"), target)
+            .await
+            .unwrap();
+        damage(&f.db, sql).await;
+
+        let added =
+            f.db.add_connection(&owner(), f.web.id, &name("more"), target)
+                .await;
+        let removed =
+            f.db.remove_connection(&owner(), f.web.id, &name("store"))
+                .await;
+        let strict = f.db.set_strict(&owner(), f.web.id, true).await;
+        let listed = f.db.server_network(f.server.id).await;
+
+        match sql {
+            // Only the server's view asks for the instances.
+            "DROP TABLE instances" => assert!(listed.is_err(), "{sql}"),
+            // Nothing is changed without its audit event.
+            "DROP TABLE audit_log" => {
+                assert!(added.is_err() && removed.is_err() && strict.is_err());
+                let network = f.db.app_network(f.web.id).await.unwrap();
+                assert!(!network.strict);
+                assert_eq!(network.connections.len(), 1);
+            }
+            _ => assert!(
+                added.is_err() && removed.is_err() && strict.is_err() && listed.is_err(),
+                "{sql}"
+            ),
+        }
+    }
+}
