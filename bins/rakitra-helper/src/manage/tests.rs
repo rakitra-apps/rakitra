@@ -361,6 +361,19 @@ fn times_are_read_with_their_offset() {
         ("2024-01-01T00:00:00+0700", None),
         ("Error: no such container", None),
         ("", None),
+        ("2024x01-01T00:00:00Z", None),
+        ("2024-01x01T00:00:00Z", None),
+        ("2024-01-01 00:00:00Z", None),
+        ("2024-01-01T00x00:00Z", None),
+        ("2024-01-01T00:00x00Z", None),
+        ("20a4-01-01T00:00:00Z", None),
+        ("2024-00-01T00:00:00Z", None),
+        ("2024-01-00T00:00:00Z", None),
+        ("2024-01-32T00:00:00Z", None),
+        ("2024-01-01T00:00:0", None),
+        ("2024-01-01T00:00:00*07:00", None),
+        ("2024-01-01T00:00:00+aa:00", None),
+        ("2024-01-01T00:00:00+07:aa", None),
     ] {
         assert_eq!(microseconds(text), micros, "{text}");
     }
@@ -1415,4 +1428,75 @@ async fn a_server_request_survives_only_the_failures_that_answer_a_question() {
         };
         assert_eq!(survived, expected, "{case}");
     }
+}
+
+#[test]
+fn a_log_line_keeps_tabs_and_drops_other_controls() {
+    let line = log_line(b"1970-01-01T00:00:01Z a\tb\x1b[0m\r").unwrap();
+
+    assert_eq!(line.message, "a\tb[0m");
+    assert!(log_line(b"yesterday it broke").is_none());
+    assert_eq!(log_line(b"1970-01-01T00:00:01Z").unwrap().message, "");
+}
+
+#[tokio::test]
+async fn a_long_log_line_is_cut_and_lines_without_a_time_are_left_out() {
+    let fixture = ready("manage\n");
+    let long = "y".repeat(200_000);
+    fixture
+        .system
+        .runner
+        .print_next("container inspect", plain("running"));
+    fixture.system.runner.print_next(
+        "logs",
+        format!("no time here\n1970-01-01T00:00:01Z {long}\n"),
+    );
+
+    let answer = fixture
+        .ask(HelperRequest::ContainerLogs {
+            engine: Engine::Docker,
+            name: "web".parse().unwrap(),
+            lines: 5,
+        })
+        .await;
+
+    let HelperResponse::ContainerLog { lines } = answer else {
+        panic!("no log: {answer:?}");
+    };
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].message.len(), MAX_MESSAGE);
+}
+
+#[tokio::test]
+async fn its_own_items_a_plain_volume_and_a_user_network_do_not_reach_the_host() {
+    let fixture = ready("manage\n");
+    let source = fixture.system.paths.items.join("web/secrets/token");
+    let output = json!([{
+        "Id": "abc123",
+        "Name": "/web",
+        "State": {"Status": "exited"},
+        "HostConfig": {"NetworkMode": "shop"},
+        "Mounts": [
+            {"Type": "bind", "Source": source, "Destination": "/run/secrets/token", "RW": false},
+            {"Type": "volume", "Name": "data"},
+            {"Type": "tmpfs"},
+        ],
+    }]);
+    fixture.system.runner.print_next(
+        "volume inspect",
+        json!([{"Driver": "local", "Options": {}}]).to_string(),
+    );
+
+    let answer = act_on(
+        &fixture,
+        output.to_string(),
+        ContainerAction::Start,
+        ManagementLevel::Manage,
+    )
+    .await;
+
+    assert!(
+        !matches!(answer, HelperResponse::Failed { .. }),
+        "{answer:?}"
+    );
 }

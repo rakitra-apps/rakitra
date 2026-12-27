@@ -60,6 +60,9 @@ async fn a_level_file_that_cannot_be_trusted_means_off() {
     }
     level_file(&fixture, "manage\n", 0o644);
     assert_eq!(level_of(&fixture).await, ManagementLevel::Manage);
+    std::fs::remove_file(&fixture.system.paths.level).unwrap();
+    std::fs::create_dir(&fixture.system.paths.level).unwrap();
+    assert_eq!(level_of(&fixture).await, ManagementLevel::Off);
 }
 
 #[tokio::test]

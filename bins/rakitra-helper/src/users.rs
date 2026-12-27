@@ -606,4 +606,28 @@ mod tests {
         assert_eq!(response, HelperResponse::Done);
         assert_eq!(fixture.ran(), Vec::<String>::new());
     }
+
+    #[tokio::test]
+    async fn the_uids_skip_lines_that_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let passwd = dir.path().join("passwd");
+        let mut bytes = b"\xff:x:1:1::\nnoid:x:none:1::\nwww-data:x:33:33::\n".to_vec();
+        bytes.extend(b"rk-web:x:997:997:someone else:/:/bin/sh\n");
+        std::fs::write(&passwd, bytes).unwrap();
+
+        let (apps, others) = uids(&passwd, vec![app()], &["www-data"]).await.unwrap();
+
+        assert!(apps.is_empty());
+        assert_eq!(others.into_iter().collect::<Vec<_>>(), [33]);
+    }
+
+    #[tokio::test]
+    async fn a_passwd_over_the_limit_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let passwd = dir.path().join("passwd");
+        let file = std::fs::File::create(&passwd).unwrap();
+        file.set_len(MAX_PASSWD_LEN + 1).unwrap();
+
+        assert!(uids(&passwd, vec![app()], &[]).await.is_err());
+    }
 }

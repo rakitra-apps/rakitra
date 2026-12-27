@@ -174,3 +174,58 @@ pub(super) fn remove<R: Runner>(system: &System<R>, name: &str) -> Result<(), Fa
         Err(error) => Err(Failure::io("removing", &dir, &error)),
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+    use crate::system::tests::Fixture;
+
+    #[test]
+    fn only_a_read_only_item_of_the_container_at_its_target_is_its_own() {
+        let fixture = Fixture::new();
+        let items = &fixture.system.paths.items;
+        let from = |rest: &str| items.join(rest).display().to_string();
+        let own = |name: &str, from: &str, to: &str, writable| {
+            is_own_mount(&fixture.system, name, from, to, writable)
+        };
+        let token = from("web/secrets/token");
+
+        assert!(own("/web", &token, "/run/secrets/token", false));
+        assert!(!own("..", &token, "/run/secrets/token", false));
+        assert!(!own("/api", &token, "/run/secrets/token", false));
+        assert!(!own("/web", &token, "/run/secrets/token", true));
+        assert!(!own("/web", &token, "/etc/token", false));
+        assert!(!own("/web", &from("web/secrets"), "/run/secrets", false));
+        assert!(!own(
+            "/web",
+            &from("web/secrets/a/b"),
+            "/run/secrets/a",
+            false
+        ));
+        assert!(!own(
+            "/web",
+            &from("web/other/token"),
+            "/run/other/token",
+            false
+        ));
+        assert!(!own(
+            "/web",
+            &from("web/configs/.."),
+            "/run/configs/..",
+            false
+        ));
+    }
+
+    #[test]
+    fn removing_the_files_of_a_container_passes_over_what_is_not_there() {
+        let fixture = Fixture::new();
+        let items = &fixture.system.paths.items;
+
+        assert!(remove(&fixture.system, "..").is_ok());
+        assert!(remove(&fixture.system, "web").is_ok());
+        std::fs::create_dir_all(items).unwrap();
+        std::fs::write(items.join("web"), "").unwrap();
+        assert!(remove(&fixture.system, "/web").is_err());
+    }
+}

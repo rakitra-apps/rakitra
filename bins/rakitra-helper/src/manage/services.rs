@@ -454,4 +454,21 @@ mod tests {
             assert_eq!(journal_line(bad), None, "{bad}");
         }
     }
+
+    #[test]
+    fn a_name_is_kept_for_what_it_stands_for() {
+        assert!(matches!(kept("rk-web.service"), Some(Kept::Own)));
+        assert!(matches!(kept("netfilter-persistent"), Some(Kept::Lifeline)));
+        assert!(kept("nginx@one.service").is_none());
+    }
+
+    #[test]
+    fn a_directory_that_is_missing_has_no_names_and_a_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+
+        assert!(names_in(&dir.path().join("missing")).unwrap().is_empty());
+        assert!(names_in(&file).is_err());
+    }
 }

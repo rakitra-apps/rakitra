@@ -542,4 +542,19 @@ mod tests {
     fn version_flag_exits_successfully() {
         assert_eq!(main_with_args(args(&["--version"])), ExitCode::SUCCESS);
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rotation_that_fails_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+
+        let rotating = rotate_logs(file, ROTATE_EVERY);
+
+        assert!(
+            tokio::time::timeout(ROTATE_EVERY * 2, rotating)
+                .await
+                .is_err()
+        );
+    }
 }
