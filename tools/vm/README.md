@@ -106,6 +106,18 @@ Runs after `panel` in the same VM, on systemd images only. It covers container a
 
 On failure, the journals of the daemons and of the container units, and `df`, are written to `session.log`.
 
+## The `connections` scenario
+
+Runs after `containers` in the same VM. It covers connections between apps and strict mode ([ADR 0049](../../docs/adr/0049-app-connections.md)) for a native, a Podman and a Docker app.
+
+1. Install `nftables` and Docker from the mirror, and `rakitra-connections.service` from `packaging/`. Start a service on `0.0.0.0:9000` that stands for a service of the server.
+2. Create the Docker app `dock`. Before any rule, `web` reaches the service and the port of `box3`, and `dock` reaches the service on its bridge's gateway.
+3. Give `web`, `box` and `dock` one connection each, make them strict and deploy them again. Each must reach its connection (`/reach/RAKITRA_CONNECT_PEER`) and neither the service nor, where it could before, `box3`.
+4. Another local user cannot reach the port of the strict `web`; the proxy can.
+5. Delete the table `inet rakitra_apps`: the instance of `web` must not start. Load the table again: it starts.
+
+On failure, the ruleset and the journals of the apps, the forwarders and Docker are written to `session.log`.
+
 ## The `acme` scenario
 
 Runs after `deploy` in the same VM (the `web` app and `web.test` domain already exist), on systemd images only. It checks that `rakitrad` orders a certificate from an ACME CA and that the proxy uses it ([ADR 0019](../../docs/adr/0019-acme.md)). The CA is Pebble, not Let's Encrypt. The VM has no network, so before it boots, the host downloads Pebble v2.10.3 with a pinned SHA-512 (`src/acme.rs`, [ADR 0006 amendment](../../docs/adr/0006-system-test-vm.md#amendment-2026-12-20)) into `<work>/pebble/`, then sends it over SSH:

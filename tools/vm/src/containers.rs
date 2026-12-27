@@ -252,7 +252,7 @@ fn steps(
     image_name: &str,
     cache: &Path,
 ) -> Result<Vec<String>, ContainersError> {
-    let sent = apt::install(vm, tools, image_name, cache)?;
+    let sent = apt::install(vm, tools, image_name, cache, &apt::PACKAGES)?;
     let version = vm.check(&["podman", "--version"])?;
     let mut report = vec![format!(
         "{} installed, {sent} packages mirrored into the guest",

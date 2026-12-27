@@ -22,7 +22,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 | Milestone | Contents | Steps | Status |
 |---|---|---|---|
 | M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
-| M2 | Connections between apps: declared connections, strict rules per app | 5 | 🔄 4/5 |
+| M2 | Connections between apps: declared connections, strict rules per app | 5 | ✅ 5/5 |
 | M3 | Docker, Podman and server management | 10 | ⬜ 0/10 |
 | M4 | Basic web UI | 9 | ⬜ 0/9 |
 | M5 | Terminal UI | 4 | ⬜ 0/4 |
@@ -65,7 +65,7 @@ Rules for which app may reach which, for native, Podman and Docker apps. Added b
 - [x] **2.2** ✅ 🔒 Migration, API and CLI: declare and remove connections, turn strict rules on for an app, audit log.
 - [x] **2.3** ✅ 🔒 IPC and helper: connections and strict rules for native and Podman apps, with `systemd` and OpenRC, on the main server and on workers. The rules are there before the app starts and survive a reboot, and a strict app does not start without them. Protocol versions: IPC 14, worker link 11. Instance units written before this version get the start check when they are next written (the next deployment). Tests are written, not run; the rules run in the system test of 2.5.
 - [x] **2.4** ✅ 🔒 The same for Docker apps: rules on each app's bridge, and `systemd-socket-proxyd` units that run as the source's user for connections to apps and loopback addresses. Tests are written, not run; the rules run in the system test of 2.5.
-- [ ] **2.5** ⬜ 🔒 System test (a strict app cannot reach an app it has no connection to, for each runtime), documentation and `CHANGELOG.md`.
+- [x] **2.5** ✅ 🔒 System test (the `connections` scenario of `rakitra-vm`: a strict app reaches its connection and nothing else of the server, for each runtime, and does not start without its rules), documentation and `CHANGELOG.md`. The scenario is written, not run; it runs with the other tests before the Phase 2 release.
 
 ## M3 · Docker, Podman and server management
 

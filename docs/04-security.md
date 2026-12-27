@@ -237,6 +237,20 @@ By default a container has no capabilities and a read-only root filesystem. A Po
 
 **A Docker app depends on the root Docker daemon** ([ADR 0047](adr/0047-docker.md)). The helper calls `docker` with fixed arguments, and the container runs as the IDs of `rk-<app>`, but the unit's `docker` client runs as root and there is no user namespace of the app's own. Docker older than 28.0 also lets machines on the same network segment reach ports published on `127.0.0.1`, so update Docker or filter forwarded traffic with a firewall.
 
+## Connections between apps
+
+Rules for which app may reach which ([ADR 0049](adr/0049-app-connections.md)), for native, Podman and Docker apps. Strict mode is **off by default**: without it, an app reaches every port on the server's loopback that is not a strict app's.
+
+A strict app reaches the internet, DNS, its declared connections and its own instance ports, and nothing else on the server or on a private, link local, shared or multicast network. Its instance ports accept only the proxy, the Rakitra daemons, root, the app itself and apps with a connection to it. It does not start without its rules.
+
+What the rules do **not** cover:
+
+- **A flushed ruleset.** A tool that flushes all of `nftables` (`flush ruleset`, for example in `/etc/nftables.conf`) removes the rules. Until `rakitrad` restarts or a connection changes, apps that already run are not restricted.
+- **Unix sockets.** File permissions separate them.
+- **DNS and the internet.** A compromised app can still send data out.
+- **The services of one Compose app**, which share a pod and reach each other.
+- **Other servers.** A connection stays on one server.
+
 ## Supply chain
 
 - Releases are signed and have SHA-256 checksums. The `release.yml` workflow builds static musl binaries from a tag on `main`, writes `SHA256SUMS`, then signs it with keyless cosign: the certificate names the workflow and tag that made it, so there is no private key to protect. To verify release `vX.Y.Z` (cosign 2.4 or newer):

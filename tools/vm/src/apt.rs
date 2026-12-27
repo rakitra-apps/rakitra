@@ -251,7 +251,7 @@ fn apt_get<'a>(sources: &'a str, args: &[&'a str]) -> Vec<&'a str> {
     line
 }
 
-/// Installs [`PACKAGES`] in the guest from the archives of `image`. Packages
+/// Installs `packages` in the guest from the archives of `image`. Packages
 /// are kept in `cache`; the indexes are fetched every time. Returns how many
 /// packages were sent.
 ///
@@ -263,6 +263,7 @@ pub fn install(
     tools: &Tools,
     image: &str,
     cache: &Path,
+    packages: &[&str],
 ) -> Result<usize, AptError> {
     let distro = DISTROS
         .iter()
@@ -299,7 +300,7 @@ pub fn install(
     vm.check_within(&apt_get(&only, &["update"]), APT_TIMEOUT)?;
 
     let mut plan = apt_get(&only, &["install", "-y", "-qq", "--print-uris"]);
-    plan.extend(PACKAGES);
+    plan.extend(packages);
     let listing = vm.check_within(&plan, APT_TIMEOUT)?;
     let mut sent = 0_usize;
     for line in listing.lines().filter(|line| line.starts_with('\'')) {
@@ -319,7 +320,7 @@ pub fn install(
 
     let mut add = vec!["env", "DEBIAN_FRONTEND=noninteractive"];
     add.extend(apt_get(&only, &["install", "-y", "-qq"]));
-    add.extend(PACKAGES);
+    add.extend(packages);
     vm.check_within(&add, APT_TIMEOUT)?;
     Ok(sent)
 }
@@ -387,7 +388,7 @@ mod tests {
                     ok("")
                 })
             },
-            |vm| install(vm, &tools, "debian-12", cache.path()),
+            |vm| install(vm, &tools, "debian-12", cache.path(), &PACKAGES),
         );
         assert_eq!(result.unwrap(), 1);
         assert!(
@@ -421,7 +422,7 @@ mod tests {
         let (_dir, tools) = fake_tools();
         let (result, _) = with_vm(
             |_, _| Ok(ok("")),
-            |vm| install(vm, &tools, "alpine-3.25", cache.path()),
+            |vm| install(vm, &tools, "alpine-3.25", cache.path(), &PACKAGES),
         );
         assert!(matches!(result, Err(AptError::Image(_))));
     }
@@ -433,7 +434,7 @@ mod tests {
         let (result, _) = with_vm_host(
             |_, _| Ok(ok("")),
             |_| Ok(failed(22, "404")),
-            |vm| install(vm, &tools, "debian-12", cache.path()),
+            |vm| install(vm, &tools, "debian-12", cache.path(), &PACKAGES),
         );
         assert!(matches!(result, Err(AptError::Download { .. })));
     }

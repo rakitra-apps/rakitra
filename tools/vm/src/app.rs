@@ -6,8 +6,9 @@
 //!   [`BODY`], followed by a `VERSION` line when given. `serve-public` does
 //!   the same on every address, for the platforms the benchmark compares with
 //!   (roadmap 10.8), whose proxy sits in another container.
-//!   On every address it also answers `GET /reach/IP:PORT` with whether it can
-//!   open a TCP connection there, for the `containers` scenario.
+//!   Both also answer `GET /reach/IP:PORT` with whether they can open a TCP
+//!   connection there, for the `containers` and `connections` scenarios; a
+//!   `RAKITRA_CONNECT_*` name stands for the address in that variable.
 //! - `rakitra-vm-app registry ADDR DIR` serves the images in `DIR` as a
 //!   read-only registry: `DIR/TAG` is an OCI image layout, pulled as
 //!   `ADDR/NAME:TAG` under any name.
@@ -332,7 +333,14 @@ pub fn answer(stream: &mut (impl Read + Write), body: &str) -> io::Result<()> {
 
 /// What `GET /reach/IP:PORT` answers; `None` for any other target.
 fn reach(target: &str) -> Option<String> {
-    let addr: SocketAddr = target.strip_prefix("/reach/")?.parse().ok()?;
+    let target = target.strip_prefix("/reach/")?;
+    // A connection is named by the variable Rakitra sets for it.
+    let target = if target.starts_with("RAKITRA_CONNECT_") {
+        std::env::var(target).unwrap_or_default()
+    } else {
+        target.to_owned()
+    };
+    let addr: SocketAddr = target.parse().ok()?;
     let open = TcpStream::connect_timeout(&addr, IO_TIMEOUT).is_ok();
     Some(format!("{}\n", if open { "open" } else { "closed" }))
 }
@@ -563,7 +571,7 @@ pub fn main_with_args(args: &[String], port: Option<&str>, out: &mut dyn Write) 
                 Ok(listener) => {
                     // What the scenario looks for in the app's logs.
                     let _ = writeln!(io::stderr(), "listening on {host}:{port}");
-                    serve(&listener, &body(version.as_deref()), public)
+                    serve(&listener, &body(version.as_deref()), true)
                 }
                 Err(error) => Err(format!("cannot listen on {host}:{port}: {error}")),
             }

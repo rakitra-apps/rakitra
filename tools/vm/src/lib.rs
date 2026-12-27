@@ -22,6 +22,7 @@ pub mod acme;
 pub mod alpine;
 pub mod app;
 pub mod apt;
+pub mod connections;
 pub mod containers;
 pub mod deploy;
 pub mod exec;
@@ -123,6 +124,9 @@ pub enum Error {
     /// The `containers` scenario failed.
     #[error(transparent)]
     Containers(#[from] containers::ContainersError),
+    /// The `connections` scenario failed.
+    #[error(transparent)]
+    Connections(#[from] connections::ConnectionsError),
     /// The guest's package mirror cannot be made.
     #[error(transparent)]
     Mirror(#[from] mirror::MirrorError),
@@ -472,6 +476,10 @@ fn scenarios(
                 let _ = writeln!(out, "{name}: {line}");
             }
             let _ = writeln!(out, "{name}: containers passed");
+            for line in connections::run(vm, tools, name, &request.work_dir.join("apt"))? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: connections passed");
         }
         // Last: it replaces the test daemons with the installed services.
         if let Some(packaging) = &request.packaging {
@@ -984,6 +992,7 @@ mod tests {
         let mut deployed = false;
         let mut issued = false;
         let mut removed = false;
+        let (mut strict, mut deleted) = (false, false);
         let mut panel = PanelState::default();
         FakeRunner::new(move |cmd: &Cmd| {
             let program = cmd
@@ -1059,6 +1068,10 @@ mod tests {
                         } else {
                             "404\nnot found\n"
                         })
+                    } else if let Some(answer) =
+                        connections::tests::answers(&line, &mut strict, &mut deleted)
+                    {
+                        answer
                     } else if [
                         "box.test",
                         "'box",
@@ -1155,7 +1168,7 @@ mod tests {
             ),
             "{out}"
         );
-        assert!(out.ends_with("debian-12: containers passed\n"), "{out}");
+        assert!(out.ends_with("debian-12: connections passed\n"), "{out}");
         assert!(s.dir.path().join("logs/debian-12/session.log").exists());
         let runs: Vec<_> = fs::read_dir(s.dir.path().join("runs")).unwrap().collect();
         assert!(
