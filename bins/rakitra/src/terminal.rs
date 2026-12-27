@@ -223,7 +223,15 @@ impl Drop for Raw<'_> {
 mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::net::UnixListener;
     use std::rc::Rc;
+
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    use tokio_tungstenite::tungstenite::{Message, accept};
 
     use super::*;
     use crate::testing::{FakePrompt, Script, TOKEN, error, rakitra, rakitra_on_terminal};
@@ -448,5 +456,62 @@ mod tests {
             "{}",
             seen[1].head
         );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_is_joined_to_the_container_until_it_ends() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let socket = dir.path().join("rakitrad.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let name = ptsname(&master, Vec::new()).unwrap();
+        let stdin = File::options()
+            .read(true)
+            .write(true)
+            .open(OsStr::from_bytes(name.as_bytes()))
+            .unwrap();
+        termios::tcsetwinsize(&stdin, winsize(24, 100)).unwrap();
+        let before = termios::tcgetattr(&stdin).unwrap().local_modes;
+        let window = stdin.try_clone().unwrap();
+        let shell = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut socket = accept(stream).unwrap();
+            socket.send(Message::Binary(Vec::new().into())).unwrap();
+            termios::tcsetwinsize(&window, winsize(30, 90)).unwrap();
+            let resized = socket.read().unwrap().into_text().unwrap().to_string();
+            File::from(master.try_clone().unwrap())
+                .write_all(b"x")
+                .unwrap();
+            let typed = socket.read().unwrap().into_data().to_vec();
+            socket
+                .close(Some(CloseFrame {
+                    code: CloseCode::Normal,
+                    reason: "bye".into(),
+                }))
+                .unwrap();
+            while socket.read().is_ok() {}
+            (resized, typed, master)
+        });
+        let mut client = Client::connect(&socket).await.unwrap();
+
+        let reason = attached(&mut client, "/terminal", stdin.as_fd()).await;
+
+        assert_eq!(reason.unwrap(), "bye");
+        let (resized, typed, _master) = shell.join().unwrap();
+        assert_eq!(resized, r#"{"rows":30,"cols":90}"#);
+        assert_eq!(typed, b"x");
+        // Raw mode is over.
+        assert_eq!(termios::tcgetattr(&stdin).unwrap().local_modes, before);
+    }
+
+    fn winsize(rows: u16, cols: u16) -> termios::Winsize {
+        termios::Winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        }
     }
 }
