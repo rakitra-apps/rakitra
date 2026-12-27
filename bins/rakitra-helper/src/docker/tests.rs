@@ -421,3 +421,47 @@ async fn an_app_whose_docker_or_network_is_gone_loses_only_its_marker() {
     std::fs::create_dir(marker(&fixture.system, &app())).unwrap();
     assert!(remove_app(&fixture.system, &app()).await.is_err());
 }
+
+#[tokio::test]
+async fn a_docker_app_is_refused_where_it_cannot_run() {
+    let refused = |reason| HelperResponse::Failed { reason };
+    let pod = serde_json::from_value(serde_json::json!([
+        {"name": "web", "image": format!("docker.io/library/nginx@{DIGEST}"),
+         "command": [], "env": [], "volumes": []}
+    ]))
+    .unwrap();
+    let mut spec = unit_spec();
+    spec.run = ContainerRun::Services(pod);
+    let fixture = ready();
+    assert_eq!(
+        fixture.ask(write_request(spec)).await,
+        refused(HelperFailure::CommandFailed)
+    );
+
+    let bare = ready();
+    std::fs::remove_file(&bare.system.paths.docker).unwrap();
+    for request in [
+        pull_request("docker.io/library/nginx:1.27"),
+        remove_request(),
+        write_request(unit_spec()),
+    ] {
+        assert_eq!(
+            bare.ask(request).await,
+            refused(HelperFailure::NotInstalled)
+        );
+    }
+
+    let busy = ready();
+    busy.system
+        .building
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for request in [
+        pull_request("docker.io/library/nginx:1.27"),
+        remove_request(),
+    ] {
+        assert!(matches!(
+            busy.ask(request).await,
+            HelperResponse::Failed { .. }
+        ));
+    }
+}

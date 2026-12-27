@@ -461,3 +461,21 @@ fn a_line_that_is_short_of_a_field_is_no_entry() {
     assert_eq!(docker_item(ResourceKind::DiskUse, "k\tx\t1\ts\tr"), None);
     assert_eq!(docker_item(ResourceKind::DiskUse, "k\t1\tx\ts\tr"), None);
 }
+
+#[tokio::test]
+async fn podman_that_is_missing_is_reported_for_the_server_and_for_an_app() {
+    let fixture = ready("view\n");
+    std::fs::remove_file(&fixture.system.paths.podman).ok();
+    fixture.passwd(&user_line("rakitra app web"));
+
+    for source in [InventorySource::Podman, InventorySource::App { app: app() }] {
+        let answer = ask(&fixture, source, ResourceKind::Volumes).await;
+
+        assert_eq!(
+            answer,
+            HelperResponse::Failed {
+                reason: HelperFailure::NotInstalled
+            }
+        );
+    }
+}

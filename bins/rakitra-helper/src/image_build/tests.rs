@@ -331,3 +331,32 @@ async fn a_build_survives_only_the_failures_that_answer_a_question() {
         assert_eq!(survived.len(), expected, "{engine:?} {init:?} {survived:?}");
     }
 }
+
+#[tokio::test]
+async fn a_build_that_cannot_start_is_refused() {
+    for case in ["no podman", "no docker", "no source", "busy"] {
+        let (fixture, deployment) = ready("5.4.2");
+        let mut wanted = request(deployment);
+        match case {
+            "no podman" => std::fs::remove_file(&fixture.system.paths.podman).unwrap(),
+            "no docker" => {
+                let HelperRequest::BuildImage { engine, .. } = &mut wanted else {
+                    unreachable!();
+                };
+                *engine = ContainerEngine::Docker;
+            }
+            "no source" => wanted = request(DeploymentId::generate()),
+            _ => fixture
+                .system
+                .building
+                .store(true, std::sync::atomic::Ordering::SeqCst),
+        }
+
+        let answer = fixture.ask(wanted).await;
+
+        assert!(
+            matches!(answer, HelperResponse::Failed { .. }),
+            "{case}: {answer:?}"
+        );
+    }
+}
