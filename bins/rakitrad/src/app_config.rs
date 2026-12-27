@@ -38,6 +38,8 @@ pub enum ConfigError {
     GitTokenInvalid,
     /// What the request names does not exist.
     NotFound,
+    /// A Git source for an app that runs in a container.
+    ContainerApp,
     /// A token for an app with no Git source.
     NoGitSource,
     /// A token given for a Git source that now points to another server.
@@ -74,6 +76,7 @@ impl std::fmt::Display for ConfigError {
             Self::GitSourceInvalid => "the Git source's URL or branch breaks the rules",
             Self::GitTokenInvalid => "the Git token or its username breaks the rules",
             Self::NotFound => "there is no such thing",
+            Self::ContainerApp => "a container app takes no Git source yet",
             Self::NoGitSource => "the app has no Git source",
             Self::GitSourceChanged => "the Git source now points to another server",
             Self::DomainTaken => "another app has the domain",
@@ -112,6 +115,7 @@ impl From<DbError> for ConfigError {
                 ..
             } => Self::PanelIsPublic,
             DbError::GitOriginChanged => Self::GitSourceChanged,
+            DbError::ContainerApp => Self::ContainerApp,
             other => Self::Internal(other.into()),
         }
     }

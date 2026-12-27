@@ -896,7 +896,7 @@ fn app_list_prints_where_each_app_lives() {
     assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
     assert_eq!(
         outcome.stdout,
-        "NAME  PROJECT  ENVIRONMENT\nweb   shop     prod\n"
+        "NAME  PROJECT  ENVIRONMENT  RUNTIME\nweb   shop     prod         native\n"
     );
     assert_eq!(lines(&script.seen()), ["get /v1/apps"]);
 }
@@ -921,7 +921,8 @@ fn app_show_prints_its_settings() {
     assert_eq!(
         outcome.stdout,
         format!(
-            "name           web\nproject        shop\nenvironment    prod\nmemory         512M\n\
+            "name           web\nproject        shop\nenvironment    prod\nruntime        native\n\
+             memory         512M\n\
              cpu            none\ncreated (UTC)  2026-12-17 10:46\nid             {APP}\n"
         )
     );
@@ -1007,6 +1008,92 @@ fn app_create_with_flags_sends_its_limits() {
         seen[2].body,
         r#"{"name":"web","memory":"512M","cpu":"50%"}"#
     );
+}
+
+fn container_app_info() -> String {
+    app_info().replace(
+        r#""name":"web","#,
+        r#""name":"web","runtime":"podman","container":{"image":"ghcr.io/me/web:1","port":8080},"#,
+    )
+}
+
+#[test]
+fn app_create_with_an_image_sends_the_container() {
+    let script = Script::new(&[
+        ("200 OK", &projects()),
+        ("200 OK", &environments()),
+        ("201 Created", &container_app_info()),
+    ]);
+
+    let outcome = rakitra(
+        &[
+            "app",
+            "create",
+            "web",
+            "-p",
+            "shop",
+            "-e",
+            "prod",
+            "--image",
+            "ghcr.io/me/web:1",
+            "--port",
+            "8080",
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        script.seen()[2].body,
+        r#"{"name":"web","container":{"image":"ghcr.io/me/web:1","port":8080}}"#
+    );
+}
+
+#[test]
+fn app_create_refuses_a_container_it_cannot_send() {
+    let base = ["app", "create", "web", "-p", "shop", "-e", "prod"];
+    for flags in [
+        &["--image", "ghcr.io/me/web:1"][..],
+        &["--port", "80"],
+        &["--image", "nginx", "--port", "80"],
+        &["--image", "", "--port", "80"],
+        &["--image", "ghcr.io/me/web:1", "--port", "0"],
+        &["--image", "ghcr.io/me/web:1", "--port", "65536"],
+        &["--image", "ghcr.io/me/web:1", "--port", "http"],
+        &[
+            "--image",
+            "ghcr.io/me/web:1",
+            "--port",
+            "80",
+            "--git",
+            GIT_URL,
+        ],
+    ] {
+        let script = Script::new(&[("200 OK", "{}")]);
+
+        let outcome = rakitra(&[&base[..], flags].concat(), &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{flags:?}: {}", outcome.stderr);
+        assert!(script.seen().is_empty(), "{flags:?}");
+    }
+}
+
+#[test]
+fn app_show_names_a_container_apps_image_and_port() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", &container_app_info())]);
+
+    let outcome = rakitra(&["app", "show", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    for row in [
+        "runtime        podman\n",
+        "image          ghcr.io/me/web:1\n",
+        "port           8080\n",
+    ] {
+        assert!(outcome.stdout.contains(row), "{row}: {}", outcome.stdout);
+    }
 }
 
 fn servers() -> String {

@@ -117,6 +117,13 @@ pub enum DbError {
     /// the one stored: the source was pointed at another server meanwhile.
     #[error("the Git source now points to another server")]
     GitOriginChanged,
+    /// A container app was asked for something only a native app can do:
+    /// it has no Git source, upload or deployment yet.
+    #[error("a container app cannot be deployed yet")]
+    ContainerApp,
+    /// A container app was to be created on a worker.
+    #[error("a container app runs on the main server only")]
+    ContainerOnWorker,
     /// A change to a user's own credentials came from a session that, by
     /// the time it was written, was gone or no longer in sudo mode.
     #[error("the session making the change is no longer in sudo mode")]

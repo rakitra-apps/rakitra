@@ -12,8 +12,8 @@ use rakitra_core::{
 };
 
 use crate::{
-    Actor, App, AppListing, AuditEvent, Database, DbError, Domain, Environment, MAX_DOMAINS,
-    NewApp, Project, Server, ServerRole,
+    Actor, App, AppListing, AuditEvent, Database, DbError, DeploymentKind, Domain, Environment,
+    MAX_DOMAINS, NewApp, Project, Server, ServerRole,
 };
 
 struct Fixture {
@@ -33,6 +33,14 @@ fn fixture() -> Fixture {
 
 fn owner() -> Actor {
     Actor::new("owner", "socket").unwrap()
+}
+
+fn podman_nginx() -> AppRuntime {
+    AppRuntime::Container(Container {
+        engine: ContainerEngine::Podman,
+        image: "docker.io/library/nginx:1.27".parse().unwrap(),
+        port: 80_u16.try_into().unwrap(),
+    })
 }
 
 fn server_name(text: &str) -> ServerName {
@@ -483,6 +491,57 @@ async fn a_container_app_keeps_its_image_and_port() {
         assert_eq!(listed[0].app, app);
     }
     assert_eq!(t.app.runtime, AppRuntime::Native);
+}
+
+#[tokio::test]
+async fn a_container_app_is_not_put_on_a_worker() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let worker =
+        f.db.add_server(&owner(), &server_name("worker"), ServerRole::Worker)
+            .await
+            .unwrap();
+    let events = audit(&f.db).await.len();
+    let new = NewApp {
+        runtime: podman_nginx(),
+        ..new_app(&t.environment, &worker, "api")
+    };
+
+    assert!(matches!(
+        f.db.create_app(&owner(), &new).await,
+        Err(DbError::ContainerOnWorker)
+    ));
+    assert_eq!(audit(&f.db).await.len(), events);
+    assert_eq!(f.db.app_listings(Some(&new.name)).await.unwrap(), []);
+
+    let native = new_app(&t.environment, &worker, "api");
+    f.db.create_app(&owner(), &native).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_container_app_takes_no_deployment_and_no_git_source() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let new = NewApp {
+        runtime: podman_nginx(),
+        ..new_app(&t.environment, &t.server, "web-container")
+    };
+    let app = f.db.create_app(&owner(), &new).await.unwrap();
+    let events = audit(&f.db).await.len();
+
+    for kind in [DeploymentKind::Upload, DeploymentKind::Git] {
+        assert!(matches!(
+            f.db.queue_deployment(&owner(), app.id, kind, None).await,
+            Err(DbError::ContainerApp)
+        ));
+    }
+    let url = "https://github.com/me/web".parse().unwrap();
+    let branch = "main".parse().unwrap();
+    assert!(matches!(
+        f.db.set_git_source(&owner(), app.id, &url, &branch).await,
+        Err(DbError::ContainerApp)
+    ));
+    assert_eq!(audit(&f.db).await.len(), events);
 }
 
 #[tokio::test]

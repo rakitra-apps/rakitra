@@ -999,7 +999,7 @@
             }
           },
           "409": {
-            "description": "deploy_queue_full, no_git_source, or conflict for a release that was never live",
+            "description": "deploy_queue_full, no_git_source, container_app, or conflict for a release that was never live",
             "content": {
               "application/json": {
                 "schema": {
@@ -1758,6 +1758,16 @@
           },
           "404": {
             "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "container_app",
             "content": {
               "application/json": {
                 "schema": {
@@ -3492,7 +3502,7 @@
             }
           },
           "409": {
-            "description": "name_taken",
+            "description": "name_taken, or container_on_worker",
             "content": {
               "application/json": {
                 "schema": {
@@ -3502,7 +3512,7 @@
             }
           },
           "422": {
-            "description": "name_invalid, memory_invalid or cpu_invalid",
+            "description": "name_invalid, memory_invalid, cpu_invalid, container_image_invalid or container_port_invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -6130,6 +6140,26 @@
         },
         "additionalProperties": false
       },
+      "AppContainer": {
+        "type": "object",
+        "description": "What a container app runs.",
+        "required": [
+          "image",
+          "port"
+        ],
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "Its image, with the registry it comes from."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port the app listens on inside the container.",
+            "minimum": 0
+          }
+        }
+      },
       "AppInfo": {
         "type": "object",
         "description": "An app.",
@@ -6140,9 +6170,21 @@
           "name",
           "memory",
           "cpu",
+          "runtime",
           "created_at_unix_ms"
         ],
         "properties": {
+          "container": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AppContainer",
+                "description": "Its image and port, when it runs in a container; left out for a\nnative app."
+              }
+            ]
+          },
           "cpu": {
             "type": [
               "string",
@@ -6174,6 +6216,10 @@
             "type": "string",
             "description": "Its name, unique in the installation: it names the app's Linux user\n`rk-<name>`."
           },
+          "runtime": {
+            "type": "string",
+            "description": "What runs it: `native`, `podman` or `docker`."
+          },
           "server_id": {
             "type": "string",
             "description": "The server it runs on."
@@ -6189,7 +6235,8 @@
           "project_id",
           "project_name",
           "environment_id",
-          "environment_name"
+          "environment_name",
+          "runtime"
         ],
         "properties": {
           "environment_id": {
@@ -6215,6 +6262,10 @@
           "project_name": {
             "type": "string",
             "description": "Its project's name."
+          },
+          "runtime": {
+            "type": "string",
+            "description": "What runs it: `native`, `podman` or `docker`."
           }
         }
       },
@@ -6778,6 +6829,8 @@
           "git_source_changed",
           "panel_is_public",
           "panel_not_ready",
+          "container_app",
+          "container_on_worker",
           "payload_too_large",
           "unsupported_media_type",
           "password_too_short",
@@ -6795,6 +6848,8 @@
           "git_source_invalid",
           "git_token_invalid",
           "dns_provider_invalid",
+          "container_image_invalid",
+          "container_port_invalid",
           "too_many_requests",
           "too_many_log_streams",
           "internal",
@@ -7096,6 +7151,17 @@
           "name"
         ],
         "properties": {
+          "container": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewContainer",
+                "description": "Runs it in a rootless Podman container instead of as a native\nprogram. It cannot be changed later, and such an app cannot be\ndeployed yet."
+              }
+            ]
+          },
           "cpu": {
             "type": [
               "string",
@@ -7120,6 +7186,27 @@
               "null"
             ],
             "description": "The server to run it on; the main server when left out."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewContainer": {
+        "type": "object",
+        "description": "The container of a new app.",
+        "required": [
+          "image",
+          "port"
+        ],
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "The image, with the registry it comes from, such as\n`docker.io/library/nginx:1.27`: at most 255 characters."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port the app listens on inside the container, from 1 to 65535.",
+            "minimum": 1
           }
         },
         "additionalProperties": false

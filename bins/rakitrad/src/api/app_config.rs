@@ -467,6 +467,7 @@ fn refused(error: &ConfigError) -> Response {
         ConfigError::GitSourceInvalid => ErrorCode::GitSourceInvalid,
         ConfigError::GitTokenInvalid => ErrorCode::GitTokenInvalid,
         ConfigError::NotFound => ErrorCode::NotFound,
+        ConfigError::ContainerApp => ErrorCode::ContainerApp,
         ConfigError::NoGitSource => ErrorCode::NoGitSource,
         ConfigError::GitSourceChanged => ErrorCode::GitSourceChanged,
         ConfigError::DomainTaken => ErrorCode::DomainTaken,

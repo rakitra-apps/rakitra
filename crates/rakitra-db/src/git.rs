@@ -144,6 +144,9 @@ impl Database {
             change(conn, &actor, "git_source.set", now, |tx| {
                 let key = app_id.to_string();
                 let app = find(tx, sql::APP, [&key], workload::app, "app")?;
+                if app.runtime.container().is_some() {
+                    return Err(DbError::ContainerApp);
+                }
                 let target = target(app.name.as_str(), &app.id);
                 // A stored URL that no longer reads counts as another
                 // origin: the token is never kept on a guess.

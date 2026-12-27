@@ -4,6 +4,10 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+### Added
+
+- Apps can be created to run in a rootless Podman container: `rakitra app create <name> --image docker.io/library/nginx:1.27 --port 80`, or `"container": {"image": …, "port": …}` in the API. This is preparation: such an app cannot be deployed yet, runs on the main server only and cannot change its runtime. `rakitra app list` and `app show` print the runtime. New error codes `container_app` and `container_on_worker` (409), `container_image_invalid` and `container_port_invalid` (422). The database moves to schema 25, which an older Rakitra does not open. ([detail](docs/adr/0045-container-runtime.md#amendment-12))
+
 ## [0.2.2] - 2026-12-27
 
 ### Added

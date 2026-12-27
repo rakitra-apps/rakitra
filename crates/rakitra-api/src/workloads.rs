@@ -118,8 +118,31 @@ pub struct AppInfo {
     /// limit of its own.
     #[schema(required = true)]
     pub cpu: Option<String>,
+    /// What runs it: `native`, `podman` or `docker`.
+    #[serde(default = "native_runtime")]
+    #[schema(required = true)]
+    pub runtime: String,
+    /// Its image and port, when it runs in a container; left out for a
+    /// native app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<AppContainer>,
     /// When it was created, in Unix milliseconds.
     pub created_at_unix_ms: i64,
+}
+
+/// The runtime of an app from a server that names none: it has only native
+/// apps.
+fn native_runtime() -> String {
+    "native".to_owned()
+}
+
+/// What a container app runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AppContainer {
+    /// Its image, with the registry it comes from.
+    pub image: String,
+    /// The port the app listens on inside the container.
+    pub port: u16,
 }
 
 /// The answer of `GET /v1/environments/{id}/apps`.
@@ -144,6 +167,10 @@ pub struct AppListing {
     pub environment_id: String,
     /// Its environment's name.
     pub environment_name: String,
+    /// What runs it: `native`, `podman` or `docker`.
+    #[serde(default = "native_runtime")]
+    #[schema(required = true)]
+    pub runtime: String,
 }
 
 /// The answer of `GET /v1/apps`.
@@ -171,6 +198,23 @@ pub struct NewAppRequest {
     /// `10000%`. No limit of its own when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<String>,
+    /// Runs it in a rootless Podman container instead of as a native
+    /// program. It cannot be changed later, and such an app cannot be
+    /// deployed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<NewContainer>,
+}
+
+/// The container of a new app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewContainer {
+    /// The image, with the registry it comes from, such as
+    /// `docker.io/library/nginx:1.27`: at most 255 characters.
+    pub image: String,
+    /// The port the app listens on inside the container, from 1 to 65535.
+    #[schema(minimum = 1)]
+    pub port: u16,
 }
 
 /// A server apps can run on.
@@ -299,8 +343,9 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 ),
                 Body {
                     schema: "NewAppRequest",
-                    invalid: "name_invalid, memory_invalid or cpu_invalid",
-                    taken: "name_taken",
+                    invalid: "name_invalid, memory_invalid, cpu_invalid, \
+                              container_image_invalid or container_port_invalid",
+                    taken: "name_taken, or container_on_worker",
                 },
                 Some(Parent {
                     id: "The environment's id",
@@ -465,6 +510,7 @@ mod tests {
                 project_name: "shop".to_owned(),
                 environment_id: "e".to_owned(),
                 environment_name: "production".to_owned(),
+                runtime: "native".to_owned(),
             }],
         };
         let value = serde_json::to_value(&listings).unwrap();
@@ -472,7 +518,7 @@ mod tests {
             value,
             json!({"apps": [{
                 "id": "a", "name": "web", "project_id": "p", "project_name": "shop",
-                "environment_id": "e", "environment_name": "production"
+                "environment_id": "e", "environment_name": "production", "runtime": "native"
             }]})
         );
         assert_eq!(
@@ -487,6 +533,7 @@ mod tests {
             "project_name",
             "environment_id",
             "environment_name",
+            "runtime",
         ]
         .into();
         assert_eq!((names.clone(), required), (set(&sent), names));
@@ -528,6 +575,8 @@ mod tests {
                 name: "web".to_owned(),
                 memory: Some("512M".to_owned()),
                 cpu: None,
+                runtime: "native".to_owned(),
+                container: None,
                 created_at_unix_ms: 3,
             }],
         };
@@ -554,7 +603,7 @@ mod tests {
             serde_json::to_value(&apps).unwrap(),
             json!({"apps": [{
                 "id": "a", "environment_id": "e", "server_id": "s", "name": "web",
-                "memory": "512M", "cpu": null, "created_at_unix_ms": 3
+                "memory": "512M", "cpu": null, "runtime": "native", "created_at_unix_ms": 3
             }]})
         );
         assert_eq!(
@@ -643,6 +692,7 @@ mod tests {
                 server_id: None,
                 memory: None,
                 cpu: None,
+                container: None,
             })
             .unwrap(),
             json!({"name": "web"})
@@ -666,8 +716,43 @@ mod tests {
         let (names, required) = properties("NewAppRequest");
         assert_eq!(
             (names, required),
-            (set(&["name", "server_id", "memory", "cpu"]), set(&["name"]))
+            (
+                set(&["name", "server_id", "memory", "cpu", "container"]),
+                set(&["name"])
+            )
         );
+        let (names, required) = properties("NewContainer");
+        let fields = set(&["image", "port"]);
+        assert_eq!((names.clone(), required), (fields.clone(), fields));
+    }
+
+    #[test]
+    fn a_new_app_may_name_a_container_and_nothing_else_in_it() {
+        let new: NewAppRequest = serde_json::from_value(
+            json!({"name": "web", "container": {"image": "ghcr.io/me/web:1", "port": 65535}}),
+        )
+        .unwrap();
+
+        let container = new.container.unwrap();
+        assert_eq!(
+            (container.image.as_str(), container.port),
+            ("ghcr.io/me/web:1", u16::MAX)
+        );
+        for refused in [
+            json!({}),
+            json!({"image": "ghcr.io/me/web:1"}),
+            json!({"port": 80}),
+            json!({"image": "ghcr.io/me/web:1", "port": 65536}),
+            json!({"image": "ghcr.io/me/web:1", "port": -1}),
+            json!({"image": "ghcr.io/me/web:1", "port": "80"}),
+            json!({"image": "ghcr.io/me/web:1", "port": 80, "engine": "docker"}),
+        ] {
+            let body = json!({"name": "web", "container": refused});
+            assert!(
+                serde_json::from_value::<NewAppRequest>(body.clone()).is_err(),
+                "{body}"
+            );
+        }
     }
 
     #[test]
@@ -719,7 +804,7 @@ mod tests {
         );
         assert_eq!(
             description(ENVIRONMENT_APPS_PATH, "post", "422"),
-            "name_invalid, memory_invalid or cpu_invalid"
+            "name_invalid, memory_invalid, cpu_invalid, container_image_invalid or container_port_invalid"
         );
         assert_eq!(
             description(ENVIRONMENT_APPS_PATH, "post", "404"),

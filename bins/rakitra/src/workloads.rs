@@ -10,12 +10,13 @@
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use rakitra_api::{
     APP_PATH, APPS_PATH, AppInfo, AppListings, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH,
-    Environments, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
+    Environments, NewAppRequest, NewContainer, NewEnvironmentRequest, NewProjectRequest,
     PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, Projects,
 };
 use rakitra_client::Bytes;
 use rakitra_core::{
-    AppName, CpuQuota, EnvironmentName, GitUrl, MemorySize, ProjectName, ServerName,
+    AppName, ContainerPort, CpuQuota, EnvironmentName, GitUrl, ImageRef, MemorySize, ProjectName,
+    ServerName,
 };
 use serde::de::DeserializeOwned;
 
@@ -132,6 +133,21 @@ fn app_create_command() -> Command {
                             .help("The repository its deployments fetch [default: none, set it later with rakitra git set]"),
                     )
                     .arg(app_config::branch().requires("git"))
+                    .arg(
+                        Arg::new("image")
+                            .long("image")
+                            .value_name("IMAGE")
+                            .requires("port")
+                            .conflicts_with("git")
+                            .help("Run this image in a rootless Podman container, such as docker.io/library/nginx:1.27 [default: a native app]"),
+                    )
+                    .arg(
+                        Arg::new("port")
+                            .long("port")
+                            .value_name("PORT")
+                            .requires("image")
+                            .help("The port the app listens on inside the container"),
+                    )
 }
 
 /// `rakitra project ...`.
@@ -265,6 +281,11 @@ pub(crate) fn app(
             let mut table = Table::new(&["name", &app.name]);
             table.row(["project", &listing.project_name]);
             table.row(["environment", &listing.environment_name]);
+            table.row(["runtime", &app.runtime]);
+            if let Some(container) = &app.container {
+                table.row(["image", &container.image]);
+                table.row(["port".to_owned(), container.port.to_string()]);
+            }
             table.row(["memory".to_owned(), limit(app.memory)]);
             table.row(["cpu".to_owned(), limit(app.cpu)]);
             table.row(["created (UTC)".to_owned(), utc(app.created_at_unix_ms)]);
@@ -287,9 +308,15 @@ pub(crate) fn app(
         _ => {
             let raw = run.call(&async |client| client.get_raw(APPS_PATH).await)?;
             run.list(&raw, |apps: AppListings| {
-                let mut table = Table::new(&["NAME", "PROJECT", "ENVIRONMENT"]);
+                let mut table = Table::new(&["NAME", "PROJECT", "ENVIRONMENT", "RUNTIME"]);
                 for app in apps.apps {
-                    table.row([app.name, app.project_name, app.environment_name]);
+                    let row = [
+                        app.name,
+                        app.project_name,
+                        app.environment_name,
+                        app.runtime,
+                    ];
+                    table.row(row);
                 }
                 table
             })
@@ -319,6 +346,19 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
             Ok::<_, Failure>((url, app_config::branch_of(matches)?))
         })
         .transpose()?;
+    // clap takes --image and --port only together.
+    let container = matches
+        .get_one::<String>("image")
+        .zip(matches.get_one::<String>("port"))
+        .map(|(image, port)| {
+            let image = parse::<ImageRef>(image, "--image")?;
+            let port = parse::<ContainerPort>(port, "--port")?;
+            Ok::<_, Failure>(NewContainer {
+                image: image.to_string(),
+                port: port.get(),
+            })
+        })
+        .transpose()?;
     let project: ProjectName = match matches.get_one::<String>("project") {
         Some(text) => parse(text, "--project")?,
         None => parse(&run.input().visible("Project: ", "--project")?, "project")?,
@@ -345,6 +385,7 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
                     server_id,
                     memory: memory.map(|memory| memory.to_string()),
                     cpu: cpu.map(|cpu| cpu.to_string()),
+                    container: container.clone(),
                 },
             )
             .await

@@ -81,10 +81,11 @@ pub use servers::{
     AGENT_JOIN_PATH, JoinRequest, JoinResponse, NewServerRequest, SERVER_PATH, WorkerInvite,
 };
 pub use workloads::{
-    APP_PATH, APPS_PATH, AppInfo, AppListing, AppListings, Apps, ENVIRONMENT_APPS_PATH,
-    ENVIRONMENT_PATH, EnvironmentInfo, Environments, NewAppRequest, NewEnvironmentRequest,
-    NewProjectRequest, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, ProjectInfo,
-    Projects, SERVERS_PATH, ServerInfo, ServerRole, Servers,
+    APP_PATH, APPS_PATH, AppContainer, AppInfo, AppListing, AppListings, Apps,
+    ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo, Environments, NewAppRequest,
+    NewContainer, NewEnvironmentRequest, NewProjectRequest, PROJECT_ENVIRONMENTS_PATH,
+    PROJECT_PATH, PROJECTS_PATH, ProjectInfo, Projects, SERVERS_PATH, ServerInfo, ServerRole,
+    Servers,
 };
 
 /// The major version of the API, the `1` in `/v1`.
@@ -572,6 +573,10 @@ pub enum ErrorCode {
     /// The panel cannot go public yet: it needs a domain with a valid
     /// certificate, and an owner with a second factor (409).
     PanelNotReady,
+    /// A container app takes no Git source, upload or deployment yet (409).
+    ContainerApp,
+    /// A container app can be created on the main server only (409).
+    ContainerOnWorker,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
@@ -609,6 +614,10 @@ pub enum ErrorCode {
     /// The DNS provider's kind, config or credentials are not ones it takes, or
     /// the provider refuses the credentials (422).
     DnsProviderInvalid,
+    /// The image is not a reference that names its registry (422).
+    ContainerImageInvalid,
+    /// The container port is not a port from 1 to 65535 (422).
+    ContainerPortInvalid,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// The most log streams rakitrad serves at once are open (429).
@@ -626,7 +635,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 55] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -657,6 +666,8 @@ impl ErrorCode {
         Self::GitSourceChanged,
         Self::PanelIsPublic,
         Self::PanelNotReady,
+        Self::ContainerApp,
+        Self::ContainerOnWorker,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
         Self::PasswordTooShort,
@@ -674,6 +685,8 @@ impl ErrorCode {
         Self::GitSourceInvalid,
         Self::GitTokenInvalid,
         Self::DnsProviderInvalid,
+        Self::ContainerImageInvalid,
+        Self::ContainerPortInvalid,
         Self::TooManyRequests,
         Self::TooManyLogStreams,
         Self::Internal,
@@ -706,7 +719,9 @@ impl ErrorCode {
             | Self::NoGitSource
             | Self::GitSourceChanged
             | Self::PanelIsPublic
-            | Self::PanelNotReady => 409,
+            | Self::PanelNotReady
+            | Self::ContainerApp
+            | Self::ContainerOnWorker => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::PasswordTooShort
@@ -723,7 +738,9 @@ impl ErrorCode {
             | Self::EnvValueInvalid
             | Self::GitSourceInvalid
             | Self::GitTokenInvalid
-            | Self::DnsProviderInvalid => 422,
+            | Self::DnsProviderInvalid
+            | Self::ContainerImageInvalid
+            | Self::ContainerPortInvalid => 422,
             Self::TooManyRequests | Self::TooManyLogStreams => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -763,6 +780,8 @@ impl ErrorCode {
             Self::GitSourceChanged => "git_source_changed",
             Self::PanelIsPublic => "panel_is_public",
             Self::PanelNotReady => "panel_not_ready",
+            Self::ContainerApp => "container_app",
+            Self::ContainerOnWorker => "container_on_worker",
             Self::PanelWrongPath => "panel_wrong_path",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedMediaType => "unsupported_media_type",
@@ -781,6 +800,8 @@ impl ErrorCode {
             Self::GitSourceInvalid => "git_source_invalid",
             Self::GitTokenInvalid => "git_token_invalid",
             Self::DnsProviderInvalid => "dns_provider_invalid",
+            Self::ContainerImageInvalid => "container_image_invalid",
+            Self::ContainerPortInvalid => "container_port_invalid",
             Self::TooManyRequests => "too_many_requests",
             Self::TooManyLogStreams => "too_many_log_streams",
             Self::Internal => "internal",
@@ -820,6 +841,12 @@ impl ErrorCode {
             Self::PanelNotReady => {
                 "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public"
             }
+            Self::ContainerApp => "a container app cannot be deployed yet",
+            Self::ContainerOnWorker => "a container app runs on the main server only",
+            Self::ContainerImageInvalid => {
+                "an image is named with its registry, such as docker.io/library/nginx:1.27, at most 255 characters"
+            }
+            Self::ContainerPortInvalid => "a container port is a number from 1 to 65535",
             Self::PanelWrongPath => {
                 "use the other path: the server's own socket to go private or to confirm that, the panel domain to confirm going public"
             }
@@ -919,6 +946,8 @@ impl ErrorCode {
     AppListing,
     AppListings,
     NewAppRequest,
+    NewContainer,
+    AppContainer,
     ServerInfo,
     ServerRole,
     Servers,
@@ -1798,6 +1827,16 @@ mod tests {
                     "panel_not_ready",
                     "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public"
                 ),
+                (
+                    409,
+                    "container_app",
+                    "a container app cannot be deployed yet"
+                ),
+                (
+                    409,
+                    "container_on_worker",
+                    "a container app runs on the main server only"
+                ),
             ]
         );
     }
@@ -1805,7 +1844,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[30..36],
+            error_table()[32..38],
             [
                 (
                     413,
@@ -1840,7 +1879,7 @@ mod tests {
     #[test]
     fn errors_from_422_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[36..],
+            error_table()[38..],
             [
                 (
                     422,
@@ -1896,6 +1935,16 @@ mod tests {
                     422,
                     "dns_provider_invalid",
                     "a DNS provider needs a known kind, a config and credentials that fit it, and a provider that accepts them"
+                ),
+                (
+                    422,
+                    "container_image_invalid",
+                    "an image is named with its registry, such as docker.io/library/nginx:1.27, at most 255 characters"
+                ),
+                (
+                    422,
+                    "container_port_invalid",
+                    "a container port is a number from 1 to 65535"
                 ),
                 (
                     429,

@@ -220,8 +220,8 @@ fn create_operation() -> Operation {
                     .response(
                         "409",
                         error(
-                            "deploy_queue_full, no_git_source, or conflict for a release \
-                             that was never live",
+                            "deploy_queue_full, no_git_source, container_app, or conflict \
+                             for a release that was never live",
                         ),
                     )
                     .response(

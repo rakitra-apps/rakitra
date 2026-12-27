@@ -7,8 +7,8 @@
 //! text and is parsed here, once, into the `rakitra_core` types.
 
 use rakitra_core::{
-    AppId, AppName, CpuQuota, EnvironmentId, EnvironmentName, MemorySize, ProjectId, ProjectName,
-    ServerId, ServerName,
+    AppId, AppName, AppRuntime, Container, ContainerEngine, ContainerPort, CpuQuota, EnvironmentId,
+    EnvironmentName, ImageRef, MemorySize, ProjectId, ProjectName, ServerId, ServerName,
 };
 use rakitra_db::{
     Actor, App, AppListing, Database, DbError, Environment, NewApp, Project, Server, ServerRole,
@@ -32,6 +32,12 @@ pub enum WorkloadError {
     MemoryInvalid,
     /// The CPU limit is not a quota rakitrad takes.
     CpuInvalid,
+    /// The image is not a reference that names its registry.
+    ImageInvalid,
+    /// The container port is not a port.
+    PortInvalid,
+    /// A container app was to be created on a worker.
+    ContainerOnWorker,
     /// What the request names does not exist.
     NotFound,
     /// Another one of its kind has the name.
@@ -50,6 +56,9 @@ impl std::fmt::Display for WorkloadError {
             Self::NameInvalid => "the name breaks the rules",
             Self::MemoryInvalid => "the memory limit is not a size rakitrad takes",
             Self::CpuInvalid => "the CPU limit is not a quota rakitrad takes",
+            Self::ImageInvalid => "the image does not name its registry, or is not a reference",
+            Self::PortInvalid => "the container port is not a port",
+            Self::ContainerOnWorker => "a container app runs on the main server only",
             Self::NotFound => "there is no such thing",
             Self::NameTaken => "the name is taken",
             Self::InUse => "something still belongs to it",
@@ -73,6 +82,7 @@ impl From<DbError> for WorkloadError {
         match error {
             DbError::NotFound { .. } => Self::NotFound,
             DbError::Duplicate { .. } => Self::NameTaken,
+            DbError::ContainerOnWorker => Self::ContainerOnWorker,
             DbError::InUse { .. } => Self::InUse,
             DbError::SudoEnded => Self::SudoEnded,
             other => Self::Internal(other.into()),
@@ -261,6 +271,9 @@ pub struct TypedApp<'a> {
     pub memory: Option<&'a str>,
     /// Its CPU limit, such as `50%`.
     pub cpu: Option<&'a str>,
+    /// The image and container port of a Podman app; a native app when
+    /// `None`.
+    pub container: Option<(&'a str, u16)>,
 }
 
 /// Creates the app `typed` in the environment `environment`.
@@ -268,8 +281,9 @@ pub struct TypedApp<'a> {
 /// # Errors
 ///
 /// [`WorkloadError::NameInvalid`], [`WorkloadError::MemoryInvalid`],
-/// [`WorkloadError::CpuInvalid`], [`WorkloadError::NotFound`] for an
-/// unknown environment or server, [`WorkloadError::NameTaken`], and
+/// [`WorkloadError::CpuInvalid`], [`WorkloadError::ImageInvalid`],
+/// [`WorkloadError::PortInvalid`], [`WorkloadError::ContainerOnWorker`],
+/// [`WorkloadError::NotFound`] for an unknown environment or server, [`WorkloadError::NameTaken`], and
 /// [`WorkloadError::Internal`] when the database fails.
 pub async fn create_app(
     database: &Database,
@@ -288,6 +302,16 @@ pub async fn create_app(
         .map(str::parse::<CpuQuota>)
         .transpose()
         .map_err(|_| WorkloadError::CpuInvalid)?;
+    let runtime = match typed.container {
+        None => AppRuntime::Native,
+        Some((image, port)) => AppRuntime::Container(Container {
+            engine: ContainerEngine::Podman,
+            image: image
+                .parse::<ImageRef>()
+                .map_err(|_| WorkloadError::ImageInvalid)?,
+            port: ContainerPort::try_from(port).map_err(|_| WorkloadError::PortInvalid)?,
+        }),
+    };
     let server_id = match typed.server {
         // An id that does not parse names no server.
         Some(text) => text
@@ -301,7 +325,7 @@ pub async fn create_app(
         name,
         memory,
         cpu,
-        runtime: rakitra_core::AppRuntime::Native,
+        runtime,
     };
     Ok(database.create_app(permit.actor(), &new).await?)
 }
@@ -423,6 +447,18 @@ mod tests {
             (
                 WorkloadError::CpuInvalid,
                 "the CPU limit is not a quota rakitrad takes",
+            ),
+            (
+                WorkloadError::ImageInvalid,
+                "the image does not name its registry, or is not a reference",
+            ),
+            (
+                WorkloadError::PortInvalid,
+                "the container port is not a port",
+            ),
+            (
+                WorkloadError::ContainerOnWorker,
+                "a container app runs on the main server only",
             ),
             (WorkloadError::NotFound, "there is no such thing"),
             (WorkloadError::NameTaken, "the name is taken"),

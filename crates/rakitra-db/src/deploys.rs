@@ -729,6 +729,9 @@ impl Database {
             change(conn, &actor, "deployment.create", now, |tx| {
                 let app = app_id.to_string();
                 let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                if owner.runtime.container().is_some() {
+                    return Err(DbError::ContainerApp);
+                }
                 if kind == DeploymentKind::Git && find_git_source(tx, &app)?.is_none() {
                     return Err(DbError::NotFound { what: "git source" });
                 }

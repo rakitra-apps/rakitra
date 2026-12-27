@@ -7,7 +7,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
-    AppInfo, AppListing, AppListings, Apps, EnvironmentInfo, Environments, ErrorCode,
+    AppContainer, AppInfo, AppListing, AppListings, Apps, EnvironmentInfo, Environments, ErrorCode,
     NewAppRequest, NewEnvironmentRequest, NewProjectRequest, NewServerRequest, ProjectInfo,
     Projects, ServerInfo, ServerRole, Servers, WorkerInvite,
 };
@@ -186,6 +186,10 @@ pub(super) async fn create_app(
         server: new.server_id.as_deref(),
         memory: new.memory.as_deref(),
         cpu: new.cpu.as_deref(),
+        container: new
+            .container
+            .as_ref()
+            .map(|container| (container.image.as_str(), container.port)),
     };
     let made = workloads::create_app(&app.database, permit, environment, typed).await;
     respond(StatusCode::CREATED, made.map(|found| app_info(&found)))
@@ -359,6 +363,9 @@ fn refused(error: &WorkloadError) -> Response {
         WorkloadError::NameInvalid => ErrorCode::NameInvalid,
         WorkloadError::MemoryInvalid => ErrorCode::MemoryInvalid,
         WorkloadError::CpuInvalid => ErrorCode::CpuInvalid,
+        WorkloadError::ImageInvalid => ErrorCode::ContainerImageInvalid,
+        WorkloadError::PortInvalid => ErrorCode::ContainerPortInvalid,
+        WorkloadError::ContainerOnWorker => ErrorCode::ContainerOnWorker,
         WorkloadError::NotFound => ErrorCode::NotFound,
         WorkloadError::NameTaken => ErrorCode::NameTaken,
         WorkloadError::InUse => ErrorCode::InUse,
@@ -401,6 +408,11 @@ fn app_info(app: &AppRow) -> AppInfo {
         name: app.name.to_string(),
         memory: app.memory.map(|memory| memory.to_string()),
         cpu: app.cpu.map(|cpu| cpu.to_string()),
+        runtime: app.runtime.name().to_owned(),
+        container: app.runtime.container().map(|container| AppContainer {
+            image: container.image.as_str().to_owned(),
+            port: container.port.get(),
+        }),
         created_at_unix_ms: app.created_at_unix_ms,
     }
 }
@@ -414,6 +426,7 @@ fn app_listing(listing: &AppListingRow) -> AppListing {
         project_name: listing.project_name.to_string(),
         environment_id: listing.app.environment_id.to_string(),
         environment_name: listing.environment_name.to_string(),
+        runtime: listing.app.runtime.name().to_owned(),
     }
 }
 
@@ -450,8 +463,8 @@ fn worker_info(worker: &Worker) -> ServerInfo {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use rakitra_api::{
-        APP_PATH, APPS_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH,
-        PROJECT_PATH, PROJECTS_PATH, SERVERS_PATH,
+        APP_DEPLOYMENTS_PATH, APP_GIT_PATH, APP_PATH, APPS_PATH, ENVIRONMENT_APPS_PATH,
+        ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, SERVERS_PATH,
     };
     use rakitra_core::{AppId, EnvironmentId, ProjectId, ServerId};
     use rakitra_db::Actor;
@@ -581,6 +594,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_container_app_is_made_with_its_image_and_cannot_be_deployed() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let (_, production) = shop(&f, &auth).await;
+        let container = json!({"image": "docker.io/library/nginx:1.27", "port": 80});
+
+        let made = create_app(
+            &f,
+            &auth,
+            &production,
+            &json!({"name": "web", "container": container.clone()}),
+        )
+        .await;
+
+        assert_eq!(made.status, 201, "{made:?}");
+        assert_eq!(made.json()["runtime"], "podman");
+        assert_eq!(made.json()["container"], container);
+        let app = id_of(&made);
+        let one = f.send("GET", &at(APP_PATH, &app), &auth, None).await;
+        assert_eq!(one.json(), made.json());
+
+        let git = f
+            .send(
+                "PUT",
+                &at(APP_GIT_PATH, &app),
+                &auth,
+                Some(&json!({"url": "https://github.com/me/web", "branch": "main"})),
+            )
+            .await;
+        assert_error(&git, ErrorCode::ContainerApp);
+        let deploy = f
+            .send(
+                "POST",
+                &at(APP_DEPLOYMENTS_PATH, &app),
+                &auth,
+                Some(&json!({"kind": "git"})),
+            )
+            .await;
+        assert_error(&deploy, ErrorCode::ContainerApp);
+
+        let cases = [
+            ("nginx:1.27", 80, ErrorCode::ContainerImageInvalid),
+            ("", 80, ErrorCode::ContainerImageInvalid),
+            (
+                "docker.io/library/nginx",
+                0,
+                ErrorCode::ContainerPortInvalid,
+            ),
+        ];
+        for (image, port, code) in cases {
+            let body = json!({"name": "api", "container": {"image": image, "port": port}});
+            let answer = create_app(&f, &auth, &production, &body).await;
+            assert_error(&answer, code);
+        }
+        let engine = json!({"name": "api", "container": {
+            "image": "docker.io/library/nginx", "port": 80, "engine": "docker"
+        }});
+        let answer = create_app(&f, &auth, &production, &engine).await;
+        assert_error(&answer, ErrorCode::BadRequest);
+    }
+
+    #[tokio::test]
     async fn every_app_is_listed_with_where_it_lives() {
         rakitra_testkit::log::init();
         let f = fixture().await;
@@ -623,6 +701,7 @@ mod tests {
                 "project_name": "shop",
                 "environment_id": production,
                 "environment_name": "production",
+                "runtime": "native",
             }]})
         );
         assert_eq!(all.json()["apps"][0]["id"], id_of(&api).as_str());

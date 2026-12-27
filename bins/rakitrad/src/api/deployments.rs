@@ -207,6 +207,7 @@ fn respond<T: Serialize>(status: StatusCode, body: Result<T, DeployError>) -> Re
             DeployError::NeverLive => ErrorCode::Conflict,
             DeployError::QueueFull => ErrorCode::DeployQueueFull,
             DeployError::NoGitSource => ErrorCode::NoGitSource,
+            DeployError::ContainerApp => ErrorCode::ContainerApp,
             DeployError::Internal(cause) => {
                 error!(
                     error = format!("{cause:#}"),
