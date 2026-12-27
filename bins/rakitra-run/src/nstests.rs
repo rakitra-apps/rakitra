@@ -372,6 +372,44 @@ fn an_app_user_that_is_not_in_the_passwd_file_is_refused() {
 }
 
 #[test]
+fn a_podman_spec_and_each_kind_without_its_user_are_checked() {
+    in_namespace(
+        "a_podman_spec_and_each_kind_without_its_user_are_checked",
+        || {
+            let dir = tempfile::tempdir().unwrap();
+            let jobs = tempfile::tempdir().unwrap();
+            let podman = dir.path().join("build-web.json");
+            write_private(
+                &podman,
+                r#"{"app":"web","cgroup":"task","memory":null,"cpu_percent":null,"pids":64,"home":"/h","env_file":false,"start":[],"stop":[]}"#,
+            );
+            let job = jobs.path().join("build-web.json");
+            write_private(&job, JOB);
+            let check = |spec: &Path, kind| {
+                crate::run(&Options {
+                    spec: spec.to_path_buf(),
+                    allow_degraded: false,
+                    check: true,
+                    kind,
+                })
+            };
+            let kind = crate::Kind::Podman { stop: false };
+
+            passwd_with_the_app();
+            check(&podman, kind).unwrap();
+            fs::write("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\n").unwrap();
+            for (spec, kind) in [(&podman, kind), (&job, crate::Kind::Job)] {
+                let error = check(spec, kind).unwrap_err();
+                assert!(matches!(error, crate::RunError::Account(_)), "{error}");
+            }
+            let missing = dir.path().join("none.json");
+            let error = check(&missing, kind).unwrap_err();
+            assert!(matches!(error, crate::RunError::Spec(_)), "{error}");
+        },
+    );
+}
+
+#[test]
 fn a_launch_stops_at_the_first_step_that_fails() {
     in_namespace("a_launch_stops_at_the_first_step_that_fails", || {
         passwd_with_the_app();

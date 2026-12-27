@@ -275,6 +275,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cgroup_that_stays_busy_is_reported_after_the_kill() {
+        let root = tempfile::tempdir().unwrap();
+        let cgroup = root.path().join("rakitra/web--20001");
+        fs::create_dir_all(&cgroup).unwrap();
+        // A file that is not a control file keeps the directory, as a
+        // process that does not leave would.
+        fs::write(cgroup.join("cgroup.kill"), "").unwrap();
+
+        let error = reset(root.path(), OsStr::new("web--20001")).unwrap_err();
+
+        assert!(error.to_string().contains("removing"), "{error}");
+        assert_eq!(fs::read_to_string(cgroup.join("cgroup.kill")).unwrap(), "1");
+    }
+
+    #[test]
     fn a_cgroup_is_handed_over_only_when_it_has_its_control_files() {
         let dir = tempfile::tempdir().unwrap();
         let uid = rustix::process::getuid().as_raw();

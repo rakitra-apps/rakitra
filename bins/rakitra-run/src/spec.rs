@@ -267,6 +267,15 @@ mod tests {
             super::load_podman_owned_by(&relative, me()),
             Err(SpecError::Relative { .. })
         ));
+        let broken = write(dir.path(), "ctr-web.json", "{", 0o600);
+        assert!(matches!(
+            super::load_podman_owned_by(&broken, me()),
+            Err(SpecError::Invalid { .. })
+        ));
+        assert!(matches!(
+            super::load_podman_owned_by(&dir.path().join("none.json"), me()),
+            Err(SpecError::Io { .. })
+        ));
     }
 
     #[test]
