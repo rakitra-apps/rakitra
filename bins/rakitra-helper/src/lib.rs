@@ -67,7 +67,7 @@ const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/helper";
 const DEFAULT_ENV_STAGING_DIR: &str = "/var/lib/rakitra/env-staging";
 
 /// Connections served at once; more are closed straight away.
-const MAX_CONNECTIONS: usize = 8;
+const MAX_CONNECTIONS: usize = 16;
 
 /// The smallest id accepted. 0 is root: a `rakitrad` running as root, or
 /// with root's group, would make the privilege split pointless.
@@ -228,6 +228,7 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         publishing: std::sync::atomic::AtomicBool::new(false),
         allocating: std::sync::atomic::AtomicBool::new(false),
         log_reads: std::sync::atomic::AtomicUsize::new(0),
+        terminals: std::sync::Arc::default(),
     });
     if let Err(failure) = system.tidy().await {
         // Leftovers are hidden files and credentials only root reads;
@@ -237,7 +238,8 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
     // Only OpenRC writes the logs to files; the journal looks after its own.
     let rotation = (system.init == Init::OpenRc)
         .then(|| tokio::spawn(rotate_logs(system.paths.log_dir.clone(), ROTATE_EVERY)));
-    server::serve(bound.listener(), settings, system, shutdown).await;
+    server::serve(bound.listener(), settings, Arc::clone(&system), shutdown).await;
+    manage::close_terminals(&system).await;
     if let Some(rotation) = rotation {
         rotation.abort();
     }

@@ -6,6 +6,7 @@
 //! refused.
 
 mod create;
+mod terminal;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::ControlFlow;
@@ -598,6 +599,8 @@ struct Stats {
 }
 
 pub(crate) use create::{create_container, create_pod};
+pub(crate) use terminal::{Terminals, close as close_terminal, close_all as close_terminals};
+pub(crate) use terminal::{open as open_terminal, read as read_terminal, write as write_terminal};
 
 /// Answers with what a container uses now.
 pub(crate) async fn usage<R: Runner>(

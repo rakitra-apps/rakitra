@@ -1,8 +1,9 @@
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 
 use rakitra_core::ManagementState;
-use rakitra_ipc::ContainerSpec;
 use rakitra_ipc::helper::HelperRequest;
+use rakitra_ipc::{ContainerSpec, TerminalData, TerminalSize};
 use serde_json::json;
 
 use super::*;
@@ -497,4 +498,112 @@ async fn a_taken_name_is_refused() {
         .await;
     assert_eq!(answer, refused(HelperFailure::InUse));
     assert!(!ran(&fixture, " create --name="));
+}
+
+fn open_terminal(ceiling: ManagementLevel) -> HelperRequest {
+    HelperRequest::OpenTerminal {
+        engine: Engine::Docker,
+        name: "web".parse().unwrap(),
+        size: TerminalSize::new(24, 80).unwrap(),
+        ceiling,
+    }
+}
+
+async fn terminal(fixture: &Fixture, output: String) -> HelperResponse {
+    fixture
+        .system
+        .runner
+        .print_next("container inspect", output);
+    fixture.ask(open_terminal(ManagementLevel::Full)).await
+}
+
+#[tokio::test]
+async fn a_terminal_carries_bytes_both_ways_and_ends_with_the_client() {
+    let fixture = ready("manage\n");
+    let HelperResponse::Terminal { session } = terminal(&fixture, plain("running")).await else {
+        panic!("no terminal");
+    };
+    assert!(ran(
+        &fixture,
+        "exec --interactive --tty --env RAKITRA_TERMINAL="
+    ));
+    let mut program = fixture.system.runner.attached.lock().unwrap().remove(0);
+
+    program.write_all(b"ready").unwrap();
+    let answer = fixture.ask(HelperRequest::ReadTerminal { session }).await;
+    assert_eq!(
+        answer,
+        HelperResponse::TerminalOutput {
+            data: TerminalData::new(b"ready".to_vec()).unwrap(),
+            closed: false
+        }
+    );
+
+    let typed = HelperRequest::WriteTerminal {
+        session,
+        data: TerminalData::new(b"ls\n".to_vec()).unwrap(),
+        size: Some(TerminalSize::new(30, 100).unwrap()),
+    };
+    assert_eq!(fixture.ask(typed).await, HelperResponse::Done);
+    let mut line = [0; 16];
+    let length = program.read(&mut line).unwrap();
+    assert_eq!(&line[..length], b"ls\n");
+
+    assert_eq!(
+        fixture.ask(HelperRequest::CloseTerminal { session }).await,
+        HelperResponse::Done
+    );
+    assert_eq!(
+        *fixture.system.runner.signals.lock().unwrap(),
+        ["winch", "kill"]
+    );
+    assert_eq!(
+        fixture.ask(HelperRequest::ReadTerminal { session }).await,
+        refused(HelperFailure::NotFound)
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_needs_the_level_and_not_one_of_rakitras() {
+    let fixture = ready("view\n");
+    assert_eq!(
+        fixture.ask(open_terminal(ManagementLevel::Full)).await,
+        refused(HelperFailure::LevelTooLow)
+    );
+
+    let fixture = ready("manage\n");
+    let own = inspected("/rakitra-web-1", "running", &json!({}), &json!({}));
+    assert_eq!(
+        terminal(&fixture, own).await,
+        refused(HelperFailure::Protected)
+    );
+    let host = inspected("/web", "running", &json!({"Privileged": true}), &json!({}));
+    assert_eq!(
+        terminal(&fixture, host).await,
+        refused(HelperFailure::ReachesHost)
+    );
+    assert!(fixture.system.runner.attached.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_so_many_terminals_are_open_and_a_lowered_level_ends_one() {
+    let fixture = ready("manage\n");
+    let mut first = None;
+    for _ in 0..terminal::MAX_TERMINALS {
+        let HelperResponse::Terminal { session } = terminal(&fixture, plain("running")).await
+        else {
+            panic!("no terminal");
+        };
+        first.get_or_insert(session);
+    }
+    assert_eq!(
+        terminal(&fixture, plain("running")).await,
+        refused(HelperFailure::InUse)
+    );
+    std::fs::write(&fixture.system.paths.level, "view\n").unwrap();
+    let session = first.unwrap();
+    assert_eq!(
+        fixture.ask(HelperRequest::ReadTerminal { session }).await,
+        refused(HelperFailure::LevelTooLow)
+    );
 }

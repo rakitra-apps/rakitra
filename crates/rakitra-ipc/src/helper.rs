@@ -15,14 +15,14 @@ use crate::network::Network;
 use rakitra_core::{
     AppName, AppPort, Capability, CommandArg, ContainerEngine, ContainerPort, CpuQuota,
     DeploymentId, EnvVarName, ImageDigest, ImageRef, LogCursor, LogLines, ManagementLevel,
-    MemorySize, PinnedImage, ReleaseId, ReleasePath, ServiceName, Services,
+    MemorySize, PinnedImage, ReleaseId, ReleasePath, RequestId, ServiceName, Services,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     ActionTarget, ContainerAction, ContainerDetail, ContainerLogLine, ContainerSpec,
     ContainerUsage, Engine, InventoryItem, InventorySource, Limits, PodSpec, ResourceKind,
-    ResourceName,
+    ResourceName, TerminalData, TerminalSize,
 };
 
 pub use crate::build::{
@@ -455,6 +455,36 @@ pub enum HelperRequest {
         /// [`MAX_CONTAINER_LOG_LINES`](crate::MAX_CONTAINER_LOG_LINES).
         lines: u32,
     },
+    /// Opens a terminal inside a container, from `manage` up (ADR 0050).
+    OpenTerminal {
+        /// Whose.
+        engine: Engine,
+        /// Its name or ID.
+        name: ResourceName,
+        /// The window.
+        size: TerminalSize,
+        /// The most this request may use, whatever the server's level.
+        ceiling: ManagementLevel,
+    },
+    /// Waits briefly for what a terminal printed.
+    ReadTerminal {
+        /// Which.
+        session: RequestId,
+    },
+    /// Types into a terminal, and tells it a new size of its window.
+    WriteTerminal {
+        /// Which.
+        session: RequestId,
+        /// What was typed.
+        data: TerminalData,
+        /// The window's new size, when it changed.
+        size: Option<TerminalSize>,
+    },
+    /// Ends a terminal and what runs in it.
+    CloseTerminal {
+        /// Which.
+        session: RequestId,
+    },
 }
 
 impl HelperRequest {
@@ -481,6 +511,10 @@ impl HelperRequest {
             | Self::InspectContainer { .. }
             | Self::ContainerUsage { .. }
             | Self::ContainerLogs { .. }
+            | Self::OpenTerminal { .. }
+            | Self::ReadTerminal { .. }
+            | Self::WriteTerminal { .. }
+            | Self::CloseTerminal { .. }
             | Self::CreateAppUser { .. }
             | Self::DeleteAppUser { .. }
             | Self::AllocateSubIds { .. }
@@ -1041,6 +1075,18 @@ pub enum HelperResponse {
     Created {
         /// The ID the engine gave it.
         id: String,
+    },
+    /// The terminal of an [`HelperRequest::OpenTerminal`] is open.
+    Terminal {
+        /// Names it in the requests that follow.
+        session: RequestId,
+    },
+    /// The answer to [`HelperRequest::ReadTerminal`].
+    TerminalOutput {
+        /// What it printed; nothing when it stayed quiet.
+        data: TerminalData,
+        /// Whether it has ended: there is nothing more to read.
+        closed: bool,
     },
     /// The answer to [`HelperRequest::InspectContainer`].
     Inspected {

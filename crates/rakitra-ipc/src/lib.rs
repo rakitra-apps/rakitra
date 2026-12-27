@@ -5,7 +5,7 @@
 //! - a frame is a 4-byte big-endian length and a JSON payload
 //!   ([`read_frame`], [`write_frame`]); each link sets its own [`Limits`],
 //!   at most 1 MiB per frame;
-//! - the payload is an [`Envelope`], `{"v":14,"id":"…","body":…}`, whose
+//! - the payload is an [`Envelope`], `{"v":18,"id":"…","body":…}`, whose
 //!   version must equal [`PROTOCOL_VERSION`] exactly, or a refusal
 //!   ([`Rejection`], [`send_rejection`]);
 //! - one connection carries one request and one response;
@@ -36,6 +36,7 @@ pub mod network;
 #[cfg(unix)]
 mod peer;
 pub mod proxy;
+mod terminal;
 
 pub use create::{
     BadSpec, ContainerSpec, EnvPair, EnvValue, PodSpec, PortMapping, PortProtocol, RestartChoice,
@@ -55,3 +56,6 @@ pub use manage::{
 };
 #[cfg(unix)]
 pub use peer::require_peer_uid;
+pub use terminal::{
+    BadSize, ChunkTooLong, MAX_TERMINAL_CHUNK, MAX_TERMINAL_SIDE, TerminalData, TerminalSize,
+};

@@ -8,6 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use rakitra_core::{AppName, LEVEL_FILE};
@@ -38,6 +39,8 @@ pub(crate) struct Paths {
     pub(crate) cgroup: PathBuf,
     /// Where the logs of `OpenRC` apps are written, `/var/log/rakitra`.
     pub(crate) log_dir: PathBuf,
+    /// Where processes are listed, `/proc`.
+    pub(crate) proc: PathBuf,
     /// The file that allows a degraded `rakitra-run`.
     pub(crate) degraded_flag: PathBuf,
     /// The user database, `/etc/passwd`.
@@ -116,6 +119,7 @@ impl Paths {
             docker: PathBuf::from(DOCKER),
             container_run: Path::new("/run").join(containers::RUN_DIR),
             level: PathBuf::from(LEVEL_FILE),
+            proc: PathBuf::from("/proc"),
         }
     }
 }
@@ -147,6 +151,8 @@ pub(crate) struct System<R> {
     /// How many reads of the journal are running: at most
     /// [`logs::MAX_LOG_READS`], so they never take every connection slot.
     pub(crate) log_reads: AtomicUsize,
+    /// The open terminals, shared with what ends them when idle.
+    pub(crate) terminals: Arc<manage::Terminals>,
 }
 
 /// Why a request was not carried out, with the detail for the helper's log.
@@ -299,6 +305,30 @@ impl<R: Runner> System<R> {
                 return manage::create_pod(self, spec, *ceiling)
                     .await
                     .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::OpenTerminal {
+                engine,
+                name,
+                size,
+                ceiling,
+            } => {
+                return manage::open_terminal(self, *engine, name, *size, *ceiling)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::ReadTerminal { session } => {
+                return manage::read_terminal(self, *session)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::WriteTerminal {
+                session,
+                data,
+                size,
+            } => manage::write_terminal(self, *session, data, *size).await,
+            HelperRequest::CloseTerminal { session } => {
+                manage::close_terminal(self, *session).await;
+                Ok(())
             }
             HelperRequest::InspectContainer { engine, name } => {
                 return manage::inspect(self, *engine, name)
@@ -545,6 +575,7 @@ pub(crate) mod tests {
                 connections: root.join("etc-rakitra"),
                 podman: root.join("podman"),
                 docker: root.join("docker"),
+                proc: root.join("proc"),
                 container_run: root.join("run-containers"),
                 level: root.join("etc/server-management"),
                 host: HostPaths {
@@ -587,6 +618,7 @@ pub(crate) mod tests {
                 publishing: AtomicBool::new(false),
                 allocating: AtomicBool::new(false),
                 log_reads: AtomicUsize::new(0),
+                terminals: Arc::default(),
             };
             Self { dir, system }
         }
@@ -693,6 +725,7 @@ pub(crate) mod tests {
                 group: PathBuf::from("/etc/group"),
                 podman: PathBuf::from("/usr/bin/podman"),
                 docker: PathBuf::from("/usr/bin/docker"),
+                proc: PathBuf::from("/proc"),
                 container_run: PathBuf::from("/run/rakitra-containers"),
                 level: PathBuf::from("/etc/rakitra/server-management"),
                 host: HostPaths::system(),

@@ -12,6 +12,7 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::ops::ControlFlow;
+use std::os::fd::OwnedFd;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -308,6 +309,33 @@ impl Lines {
 /// How many bytes of output are read at once.
 const READ_CHUNK: usize = 16 * 1024;
 
+/// A program left running with a pseudo terminal as its standard streams.
+pub(crate) trait Attached: Send + std::fmt::Debug {
+    /// Tells it that its terminal has a new size.
+    fn window_changed(&mut self);
+
+    /// Kills it.
+    fn kill(&mut self);
+}
+
+impl Attached for tokio::process::Child {
+    fn window_changed(&mut self) {
+        // No ID: it has ended and was waited for.
+        if let Some(pid) = self
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::WINCH);
+        }
+    }
+
+    fn kill(&mut self) {
+        // Fails only for one that has ended; dropping it reaps it.
+        let _ = self.start_kill();
+    }
+}
+
 /// Runs system programs. Tests use a fake that records what it is asked.
 pub(crate) trait Runner: Send + Sync + 'static {
     /// Runs `command` to the end.
@@ -333,6 +361,14 @@ pub(crate) trait Runner: Send + Sync + 'static {
         from: &SystemCommand,
         to: &SystemCommand,
     ) -> impl Future<Output = Result<(), RunError>> + Send;
+
+    /// Starts `command` with `terminal` as its standard streams and leaves
+    /// it running, with no time limit: who holds it ends it.
+    fn attach(
+        &self,
+        command: &SystemCommand,
+        terminal: OwnedFd,
+    ) -> Result<Box<dyn Attached>, RunError>;
 }
 
 /// Runs programs for real.
@@ -351,6 +387,27 @@ impl Default for ProcessRunner {
 }
 
 impl Runner for ProcessRunner {
+    fn attach(
+        &self,
+        command: &SystemCommand,
+        terminal: OwnedFd,
+    ) -> Result<Box<dyn Attached>, RunError> {
+        let again = || terminal.try_clone().map_err(RunError::Spawn);
+        let (input, output) = (again()?, again()?);
+        // The builder holds these sides of the terminal and is gone at the
+        // end of this function, so reading ends when the program does.
+        let child = tokio::process::Command::new(command.program)
+            .args(&command.args)
+            .env_clear()
+            .stdin(Stdio::from(input))
+            .stdout(Stdio::from(output))
+            .stderr(Stdio::from(terminal))
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(RunError::Spawn)?;
+        Ok(Box::new(child))
+    }
+
     async fn run(&self, command: &SystemCommand) -> Result<(), RunError> {
         let mut child = tokio::process::Command::new(command.program)
             .args(&command.args)
@@ -487,7 +544,7 @@ impl Runner for ProcessRunner {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod tests {
-    use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+    use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
     use super::*;
 
@@ -565,6 +622,24 @@ pub(crate) mod tests {
         pub(crate) holds: Mutex<Vec<&'static str>>,
         /// What runs print, for [`Runner::read_lines`].
         pub(crate) outputs: Mutex<Vec<(&'static str, Vec<u8>)>>,
+        /// The side of the program of each attached run, to print and read
+        /// as the program would.
+        pub(crate) attached: Mutex<Vec<std::fs::File>>,
+        /// What was done to attached runs.
+        pub(crate) signals: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    #[derive(Debug)]
+    struct FakeAttached(Arc<Mutex<Vec<&'static str>>>);
+
+    impl Attached for FakeAttached {
+        fn window_changed(&mut self) {
+            self.0.lock().unwrap().push("winch");
+        }
+
+        fn kill(&mut self) {
+            self.0.lock().unwrap().push("kill");
+        }
     }
 
     impl std::fmt::Debug for FakeRunner {
@@ -668,6 +743,16 @@ pub(crate) mod tests {
     }
 
     impl Runner for FakeRunner {
+        fn attach(
+            &self,
+            command: &SystemCommand,
+            terminal: OwnedFd,
+        ) -> Result<Box<dyn Attached>, RunError> {
+            self.begin(command).0?;
+            self.attached.lock().unwrap().push(terminal.into());
+            Ok(Box::new(FakeAttached(Arc::clone(&self.signals))))
+        }
+
         fn run(
             &self,
             command: &SystemCommand,

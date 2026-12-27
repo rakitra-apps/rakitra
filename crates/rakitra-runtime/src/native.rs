@@ -226,7 +226,9 @@ impl RuntimeDriver for NativeDriver {
             | HelperResponse::Inspected { .. }
             | HelperResponse::Usage { .. }
             | HelperResponse::ContainerLog { .. }
-            | HelperResponse::Created { .. } => Err(RuntimeError::UnexpectedAnswer),
+            | HelperResponse::Created { .. }
+            | HelperResponse::Terminal { .. }
+            | HelperResponse::TerminalOutput { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 }
