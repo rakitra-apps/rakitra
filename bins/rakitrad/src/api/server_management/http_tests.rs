@@ -1686,3 +1686,124 @@ async fn a_database_call_that_fails_ends_or_refuses_a_terminal() {
     }
     assert!(walked);
 }
+
+#[tokio::test]
+async fn every_level_is_read_and_set_by_its_name() {
+    use rakitra_core::ManagementLevel as Level;
+
+    for (level, name) in [
+        (Level::Off, "off"),
+        (Level::View, "view"),
+        (Level::Manage, "manage"),
+        (Level::Full, "full"),
+    ] {
+        let rig = rig(HelperResponse::ServerManagement {
+            level,
+            full_until: None,
+        })
+        .await;
+        let read = rig.get("management").await;
+        let body = json!({"level": name});
+        let set = rig.call("PUT", "management", Some(&body)).await;
+
+        assert_eq!(read.json()["level"], name, "{read:?}");
+        assert!(set.status == 200 || set.status >= 400, "{name}: {set:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_pod_or_image_that_does_not_fit_is_refused() {
+    let rig = rig(HelperResponse::Done).await;
+    let image = "docker.io/library/nginx:1";
+
+    for (tail, body) in [
+        (
+            "containers",
+            json!({"engine": "docker", "name": "web", "image": image, "pod": "group"}),
+        ),
+        (
+            "containers",
+            json!({"engine": "docker", "name": "web", "image": "-x"}),
+        ),
+        ("pods", json!({"name": "p", "network": "-x"})),
+        (
+            "pods",
+            json!({"name": "p", "ports": [{"host": 0, "container": 0}]}),
+        ),
+    ] {
+        let answer = rig.call("POST", tail, Some(&body)).await;
+        assert_eq!(answer.status, 400, "{body}: {answer:?}");
+    }
+    assert_eq!(rig.asked().len(), 0);
+}
+
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_a_change_half_answered() {
+    let script: Script = Box::new(|request| {
+        Some(match request {
+            HelperRequest::LowerServerManagement { .. } => HelperResponse::ServerManagement {
+                level: rakitra_core::ManagementLevel::View,
+                full_until: None,
+            },
+            other => created(other),
+        })
+    });
+    let rig = rig_with(script).await;
+    keep_items(&rig).await;
+    let level = json!({"level": "view"});
+    let container = reading();
+    let pod = json!({"name": "group"});
+
+    for (method, tail, body) in [
+        ("PUT", "management", &level),
+        ("POST", "containers", &container),
+        ("POST", "pods", &pod),
+    ] {
+        let mut walked = false;
+        for n in 0..40 {
+            rig.f.app.database.fail_call(n);
+
+            let answer = rig.call(method, tail, Some(body)).await;
+
+            assert!(
+                answer.status < 300 || answer.status >= 400,
+                "{n}: {answer:?}"
+            );
+            if rig.f.app.database.calls_made() <= n {
+                assert!(answer.status < 300, "{tail} {n}: {answer:?}");
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked, "{tail}");
+        rig.f.app.database.fail_call(u64::MAX);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_to_another_question_creates_nothing() {
+    for step in ["item", "container"] {
+        let script: Script = Box::new(move |request| {
+            let wrong = match request {
+                HelperRequest::WriteContainerItem { .. } => step == "item",
+                HelperRequest::CreateContainer { .. } | HelperRequest::CreatePod { .. } => true,
+                _ => false,
+            };
+            Some(if wrong {
+                HelperResponse::Pong
+            } else {
+                created(request)
+            })
+        });
+        let rig = rig_with(script).await;
+        keep_items(&rig).await;
+
+        let container = rig.call("POST", "containers", Some(&reading())).await;
+        let pod = rig
+            .call("POST", "pods", Some(&json!({"name": "group"})))
+            .await;
+
+        assert_error(&container, ErrorCode::Internal);
+        assert_error(&pod, ErrorCode::Internal);
+    }
+}
