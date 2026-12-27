@@ -17,6 +17,7 @@
     color: var(--foreground);
     font-family: var(--font-sans);
     font-size: var(--text-body);
+    /* stylelint-disable-next-line custom-property-pattern -- the name Tailwind gives it */
     line-height: var(--text-body--line-height);
   }
 

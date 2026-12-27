@@ -1,10 +1,23 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { serve, signedOut } from './mock';
 
-test('the start page has no accessibility violation', async ({ page }) => {
-  await page.route('**/v1/**', (route) => route.fulfill({ json: { version: '0.0.0' } }));
+for (const [path, heading] of [
+  ['/', 'Overview'],
+  ['/account', 'Account'],
+] as const) {
+  test(`${path} has no accessibility violation`, async ({ page }) => {
+    await serve(page);
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  });
+}
+
+test('the sign-in form has no accessibility violation', async ({ page }) => {
+  await signedOut(page);
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Rakitra' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 
@@ -13,8 +26,18 @@ test('the content security policy blocks nothing the page needs', async ({ page 
   page.on('console', (message) => {
     if (message.text().includes('Content Security Policy')) blocked.push(message.text());
   });
-  await page.route('**/v1/**', (route) => route.fulfill({ json: { version: '0.0.0' } }));
+  await serve(page);
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Rakitra' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
   expect(blocked).toEqual([]);
+});
+
+test('the command palette opens with the keyboard and goes to a page', async ({ page }) => {
+  await serve(page);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await page.getByLabel('Type a command').fill('account');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { level: 1, name: 'Account' })).toBeVisible();
 });

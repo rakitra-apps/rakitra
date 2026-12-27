@@ -21,6 +21,26 @@ export const csrf: Middleware = {
   },
 };
 
+/** Told when a request is refused because its session has ended. */
+let onUnauthorized: () => void = () => {};
+
+export function setUnauthorized(handler: () => void): void {
+  onUnauthorized = handler;
+}
+
+/** Notices a session that ran out or was revoked. */
+export const expiry: Middleware = {
+  async onResponse({ response }) {
+    if (response.status !== 401) return;
+    // A wrong password is a 401 too, and says nothing about the session.
+    const body = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    if (body?.error?.code === 'unauthorized') onUnauthorized();
+  },
+};
+
 export const api = createClient<paths>({
   // The panel's own origin; a test has none.
   baseUrl: globalThis.location?.origin ?? 'http://localhost',
@@ -29,4 +49,4 @@ export const api = createClient<paths>({
   fetch: (request) => globalThis.fetch(request),
 });
 
-api.use(csrf);
+api.use(csrf, expiry);
