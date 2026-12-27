@@ -7,12 +7,13 @@
 //! text and is parsed here, once, into the `rakitra_core` types.
 
 use rakitra_core::{
-    AppId, AppName, AppRuntime, Capability, Container, ContainerEngine, ContainerOptions,
-    ContainerPort, CpuQuota, EnvironmentId, EnvironmentName, ImageRef, MemorySize, ProjectId,
-    ProjectName, ServerId, ServerName,
+    AppId, AppName, AppRuntime, Capability, ConnectionAddress, ConnectionName, Container,
+    ContainerEngine, ContainerOptions, ContainerPort, CpuQuota, EnvironmentId, EnvironmentName,
+    ImageRef, MemorySize, ProjectId, ProjectName, ServerId, ServerName,
 };
 use rakitra_db::{
-    Actor, App, AppListing, Database, DbError, Environment, NewApp, Project, Server, ServerRole,
+    Actor, App, AppConnection, AppListing, AppNetwork, Database, DbError, Environment, NewApp,
+    NewTarget, Project, Server, ServerRole,
 };
 
 use tracing::info;
@@ -44,6 +45,11 @@ pub enum WorkloadError {
     CapabilityInvalid,
     /// The app does not run in a container.
     NotContainerApp,
+    /// A connection does not name one other app on the server or one
+    /// address an app may reach.
+    ConnectionInvalid,
+    /// There are as many connections as there may be.
+    ConnectionLimit,
     /// What the request names does not exist.
     NotFound,
     /// Another one of its kind has the name.
@@ -67,6 +73,8 @@ impl std::fmt::Display for WorkloadError {
             Self::EngineUnsupported => "the container engine cannot do that",
             Self::CapabilityInvalid => "a capability is not one a container app may get",
             Self::NotContainerApp => "the app does not run in a container",
+            Self::ConnectionInvalid => "a connection cannot reach that",
+            Self::ConnectionLimit => "there are as many connections as there may be",
             Self::NotFound => "there is no such thing",
             Self::NameTaken => "the name is taken",
             Self::InUse => "something still belongs to it",
@@ -91,6 +99,13 @@ impl From<DbError> for WorkloadError {
             DbError::NotFound { .. } => Self::NotFound,
             DbError::Duplicate { .. } => Self::NameTaken,
             DbError::NotContainerApp => Self::NotContainerApp,
+            DbError::Invalid {
+                what: "connection target",
+                ..
+            } => Self::ConnectionInvalid,
+            DbError::Full {
+                of: "connections", ..
+            } => Self::ConnectionLimit,
             DbError::InUse { .. } => Self::InUse,
             DbError::SudoEnded => Self::SudoEnded,
             other => Self::Internal(other.into()),
@@ -414,6 +429,121 @@ pub async fn set_container_options(
     Ok(database
         .set_container_options(permit.actor(), id, &options)
         .await?)
+}
+
+/// The name and target of a new connection: exactly one of `app_id` and
+/// `address`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NameInvalid`] and [`WorkloadError::ConnectionInvalid`].
+pub fn connection_request(
+    text: &str,
+    app_id: Option<&str>,
+    address: Option<&str>,
+) -> Result<(ConnectionName, NewTarget), WorkloadError> {
+    let target = match (app_id, address) {
+        (Some(id), None) => id.parse().map(NewTarget::App).ok(),
+        (None, Some(address)) => address.parse().map(NewTarget::Address).ok(),
+        _ => None,
+    };
+    let target = target.ok_or(WorkloadError::ConnectionInvalid)?;
+    Ok((name(text)?, target))
+}
+
+/// The strict flag and connections of the app `id`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] and [`WorkloadError::Internal`].
+pub async fn app_network(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    id: AppId,
+) -> Result<AppNetwork, WorkloadError> {
+    Ok(database.app_network(id).await?)
+}
+
+/// Connects the app `id` to the app `target`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`], [`WorkloadError::NameTaken`],
+/// [`WorkloadError::ConnectionInvalid`], [`WorkloadError::ConnectionLimit`]
+/// and [`WorkloadError::Internal`].
+pub async fn connect_app(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    id: AppId,
+    name: &ConnectionName,
+    target: AppId,
+) -> Result<AppConnection, WorkloadError> {
+    let target = NewTarget::App(target);
+    Ok(database
+        .add_connection(permit.actor(), id, name, target)
+        .await?)
+}
+
+/// Connects the app `id` to an address. It takes sudo mode: the address is
+/// outside what Rakitra guards.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`], [`WorkloadError::NameTaken`],
+/// [`WorkloadError::ConnectionLimit`], [`WorkloadError::SudoEnded`] and
+/// [`WorkloadError::Internal`].
+pub async fn connect_address(
+    database: &Database,
+    permit: Authorized<'_, ops::RelaxNetwork>,
+    id: AppId,
+    name: &ConnectionName,
+    address: ConnectionAddress,
+) -> Result<AppConnection, WorkloadError> {
+    let target = NewTarget::Address(address);
+    Ok(database
+        .add_connection(permit.actor(), id, name, target)
+        .await?)
+}
+
+/// Removes the connection `name` of the app `id`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] and [`WorkloadError::Internal`].
+pub async fn disconnect(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    id: AppId,
+    name: &ConnectionName,
+) -> Result<(), WorkloadError> {
+    Ok(database.remove_connection(permit.actor(), id, name).await?)
+}
+
+/// Turns strict mode of the app `id` on.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] and [`WorkloadError::Internal`].
+pub async fn restrict(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    id: AppId,
+) -> Result<AppNetwork, WorkloadError> {
+    Ok(database.set_strict(permit.actor(), id, true).await?)
+}
+
+/// Turns strict mode of the app `id` off, which takes sudo mode.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`], [`WorkloadError::SudoEnded`] and
+/// [`WorkloadError::Internal`].
+pub async fn unrestrict(
+    database: &Database,
+    permit: Authorized<'_, ops::RelaxNetwork>,
+    id: AppId,
+) -> Result<AppNetwork, WorkloadError> {
+    Ok(database.set_strict(permit.actor(), id, false).await?)
 }
 
 /// Deletes an app that has no domain, env var or deployment under way

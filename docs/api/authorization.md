@@ -15,6 +15,8 @@ Webhook receivers (`POST /v1/hooks/{id}/github` and `/gitlab`) use no session at
 
 Worker join (`POST /v1/agent/join`) does not use a session either. The proof is a single use join token ([ADR 0026](../adr/0026-internal-ca-and-join.md)). This test sends the body `{}`, so every column is `ok` (the answer is `400`), not `unauthorized`.
 
+`POST /v1/apps/{id}/connections` needs sudo mode when the body names an address, and `PUT /v1/apps/{id}/strict` when it turns strict mode off ([ADR 0049](../adr/0049-app-connections.md)). This test sends the body `{}`, so both rows are `ok` outside sudo mode.
+
 Columns. The test reads the table by its header row, which is currently written in Indonesian, so the headings are listed here with their meaning:
 
 | Column heading | Caller |
@@ -35,6 +37,7 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | DELETE | `/v1/account/sessions/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | DELETE | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | DELETE | `/v1/apps/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| DELETE | `/v1/apps/{id}/connections/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | DELETE | `/v1/apps/{id}/env/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | DELETE | `/v1/apps/{id}/git` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | DELETE | `/v1/apps/{id}/git/token` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
@@ -51,6 +54,7 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | GET | `/v1/account/sessions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/apps/{id}/connections` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/deployments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/domains` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/env` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
@@ -79,6 +83,7 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | POST | `/v1/account/recovery-codes` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | POST | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | POST | `/v1/agent/join` | ok | ok | ok | ok | ok | ok | ok | ok |
+| POST | `/v1/apps/{id}/connections` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/apps/{id}/deployments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/apps/{id}/domains` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/apps/{id}/git/webhook` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
@@ -102,6 +107,7 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | PUT | `/v1/apps/{id}/env/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | PUT | `/v1/apps/{id}/git` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | PUT | `/v1/apps/{id}/git/token` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| PUT | `/v1/apps/{id}/strict` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | PUT | `/v1/host/acme` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/panel/domain` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/panel/mode` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |

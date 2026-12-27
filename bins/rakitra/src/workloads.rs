@@ -23,6 +23,7 @@ use serde::de::DeserializeOwned;
 
 use crate::app_config;
 use crate::call::{self, call, confirm, parse, path};
+use crate::connections;
 use crate::session::Input;
 use crate::table::{Table, utc};
 use crate::{Context, Failure, Io, Options, json_line};
@@ -82,6 +83,7 @@ pub(crate) fn commands() -> [Command; 3] {
             .subcommand(Command::new("show").about("Show an app").arg(name("APP")))
             .subcommand(app_create_command())
             .subcommand(app_container_command())
+            .subcommands(connections::commands())
             .subcommand(
                 Command::new("delete")
                     .about("Delete an app and stop it")
@@ -348,6 +350,10 @@ pub(crate) fn app(
         }
         Some(("create", sub)) => app_create(&mut run, sub),
         Some(("container", sub)) => app_container(&mut run, sub),
+        Some(("connect", sub)) => connections::connect(&mut run, sub),
+        Some(("disconnect", sub)) => connections::disconnect(&mut run, sub),
+        Some(("connections", sub)) => connections::list(&mut run, sub),
+        Some(("strict", sub)) => connections::strict(&mut run, sub),
         Some(("delete", sub)) => {
             let name: AppName = parse(text(sub, "name"), "APP")?;
             run.confirm(

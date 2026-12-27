@@ -810,6 +810,279 @@
         ]
       }
     },
+    "/v1/apps/{id}/connections": {
+      "get": {
+        "summary": "An app's strict flag and connections",
+        "operationId": "app_connections",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppNetworkInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Adds a connection from the app to another app or to an address. The app gets it at its next deployment. One to an address needs sudo mode",
+        "operationId": "add_connection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app or target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "name_taken or connection_limit_reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "name_invalid or connection_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/apps/{id}/connections/{name}": {
+      "delete": {
+        "summary": "Removes a connection. It is closed at once",
+        "operationId": "delete_connection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The connection's name",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 32,
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app or connection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/apps/{id}/container": {
       "put": {
         "summary": "Replaces what relaxes the defaults of a container app: a writable root filesystem and added capabilities. It takes effect at the next deployment",
@@ -2612,6 +2885,103 @@
           },
           "403": {
             "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/apps/{id}/strict": {
+      "put": {
+        "summary": "Turns strict mode on or off. Turning it off needs sudo mode",
+        "operationId": "set_strict",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StrictRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppNetworkInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
             "content": {
               "application/json": {
                 "schema": {
@@ -6419,6 +6789,27 @@
           }
         }
       },
+      "AppNetworkInfo": {
+        "type": "object",
+        "description": "The answer of `GET /v1/apps/{id}/connections`.",
+        "required": [
+          "strict",
+          "connections"
+        ],
+        "properties": {
+          "connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionInfo"
+            },
+            "description": "Its connections, by name."
+          },
+          "strict": {
+            "type": "boolean",
+            "description": "Whether the app reaches only the internet, DNS and what it declared."
+          }
+        }
+      },
       "Apps": {
         "type": "object",
         "description": "The answer of `GET /v1/environments/{id}/apps`.",
@@ -6553,6 +6944,53 @@
           "needs_dns01",
           "disabled"
         ]
+      },
+      "ConnectionInfo": {
+        "type": "object",
+        "description": "A connection of an app. Exactly one of `app_id` and `address` is set.",
+        "required": [
+          "name",
+          "port",
+          "created_at_unix_ms"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The loopback or private `ip:port` it reaches."
+          },
+          "app_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The id of the app it reaches."
+          },
+          "app_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the app it reaches."
+          },
+          "created_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was made."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, unique in the app. The app reads where to connect from\n`RAKITRA_CONNECT_<NAME>`."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its fixed port, from 30000 to 30999.",
+            "minimum": 0
+          }
+        }
       },
       "ContainerOptionsRequest": {
         "type": "object",
@@ -6970,6 +7408,7 @@
           "name_taken",
           "in_use",
           "domain_taken",
+          "connection_limit_reached",
           "domain_limit_reached",
           "dns_provider_limit_reached",
           "domain_redirect_target",
@@ -7006,6 +7445,7 @@
           "container_port_invalid",
           "container_capability_invalid",
           "container_engine_unsupported",
+          "connection_invalid",
           "too_many_requests",
           "too_many_log_streams",
           "internal",
@@ -7342,6 +7782,34 @@
               "null"
             ],
             "description": "The server to run it on; the main server when left out."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewConnectionRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/apps/{id}/connections`: a name and exactly one of\n`app_id` and `address`.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A loopback or private `ip:port` to reach."
+          },
+          "app_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app to reach, on the same server."
+          },
+          "name": {
+            "type": "string",
+            "description": "The connection's name: lowercase letters, digits and hyphens, at\nmost 32."
           }
         },
         "additionalProperties": false
@@ -8094,6 +8562,20 @@
             ]
           }
         }
+      },
+      "StrictRequest": {
+        "type": "object",
+        "description": "The body of `PUT /v1/apps/{id}/strict`.",
+        "required": [
+          "strict"
+        ],
+        "properties": {
+          "strict": {
+            "type": "boolean",
+            "description": "Whether strict mode is on."
+          }
+        },
+        "additionalProperties": false
       },
       "TotpConfirmation": {
         "type": "object",

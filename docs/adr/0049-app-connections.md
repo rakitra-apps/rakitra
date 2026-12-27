@@ -59,7 +59,7 @@ It is sent when a connection or the flag changes, before an instance starts, whe
 - A connection port with no live target is refused, so another app cannot listen on it and pose as the target.
 - **Workers** get the same request in their desired state. A target must be on the source's server.
 
-Every change is written to the audit log. Declaring a connection needs write access to the source app and to the target app. A connection to an address needs the owner or an administrator, because it can open a service of the server to a container.
+Every change is written to the audit log. Declaring a connection needs write access to the source app and to the target app. A connection to an address also needs sudo mode (a recent re-authentication), because it can open a service of the server to a container, and so does turning strict mode off.
 
 ## Options considered
 

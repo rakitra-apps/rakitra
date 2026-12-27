@@ -1574,3 +1574,144 @@ fn app_container_refuses_an_unknown_capability_before_calling() {
     assert_eq!(outcome.code, crate::EXIT_USAGE);
     assert!(script.seen().is_empty());
 }
+
+// --- connections ---------------------------------------------------------
+
+#[test]
+fn app_connect_looks_up_both_apps_and_posts_the_connection() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("200 OK", &listings()),
+        ("201 Created", "{}"),
+    ]);
+
+    let outcome = rakitra(
+        &["app", "connect", "web", "db", "--to", "web"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        outcome.stdout.contains("Deploy web again"),
+        "{}",
+        outcome.stdout
+    );
+    let seen = script.seen();
+    assert_eq!(
+        lines(&seen),
+        [
+            "get /v1/apps?name=web",
+            "get /v1/apps?name=web",
+            &format!("post /v1/apps/{APP}/connections")
+        ]
+    );
+}
+
+#[test]
+fn app_connect_refuses_bad_targets_before_calling() {
+    for args in [
+        &["app", "connect", "web", "db"][..],
+        &[
+            "app",
+            "connect",
+            "web",
+            "db",
+            "--to",
+            "a",
+            "--address",
+            "127.0.0.1:5432",
+        ],
+        &["app", "connect", "web", "db", "--address", "8.8.8.8:53"],
+        &[
+            "app",
+            "connect",
+            "web",
+            "db",
+            "--address",
+            "127.0.0.1:20000",
+        ],
+        &[
+            "app",
+            "connect",
+            "web",
+            "db",
+            "--address",
+            "169.254.169.254:80",
+        ],
+        &["app", "connect", "web", "db", "--address", "localhost:5432"],
+        &["app", "connect", "web", "DB", "--address", "127.0.0.1:5432"],
+        &["app", "strict", "web", "maybe"],
+    ] {
+        let script = Script::new(&[]);
+
+        let outcome = rakitra(args, &script.context, None, None);
+
+        assert_eq!(outcome.code, crate::EXIT_USAGE, "{args:?}");
+        assert!(script.seen().is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn app_disconnect_deletes_by_name() {
+    let script = Script::new(&[("200 OK", &listings()), ("204 No Content", "")]);
+
+    let outcome = rakitra(
+        &["app", "disconnect", "web", "db"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    let seen = script.seen();
+    assert_eq!(
+        lines(&seen),
+        [
+            "get /v1/apps?name=web",
+            &format!("delete /v1/apps/{APP}/connections/db")
+        ]
+    );
+}
+
+#[test]
+fn app_connections_shows_strict_mode_and_each_target() {
+    let network = format!(
+        r#"{{"strict":true,"connections":[{{"name":"api","port":30000,"app_id":"{APP}","app_name":"web","address":null,"created_at_unix_ms":{CREATED}}},{{"name":"db","port":30001,"app_id":null,"app_name":null,"address":"127.0.0.1:5432","created_at_unix_ms":{CREATED}}}]}}"#
+    );
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", &network)]);
+
+    let outcome = rakitra(&["app", "connections", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        outcome.stdout.starts_with("strict: on\n"),
+        "{}",
+        outcome.stdout
+    );
+    assert!(
+        outcome.stdout.contains("127.0.0.1:5432"),
+        "{}",
+        outcome.stdout
+    );
+    assert!(outcome.stdout.contains("30000"), "{}", outcome.stdout);
+}
+
+#[test]
+fn app_strict_puts_the_mode() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", "{}")]);
+
+    let outcome = rakitra(&["app", "strict", "web", "on"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "Strict mode of app web is on.\n");
+    let seen = script.seen();
+    assert_eq!(
+        lines(&seen),
+        [
+            "get /v1/apps?name=web",
+            &format!("put /v1/apps/{APP}/strict")
+        ]
+    );
+}

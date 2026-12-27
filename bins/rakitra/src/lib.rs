@@ -26,6 +26,7 @@ mod app_config;
 mod bridge;
 mod call;
 pub mod config;
+mod connections;
 mod deploys;
 mod dns;
 mod domains;

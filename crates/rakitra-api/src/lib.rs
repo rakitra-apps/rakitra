@@ -22,6 +22,7 @@
 
 mod app_config;
 mod audit;
+mod connections;
 mod deployments;
 mod dns;
 mod hooks;
@@ -55,6 +56,10 @@ pub use app_config::{
     GitSourceRequest, GitTokenRequest, GitWebhookSecret, NewDomainRequest,
 };
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
+pub use connections::{
+    APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_STRICT_PATH, AppNetworkInfo, ConnectionInfo,
+    NewConnectionRequest, StrictRequest,
+};
 pub use deployments::{
     APP_DEPLOYMENTS_PATH, APP_RELEASES_PATH, DEFAULT_DEPLOYMENT_LIMIT, DEPLOYMENT_PATH,
     DeploymentFailure, DeploymentInfo, DeploymentKind, DeploymentState, Deployments, GZIP,
@@ -546,6 +551,9 @@ pub enum ErrorCode {
     InUse,
     /// An app, this one or another, already has the domain (409).
     DomainTaken,
+    /// The app, or the installation, has as many connections as it may
+    /// (409).
+    ConnectionLimitReached,
     /// The server already holds as many domains as it may (409).
     DomainLimitReached,
     /// The server already holds as many DNS providers as it may (409).
@@ -626,6 +634,9 @@ pub enum ErrorCode {
     /// The engine is not one, or cannot do what was asked: Docker runs no
     /// Compose file and relaxes no default (422).
     ContainerEngineUnsupported,
+    /// A connection does not name one app on the source's server, other
+    /// than itself, or one loopback or private address (422).
+    ConnectionInvalid,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// The most log streams rakitrad serves at once are open (429).
@@ -643,7 +654,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 60] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -662,6 +673,7 @@ impl ErrorCode {
         Self::NameTaken,
         Self::InUse,
         Self::DomainTaken,
+        Self::ConnectionLimitReached,
         Self::DomainLimitReached,
         Self::DnsProviderLimitReached,
         Self::DomainRedirectTarget,
@@ -698,6 +710,7 @@ impl ErrorCode {
         Self::ContainerPortInvalid,
         Self::ContainerCapabilityInvalid,
         Self::ContainerEngineUnsupported,
+        Self::ConnectionInvalid,
         Self::TooManyRequests,
         Self::TooManyLogStreams,
         Self::Internal,
@@ -719,6 +732,7 @@ impl ErrorCode {
             | Self::NameTaken
             | Self::InUse
             | Self::DomainTaken
+            | Self::ConnectionLimitReached
             | Self::DomainLimitReached
             | Self::DnsProviderLimitReached
             | Self::DomainRedirectTarget
@@ -754,7 +768,8 @@ impl ErrorCode {
             | Self::ContainerImageInvalid
             | Self::ContainerPortInvalid
             | Self::ContainerCapabilityInvalid
-            | Self::ContainerEngineUnsupported => 422,
+            | Self::ContainerEngineUnsupported
+            | Self::ConnectionInvalid => 422,
             Self::TooManyRequests | Self::TooManyLogStreams => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -782,6 +797,7 @@ impl ErrorCode {
             Self::NameTaken => "name_taken",
             Self::InUse => "in_use",
             Self::DomainTaken => "domain_taken",
+            Self::ConnectionLimitReached => "connection_limit_reached",
             Self::DomainLimitReached => "domain_limit_reached",
             Self::DnsProviderLimitReached => "dns_provider_limit_reached",
             Self::DomainRedirectTarget => "domain_redirect_target",
@@ -819,6 +835,7 @@ impl ErrorCode {
             Self::ContainerPortInvalid => "container_port_invalid",
             Self::ContainerCapabilityInvalid => "container_capability_invalid",
             Self::ContainerEngineUnsupported => "container_engine_unsupported",
+            Self::ConnectionInvalid => "connection_invalid",
             Self::TooManyRequests => "too_many_requests",
             Self::TooManyLogStreams => "too_many_log_streams",
             Self::Internal => "internal",
@@ -851,6 +868,9 @@ impl ErrorCode {
             Self::DnsProviderLimitReached => {
                 "a server holds at most 32 DNS providers; remove one first"
             }
+            Self::ConnectionLimitReached => {
+                "an app has at most 16 connections and an installation at most 1000; remove one first"
+            }
             Self::DomainLimitReached => "a server holds at most 2000 domains; remove one first",
             Self::PanelIsPublic => {
                 "the panel is public; make it private before changing its domain"
@@ -870,6 +890,9 @@ impl ErrorCode {
             }
             Self::ContainerEngineUnsupported => {
                 "the engine is podman or docker; Docker runs no Compose file and relaxes no default"
+            }
+            Self::ConnectionInvalid => {
+                "a connection reaches another app on the same server, or one loopback or private ip:port outside 20000 to 30999"
             }
             Self::PanelWrongPath => {
                 "use the other path: the server's own socket to go private or to confirm that, the panel domain to confirm going public"
@@ -973,6 +996,10 @@ impl ErrorCode {
     NewContainer,
     AppContainer,
     ContainerOptionsRequest,
+    AppNetworkInfo,
+    ConnectionInfo,
+    NewConnectionRequest,
+    StrictRequest,
     ServerInfo,
     ServerRole,
     Servers,
@@ -1073,7 +1100,9 @@ pub fn openapi() -> OpenApi {
 fn paths() -> utoipa::openapi::Paths {
     dns::add_paths(servers::add_paths(host::add_paths(logs::add_paths(
         panel::add_paths(hooks::add_paths(deployments::add_paths(audit::add_paths(
-            app_config::add_paths(workloads::add_paths(account_paths())),
+            app_config::add_paths(connections::add_paths(
+                workloads::add_paths(account_paths()),
+            )),
         )))),
     ))))
     .build()
@@ -1785,6 +1814,11 @@ mod tests {
                 (409, "domain_taken", "an app already has that domain"),
                 (
                     409,
+                    "connection_limit_reached",
+                    "an app has at most 16 connections and an installation at most 1000; remove one first"
+                ),
+                (
+                    409,
                     "domain_limit_reached",
                     "a server holds at most 2000 domains; remove one first"
                 ),
@@ -1977,6 +2011,11 @@ mod tests {
                     "the engine is podman or docker; Docker runs no Compose file and relaxes no default"
                 ),
                 (
+                    422,
+                    "connection_invalid",
+                    "a connection reaches another app on the same server, or one loopback or private ip:port outside 20000 to 30999"
+                ),
+                (
                     429,
                     "too_many_requests",
                     "too many tries; wait as Retry-After says"
@@ -2085,6 +2124,9 @@ mod tests {
                 (APPS_PATH.to_owned(), set(&["get"])),
                 (APP_PATH.to_owned(), set(&["get", "delete"])),
                 (APP_CONTAINER_PATH.to_owned(), set(&["put"])),
+                (APP_CONNECTIONS_PATH.to_owned(), set(&["get", "post"])),
+                (APP_CONNECTION_PATH.to_owned(), set(&["delete"])),
+                (APP_STRICT_PATH.to_owned(), set(&["put"])),
                 (APP_DEPLOYMENTS_PATH.to_owned(), set(&["get", "post"])),
                 (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
                 (APP_ENV_PATH.to_owned(), set(&["get"])),
@@ -2251,6 +2293,10 @@ mod tests {
             (APP_PATH, "get"),
             (APP_PATH, "delete"),
             (APP_CONTAINER_PATH, "put"),
+            (APP_CONNECTIONS_PATH, "get"),
+            (APP_CONNECTIONS_PATH, "post"),
+            (APP_CONNECTION_PATH, "delete"),
+            (APP_STRICT_PATH, "put"),
             (APP_DOMAINS_PATH, "get"),
             (APP_DOMAINS_PATH, "post"),
             (DOMAIN_PATH, "get"),
@@ -2340,6 +2386,8 @@ mod tests {
             (PROJECT_ENVIRONMENTS_PATH, "post", "NewEnvironmentRequest"),
             (ENVIRONMENT_APPS_PATH, "post", "NewAppRequest"),
             (APP_CONTAINER_PATH, "put", "ContainerOptionsRequest"),
+            (APP_CONNECTIONS_PATH, "post", "NewConnectionRequest"),
+            (APP_STRICT_PATH, "put", "StrictRequest"),
             (APP_DOMAINS_PATH, "post", "NewDomainRequest"),
             (APP_ENV_VAR_PATH, "put", "EnvValueRequest"),
             (APP_GIT_PATH, "put", "GitSourceRequest"),

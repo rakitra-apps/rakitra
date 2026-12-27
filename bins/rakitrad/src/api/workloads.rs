@@ -7,20 +7,22 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
-    AppContainer, AppInfo, AppListing, AppListings, Apps, ContainerOptionsRequest, EnvironmentInfo,
-    Environments, ErrorCode, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
-    NewServerRequest, ProjectInfo, Projects, ServerInfo, ServerRole, Servers, WorkerInvite,
+    AppContainer, AppInfo, AppListing, AppListings, AppNetworkInfo, Apps, ConnectionInfo,
+    ContainerOptionsRequest, EnvironmentInfo, Environments, ErrorCode, NewAppRequest,
+    NewConnectionRequest, NewEnvironmentRequest, NewProjectRequest, NewServerRequest, ProjectInfo,
+    Projects, ServerInfo, ServerRole, Servers, StrictRequest, WorkerInvite,
 };
-use rakitra_core::AppName;
+use rakitra_core::{AppName, ConnectionName};
 use rakitra_db::{
-    App as AppRow, AppListing as AppListingRow, Environment, Project, Server, Worker,
+    App as AppRow, AppConnection, AppListing as AppListingRow, AppNetwork, ConnectionTarget,
+    Environment, NewTarget, Project, Server, Worker,
 };
 use serde::de::IntoDeserializer as _;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::{Deserialize as _, Serialize};
 use tracing::error;
 
-use super::{App, answer, failure};
+use super::{App, answer, failure, path_segment};
 use crate::access::{Peer, ops};
 use crate::servers;
 use crate::workloads::{self, TypedApp, WorkloadError};
@@ -278,6 +280,88 @@ pub(super) async fn set_container_options(
     respond(StatusCode::OK, changed.map(|found| app_info(&found)))
 }
 
+/// `GET /v1/apps/{id}/connections`.
+pub(super) async fn app_connections(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let id = id!(&uri);
+    let found = workloads::app_network(&app.database, permit, id).await;
+    respond(StatusCode::OK, found.map(|found| network_info(&found)))
+}
+
+/// `POST /v1/apps/{id}/connections`.
+pub(super) async fn add_connection(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(request.uri());
+    let new = body!(request, NewConnectionRequest);
+    let parsed =
+        workloads::connection_request(&new.name, new.app_id.as_deref(), new.address.as_deref());
+    let (name, target) = match parsed {
+        Ok(parsed) => parsed,
+        Err(error) => return refused(&error),
+    };
+    let made = match target {
+        NewTarget::App(target) => {
+            workloads::connect_app(&app.database, permit, id, &name, target).await
+        }
+        NewTarget::Address(address) => {
+            let permit = permit!(caller, app, ops::RelaxNetwork);
+            workloads::connect_address(&app.database, permit, id, &name, address).await
+        }
+    };
+    respond(
+        StatusCode::CREATED,
+        made.map(|found| connection_info(&found)),
+    )
+}
+
+/// `DELETE /v1/apps/{id}/connections/{name}`.
+pub(super) async fn delete_connection(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(&uri);
+    let Some(name) = path_segment::<ConnectionName>(&uri, 5) else {
+        return failure(ErrorCode::NotFound);
+    };
+    gone(workloads::disconnect(&app.database, permit, id, &name).await)
+}
+
+/// `PUT /v1/apps/{id}/strict`.
+pub(super) async fn set_strict(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(request.uri());
+    let new = body!(request, StrictRequest);
+    let changed = if new.strict {
+        workloads::restrict(&app.database, permit, id).await
+    } else {
+        let permit = permit!(caller, app, ops::RelaxNetwork);
+        workloads::unrestrict(&app.database, permit, id).await
+    };
+    respond(StatusCode::OK, changed.map(|found| network_info(&found)))
+}
+
 /// `DELETE /v1/apps/{id}`.
 pub(super) async fn delete_app(
     State(app): State<App>,
@@ -394,6 +478,8 @@ fn refused(error: &WorkloadError) -> Response {
         WorkloadError::EngineUnsupported => ErrorCode::ContainerEngineUnsupported,
         WorkloadError::CapabilityInvalid => ErrorCode::ContainerCapabilityInvalid,
         WorkloadError::NotContainerApp => ErrorCode::NotContainerApp,
+        WorkloadError::ConnectionInvalid => ErrorCode::ConnectionInvalid,
+        WorkloadError::ConnectionLimit => ErrorCode::ConnectionLimitReached,
         WorkloadError::NotFound => ErrorCode::NotFound,
         WorkloadError::NameTaken => ErrorCode::NameTaken,
         WorkloadError::InUse => ErrorCode::InUse,
@@ -424,6 +510,30 @@ fn environment_info(environment: &Environment) -> EnvironmentInfo {
         project_id: environment.project_id.to_string(),
         name: environment.name.to_string(),
         created_at_unix_ms: environment.created_at_unix_ms,
+    }
+}
+
+/// A connection, as the API shows it.
+fn connection_info(connection: &AppConnection) -> ConnectionInfo {
+    let (app, address) = match &connection.target {
+        ConnectionTarget::App { id, name } => (Some((id, name)), None),
+        ConnectionTarget::Address(address) => (None, Some(address.to_string())),
+    };
+    ConnectionInfo {
+        name: connection.name.to_string(),
+        port: connection.port.get(),
+        app_id: app.map(|(id, _)| id.to_string()),
+        app_name: app.map(|(_, name)| name.to_string()),
+        address,
+        created_at_unix_ms: connection.created_at_unix_ms,
+    }
+}
+
+/// An app's network rules, as the API shows them.
+fn network_info(network: &AppNetwork) -> AppNetworkInfo {
+    AppNetworkInfo {
+        strict: network.strict,
+        connections: network.connections.iter().map(connection_info).collect(),
     }
 }
 
