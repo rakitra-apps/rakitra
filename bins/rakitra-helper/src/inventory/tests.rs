@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use rakitra_ipc::helper::HelperRequest;
 
 use super::*;
+use crate::manager::Init;
 use crate::system::tests::{Fixture, app, user_line};
 
 fn level_file(fixture: &Fixture, text: &str, mode: u32) {
@@ -266,4 +267,173 @@ async fn an_app_without_a_running_keeper_has_nothing() {
             .iter()
             .any(|line| line.contains("podman"))
     );
+}
+
+const KINDS: [ResourceKind; 6] = [
+    ResourceKind::Containers,
+    ResourceKind::Pods,
+    ResourceKind::Images,
+    ResourceKind::Volumes,
+    ResourceKind::Networks,
+    ResourceKind::DiskUse,
+];
+
+#[tokio::test]
+async fn every_docker_list_is_read_and_short_lines_are_left_out() {
+    for (kind, output) in [
+        (
+            ResourceKind::Images,
+            "i1\t<none>\t<none>\t1MB\ni2\tweb\tv1\t2MB\nshort\n",
+        ),
+        (
+            ResourceKind::Volumes,
+            "rakitra-data\tlocal\t\nmine\tlocal\t\nshort\n",
+        ),
+        (
+            ResourceKind::Networks,
+            "n1\tbridge\tbridge\t\nn2\trakitra-web\tbridge\t\nshort\tx\n",
+        ),
+        (
+            ResourceKind::DiskUse,
+            "Images\t2\t1\t3MB\t1MB\nVolumes\tmany\t1\t3MB\t1MB\nBuild\t1\t1\n",
+        ),
+    ] {
+        let fixture = ready("view\n");
+        fixture.system.runner.print_next("docker", output);
+
+        let listed = items(ask(&fixture, InventorySource::Docker, kind).await);
+
+        let expected = if kind == ResourceKind::DiskUse { 1 } else { 2 };
+        assert_eq!(listed.len(), expected, "{kind:?}: {listed:?}");
+    }
+}
+
+#[tokio::test]
+async fn every_podman_list_is_asked_and_read() {
+    for kind in KINDS {
+        let fixture = ready("view\n");
+        let output = if kind == ResourceKind::DiskUse {
+            "Images|2|1|3MB|1MB\nbad|line\n"
+        } else {
+            "[]"
+        };
+        fixture.system.runner.print_next("podman", output);
+
+        let listed = items(ask(&fixture, InventorySource::Podman, kind).await);
+
+        let expected = usize::from(kind == ResourceKind::DiskUse);
+        assert_eq!(listed.len(), expected, "{kind:?}: {listed:?}");
+    }
+}
+
+#[test]
+fn images_and_volumes_of_podman_say_who_made_them() {
+    let images = br#"[{"Id":"a","Size":1500000000},{"Id":"b","Names":["x:1","x:2"],"Size":999}]"#;
+    let listed = podman_items(ResourceKind::Images, images, false).unwrap();
+    assert!(matches!(
+        &listed[..],
+        [
+            InventoryItem::Image { name: first, size, .. },
+            InventoryItem::Image { .. },
+            InventoryItem::Image { size: small, .. },
+        ] if first == "<none>" && size == "1.50 GB" && small == "999 B"
+    ));
+    let volumes = br#"[{"Name":"a","Driver":"local","Labels":{"io.rakitra.app":"web"}},
+        {"Name":"b","Driver":"local"}]"#;
+    let listed = podman_items(ResourceKind::Volumes, volumes, false).unwrap();
+    assert!(matches!(
+        &listed[..],
+        [
+            InventoryItem::Volume { rakitra: true, .. },
+            InventoryItem::Volume { rakitra: false, .. },
+        ]
+    ));
+}
+
+#[tokio::test]
+async fn an_apps_own_podman_is_asked_as_the_app() {
+    let fixture = ready("view\n");
+    fixture.passwd(&user_line("rakitra app web"));
+    fixture
+        .system
+        .runner
+        .print_next("--version", "systemd 255 (255.4)\n");
+    fixture.system.runner.print_next(
+        "rakitra-inventory-web",
+        r#"[{"Name":"data","Driver":"local"}]"#,
+    );
+    let source = InventorySource::App { app: app() };
+
+    let listed = items(ask(&fixture, source, ResourceKind::Volumes).await);
+
+    assert!(matches!(
+        &listed[..],
+        [InventoryItem::Volume { rakitra: true, .. }]
+    ));
+}
+
+#[tokio::test]
+async fn an_apps_list_that_cannot_be_asked_is_refused() {
+    let source = || InventorySource::App { app: app() };
+    let kind = ResourceKind::Volumes;
+    let failed = |reason| HelperResponse::Failed { reason };
+
+    let nobody = ready("view\n");
+    let unknown = ask(&nobody, source(), kind).await;
+    let mut openrc = ready("view\n");
+    openrc.passwd(&user_line("rakitra app web"));
+    openrc.system.init = Init::OpenRc;
+    let without_systemd = ask(&openrc, source(), kind).await;
+    let silent = ready("view\n");
+    silent.passwd(&user_line("rakitra app web"));
+    silent.system.runner.print_next("--version", "what\n");
+    let unversioned = ask(&silent, source(), kind).await;
+
+    assert!(
+        matches!(unknown, HelperResponse::Failed { .. }),
+        "{unknown:?}"
+    );
+    assert_eq!(without_systemd, failed(HelperFailure::NotInstalled));
+    assert_eq!(unversioned, failed(HelperFailure::CommandFailed));
+}
+
+#[tokio::test]
+async fn a_list_that_fails_or_is_too_long_is_not_cut_short() {
+    let broken = ready("view\n");
+    broken.system.runner.fail_next("docker", Some(1));
+    let asked = ask(&broken, InventorySource::Docker, ResourceKind::Volumes).await;
+    let long = ready("view\n");
+    let line = format!("{}\tlocal\t\n", "v".repeat(1000));
+    long.system
+        .runner
+        .print_next("docker", line.repeat(OUTPUT.total / 1000));
+    let too_long = ask(&long, InventorySource::Docker, ResourceKind::Volumes).await;
+
+    assert_eq!(
+        asked,
+        HelperResponse::Failed {
+            reason: HelperFailure::CommandFailed
+        }
+    );
+    assert_eq!(
+        too_long,
+        HelperResponse::Failed {
+            reason: HelperFailure::TooLarge
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_level_that_cannot_be_written_is_not_said_to_be_lowered() {
+    let fixture = ready("manage\n");
+    let dir = fixture.system.paths.level.parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let lowered = lower(&fixture.system, ManagementLevel::Off).await;
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Root writes through the mode, so only the answer of another is checked.
+    if crate::system::tests::own().uid != 0 {
+        assert_eq!(lowered.unwrap_err().reason, HelperFailure::Io);
+    }
 }
