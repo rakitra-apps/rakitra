@@ -1,3 +1,5 @@
+mod session;
+
 use rakitra_api::{AppListing, ErrorCode};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
