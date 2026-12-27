@@ -7,20 +7,27 @@ use std::time::Duration;
 use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use rakitra_api::{
-    ErrorCode, InventoryEntry, InventoryList, ManagementInfo, ManagementLevelName,
-    ManagementRequest,
+    ContainerActionName, ContainerActionRequest, ContainerInfo, ContainerLogEntry, ContainerLogs,
+    ContainerUsageInfo, ErrorCode, InventoryEntry, InventoryList, ManagementInfo,
+    ManagementLevelName, ManagementRequest,
 };
 use rakitra_core::{ManagementLevel, ServerId};
-use rakitra_db::{Server, ServerRole};
+use rakitra_db::{Actor, Server, ServerRole};
 use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
-use rakitra_ipc::{InventoryItem, InventorySource, ResourceKind};
+use rakitra_ipc::{
+    ActionTarget, ContainerAction, ContainerDetail, Engine, InventoryItem, InventorySource,
+    MAX_CONTAINER_LOG_LINES, ResourceKind, ResourceName,
+};
 use rakitra_runtime::RuntimeError;
 use tracing::error;
 
 use super::{App, answer, failure};
 use crate::access::{Peer, ops};
+
+/// How many log lines are answered when the query does not say.
+const DEFAULT_LOG_LINES: u32 = 100;
 
 /// How long a worker is waited for: longer than the helper takes to list.
 const WORKER_TIMEOUT: Duration = Duration::from_secs(150);
@@ -41,7 +48,12 @@ async fn ask(
     };
     match answer {
         Ok(HelperResponse::Failed { reason }) => Err(match reason {
-            HelperFailure::LevelTooLow | HelperFailure::NotInstalled => ErrorCode::Conflict,
+            HelperFailure::LevelTooLow
+            | HelperFailure::NotInstalled
+            | HelperFailure::Protected
+            | HelperFailure::ReachesHost
+            | HelperFailure::InUse => ErrorCode::Conflict,
+            HelperFailure::NotFound => ErrorCode::NotFound,
             other => {
                 error!(reason = ?other, "a server management request failed");
                 ErrorCode::Unavailable
@@ -312,10 +324,331 @@ pub(super) async fn inventory(
     }
 }
 
+/// The engine and name in the path of a container.
+fn container_path(uri: &Uri) -> Option<(Engine, ResourceName)> {
+    let engine = match uri.path().split('/').nth(5)? {
+        "docker" => Engine::Docker,
+        "podman" => Engine::Podman,
+        _ => return None,
+    };
+    Some((engine, super::path_segment(uri, 6)?))
+}
+
+/// `?lines=`, 100 when there is no query; anything else is refused.
+fn log_lines(query: Option<&str>) -> Option<u32> {
+    let Some(query) = query else {
+        return Some(DEFAULT_LOG_LINES);
+    };
+    let lines = query.strip_prefix("lines=")?.parse().ok()?;
+    (1..=MAX_CONTAINER_LOG_LINES)
+        .contains(&lines)
+        .then_some(lines)
+}
+
+/// Asks about the container of the path, for the reads of one.
+async fn about(
+    app: &App,
+    uri: &Uri,
+    request: impl FnOnce(Engine, ResourceName) -> Result<HelperRequest, ErrorCode>,
+) -> Result<HelperResponse, ErrorCode> {
+    let server = server(app, uri).await?;
+    let (engine, name) = container_path(uri).ok_or(ErrorCode::NotFound)?;
+    ask(app, &server, request(engine, name)?).await
+}
+
+/// `GET /v1/servers/{id}/containers/{engine}/{name}`.
+pub(super) async fn container(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let _permit = permit!(caller, app, ops::Read);
+    let request = |engine, name| Ok(HelperRequest::InspectContainer { engine, name });
+    match about(&app, &uri, request).await {
+        Ok(HelperResponse::Inspected { container }) => {
+            answer(StatusCode::OK, &container_info(*container))
+        }
+        Ok(_) => failure(ErrorCode::Internal),
+        Err(code) => failure(code),
+    }
+}
+
+fn container_info(found: ContainerDetail) -> ContainerInfo {
+    ContainerInfo {
+        id: found.id,
+        name: found.name,
+        image: found.image,
+        state: found.state,
+        created: found.created,
+        restart_policy: found.restart_policy,
+        ports: found.ports,
+        mounts: found.mounts,
+        networks: found.networks,
+        env_names: found.env_names,
+        host_access: found.host_access,
+        rakitra: found.rakitra,
+    }
+}
+
+/// `GET .../containers/{engine}/{name}/usage`.
+pub(super) async fn usage(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let _permit = permit!(caller, app, ops::Read);
+    let request = |engine, name| Ok(HelperRequest::ContainerUsage { engine, name });
+    match about(&app, &uri, request).await {
+        Ok(HelperResponse::Usage { usage }) => answer(
+            StatusCode::OK,
+            &ContainerUsageInfo {
+                cpu: usage.cpu,
+                memory: usage.memory,
+                memory_percent: usage.memory_percent,
+                network: usage.network,
+                disk: usage.disk,
+                processes: usage.processes,
+            },
+        ),
+        Ok(_) => failure(ErrorCode::Internal),
+        Err(code) => failure(code),
+    }
+}
+
+/// `GET .../containers/{engine}/{name}/logs`.
+pub(super) async fn logs(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let _permit = permit!(caller, app, ops::Read);
+    let request = |engine, name| {
+        let lines = log_lines(uri.query()).ok_or(ErrorCode::BadRequest)?;
+        Ok(HelperRequest::ContainerLogs {
+            engine,
+            name,
+            lines,
+        })
+    };
+    match about(&app, &uri, request).await {
+        Ok(HelperResponse::ContainerLog { lines }) => {
+            let entries = lines
+                .into_iter()
+                .map(|line| ContainerLogEntry {
+                    time_unix_us: line.time,
+                    message: line.message,
+                })
+                .collect();
+            answer(StatusCode::OK, &ContainerLogs { entries })
+        }
+        Ok(_) => failure(ErrorCode::Internal),
+        Err(code) => failure(code),
+    }
+}
+
+/// The word of an action, for its audit record.
+const fn verb(action: ContainerAction) -> &'static str {
+    match action {
+        ContainerAction::Start => "start",
+        ContainerAction::Stop => "stop",
+        ContainerAction::Restart => "restart",
+        ContainerAction::Remove => "remove",
+    }
+}
+
+/// Has the helper act on a container or a pod and records it, also when it
+/// was refused or failed (ADR 0048).
+async fn act(
+    app: &App,
+    actor: &Actor,
+    server: &Server,
+    on_panel: bool,
+    (engine, target, name): (Engine, ActionTarget, ResourceName),
+    action: ContainerAction,
+) -> Response {
+    // The public panel never acts at `full`.
+    let ceiling = if on_panel {
+        ManagementLevel::Manage
+    } else {
+        ManagementLevel::Full
+    };
+    let request = HelperRequest::ContainerAction {
+        engine,
+        target,
+        name: name.clone(),
+        action,
+        ceiling,
+    };
+    let done = match ask(app, server, request).await {
+        Ok(HelperResponse::Done) => Ok(()),
+        Ok(_) => Err(ErrorCode::Internal),
+        Err(code) => Err(code),
+    };
+    let outcome = match done {
+        Ok(()) => "done",
+        Err(ErrorCode::Conflict | ErrorCode::NotFound) => "refused",
+        Err(_) => "failed",
+    };
+    let kind = match target {
+        ActionTarget::Container => "container",
+        ActionTarget::Pod => "pod",
+    };
+    let engine = match engine {
+        Engine::Docker => "docker",
+        Engine::Podman => "podman",
+    };
+    let target = format!("{} {engine} {name} {outcome}", server.name);
+    let record = format!("server.{kind}.{}", verb(action));
+    // The change is made already; a failed record is logged, not undone.
+    if let Err(cause) = app
+        .database
+        .record_host_change(actor, &record, &target)
+        .await
+    {
+        error!(error = %cause, "recording a container action failed");
+    }
+    match done {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(code) => failure(code),
+    }
+}
+
+fn action_of(name: ContainerActionName) -> ContainerAction {
+    match name {
+        ContainerActionName::Start => ContainerAction::Start,
+        ContainerActionName::Stop => ContainerAction::Stop,
+        ContainerActionName::Restart => ContainerAction::Restart,
+    }
+}
+
+/// The name of the pod in the path, which is Podman's.
+fn pod_path(uri: &Uri) -> Option<(Engine, ActionTarget, ResourceName)> {
+    let name = super::path_segment(uri, 5)?;
+    Some((Engine::Podman, ActionTarget::Pod, name))
+}
+
+fn container_target(uri: &Uri) -> Option<(Engine, ActionTarget, ResourceName)> {
+    let (engine, name) = container_path(uri)?;
+    Some((engine, ActionTarget::Container, name))
+}
+
+/// `POST` on the actions of a container or a pod.
+macro_rules! action_handler {
+    ($(#[$doc:meta])* $name:ident, $target:ident) => {
+        $(#[$doc])*
+        pub(super) async fn $name(
+            State(app): State<App>,
+            Extension(peer): Extension<Peer>,
+            request: Request,
+        ) -> Response {
+            let caller = caller!(app, peer, request.method(), request.headers());
+            let permit = permit!(caller, app, ops::Change);
+            let uri = request.uri().clone();
+            let server = match server(&app, &uri).await {
+                Ok(server) => server,
+                Err(code) => return failure(code),
+            };
+            let Some(target) = $target(&uri) else {
+                return failure(ErrorCode::NotFound);
+            };
+            let action = action_of(body!(request, ContainerActionRequest).action);
+            let on_panel = caller.on_panel_socket();
+            act(&app, permit.actor(), &server, on_panel, target, action).await
+        }
+    };
+}
+
+action_handler!(
+    /// `POST /v1/servers/{id}/containers/{engine}/{name}/actions`.
+    act_on_container,
+    container_target
+);
+action_handler!(
+    /// `POST /v1/servers/{id}/pods/{name}/actions`.
+    act_on_pod,
+    pod_path
+);
+
+/// `DELETE` of a container or a pod, which needs sudo mode.
+macro_rules! remove_handler {
+    ($(#[$doc:meta])* $name:ident, $target:ident) => {
+        $(#[$doc])*
+        pub(super) async fn $name(
+            State(app): State<App>,
+            Extension(peer): Extension<Peer>,
+            uri: Uri,
+            method: Method,
+            headers: HeaderMap,
+        ) -> Response {
+            let caller = caller!(app, peer, &method, &headers);
+            let permit = permit!(caller, app, ops::ManageResources);
+            let server = match server(&app, &uri).await {
+                Ok(server) => server,
+                Err(code) => return failure(code),
+            };
+            let Some(target) = $target(&uri) else {
+                return failure(ErrorCode::NotFound);
+            };
+            let on_panel = caller.on_panel_socket();
+            let action = ContainerAction::Remove;
+            act(&app, permit.actor(), &server, on_panel, target, action).await
+        }
+    };
+}
+
+remove_handler!(
+    /// `DELETE /v1/servers/{id}/containers/{engine}/{name}`.
+    remove_container,
+    container_target
+);
+remove_handler!(
+    /// `DELETE /v1/servers/{id}/pods/{name}`.
+    remove_pod,
+    pod_path
+);
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_path_names_an_engine_and_a_safe_name() {
+        let path = |tail: &str| {
+            container_path(&format!("/v1/servers/1/containers/{tail}").parse().unwrap())
+        };
+        assert_eq!(
+            path("docker/web_1.a-b"),
+            Some((Engine::Docker, "web_1.a-b".parse().unwrap()))
+        );
+        for bad in [
+            "app/web",
+            "docker/-rm",
+            "podman/a%20b",
+            "docker/..",
+            "docker",
+        ] {
+            assert_eq!(path(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn log_lines_are_bounded() {
+        assert_eq!(log_lines(None), Some(100));
+        assert_eq!(log_lines(Some("lines=500")), Some(500));
+        for bad in ["", "lines=", "lines=0", "lines=501", "lines=1&x=1", "n=1"] {
+            assert_eq!(log_lines(Some(bad)), None, "{bad}");
+        }
+    }
 
     #[test]
     fn a_query_names_a_source_and_a_kind() {

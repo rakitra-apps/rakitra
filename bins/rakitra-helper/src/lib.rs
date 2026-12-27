@@ -37,6 +37,7 @@ mod image_build;
 mod inventory;
 mod job;
 mod logs;
+mod manage;
 mod manager;
 mod openrc;
 mod runner;

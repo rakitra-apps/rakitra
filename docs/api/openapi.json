@@ -5765,6 +5765,564 @@
         ]
       }
     },
+    "/v1/servers/{id}/containers/{engine}/{name}": {
+      "get": {
+        "summary": "The chosen fields of a container, from `view` up",
+        "operationId": "server_container",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "engine",
+            "in": "path",
+            "description": "`docker` or `podman` (of root)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Its name or ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The container",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level of the server does not allow it, or the engine is not installed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Removes a stopped container, from `manage` up. Needs sudo mode",
+        "operationId": "remove_server_container",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "engine",
+            "in": "path",
+            "description": "`docker` or `podman` (of root)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Its name or ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level does not allow it, Rakitra made it for an app, it reaches the host, or it is still running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/servers/{id}/containers/{engine}/{name}/actions": {
+      "post": {
+        "summary": "Starts, stops or restarts a container, from `manage` up",
+        "operationId": "act_on_server_container",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "engine",
+            "in": "path",
+            "description": "`docker` or `podman` (of root)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Its name or ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContainerActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level does not allow it, Rakitra made it for an app, it reaches the host, or it is still running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/servers/{id}/containers/{engine}/{name}/logs": {
+      "get": {
+        "summary": "The last lines a container printed, from `manage` up",
+        "operationId": "server_container_logs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "engine",
+            "in": "path",
+            "description": "`docker` or `podman` (of root)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Its name or ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lines",
+            "in": "query",
+            "description": "How many, 1 to 500; 100 when absent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The lines",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerLogs"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level of the server does not allow it, or the engine is not installed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/servers/{id}/containers/{engine}/{name}/usage": {
+      "get": {
+        "summary": "What a container uses now, from `view` up",
+        "operationId": "server_container_usage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "engine",
+            "in": "path",
+            "description": "`docker` or `podman` (of root)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Its name or ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What it uses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerUsageInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level of the server does not allow it, or the engine is not installed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/servers/{id}/inventory": {
       "get": {
         "summary": "One page of what an engine of the server holds, from the level `view` up",
@@ -6065,6 +6623,208 @@
           },
           "409": {
             "description": "The level asked for is above the current one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/servers/{id}/pods/{name}": {
+      "delete": {
+        "summary": "Removes a stopped pod of Podman, from `manage` up. Needs sudo mode",
+        "operationId": "remove_server_pod",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Its name or ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level does not allow it, Rakitra made it for an app, it reaches the host, or it is still running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/servers/{id}/pods/{name}/actions": {
+      "post": {
+        "summary": "Starts, stops or restarts a pod of Podman, from `manage` up",
+        "operationId": "act_on_server_pod",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Its name or ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContainerActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level does not allow it, Rakitra made it for an app, it reaches the host, or it is still running",
             "content": {
               "application/json": {
                 "schema": {
@@ -7323,6 +8083,151 @@
           }
         }
       },
+      "ContainerActionName": {
+        "type": "string",
+        "description": "What to do with a container or a pod.",
+        "enum": [
+          "start",
+          "stop",
+          "restart"
+        ]
+      },
+      "ContainerActionRequest": {
+        "type": "object",
+        "description": "The body of an action.",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ContainerActionName",
+            "description": "The action."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContainerInfo": {
+        "type": "object",
+        "description": "The chosen fields of a container. It never holds the value of an\nenvironment variable, a command line or a label.",
+        "required": [
+          "id",
+          "name",
+          "image",
+          "state",
+          "created",
+          "restart_policy",
+          "ports",
+          "mounts",
+          "networks",
+          "env_names",
+          "host_access",
+          "rakitra"
+        ],
+        "properties": {
+          "created": {
+            "type": "string",
+            "description": "When it was made."
+          },
+          "env_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of its environment variables, never their values."
+          },
+          "host_access": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "How it reaches the host; such a container starts only at `full`."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its ID."
+          },
+          "image": {
+            "type": "string",
+            "description": "The image it runs."
+          },
+          "mounts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What it mounts."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The networks it is in."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its published ports."
+          },
+          "rakitra": {
+            "type": "boolean",
+            "description": "Whether Rakitra made it for an app, which makes it read only."
+          },
+          "restart_policy": {
+            "type": "string",
+            "description": "Its restart policy."
+          },
+          "state": {
+            "type": "string",
+            "description": "Its state, such as `running`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContainerLogEntry": {
+        "type": "object",
+        "description": "One line a container printed, in the form of an app's log entry.",
+        "required": [
+          "time_unix_us",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The message."
+          },
+          "time_unix_us": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in Unix microseconds.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContainerLogs": {
+        "type": "object",
+        "description": "The answer of `GET .../logs` of a container.",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContainerLogEntry"
+            },
+            "description": "The newest lines, oldest first."
+          }
+        },
+        "additionalProperties": false
+      },
       "ContainerOptionsRequest": {
         "type": "object",
         "description": "The body of `PUT /v1/apps/{id}/container`: everything that relaxes the\ndefaults of a container app. What is left out goes back to the default.",
@@ -7337,6 +8242,45 @@
           "writable_root": {
             "type": "boolean",
             "description": "Whether its root filesystem may be written to."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContainerUsageInfo": {
+        "type": "object",
+        "description": "What a container uses now, as the engine writes it.",
+        "required": [
+          "cpu",
+          "memory",
+          "memory_percent",
+          "network",
+          "disk",
+          "processes"
+        ],
+        "properties": {
+          "cpu": {
+            "type": "string",
+            "description": "Processor time."
+          },
+          "disk": {
+            "type": "string",
+            "description": "Bytes read and written."
+          },
+          "memory": {
+            "type": "string",
+            "description": "Memory used and allowed."
+          },
+          "memory_percent": {
+            "type": "string",
+            "description": "Memory used of what is allowed."
+          },
+          "network": {
+            "type": "string",
+            "description": "Bytes received and sent."
+          },
+          "processes": {
+            "type": "string",
+            "description": "How many processes it has."
           }
         },
         "additionalProperties": false

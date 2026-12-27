@@ -19,7 +19,10 @@ use rakitra_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{InventoryItem, InventorySource, Limits, ResourceKind};
+use crate::{
+    ActionTarget, ContainerAction, ContainerDetail, ContainerLogLine, ContainerUsage, Engine,
+    InventoryItem, InventorySource, Limits, ResourceKind, ResourceName,
+};
 
 pub use crate::build::{
     BUILD_TIME_LIMIT, BadStepCount, BuildSpec, BuildStep, BuildSteps, FETCH_TIME_LIMIT, FetchSpec,
@@ -394,6 +397,46 @@ pub enum HelperRequest {
         /// How many entries to skip: the `next` of the answer before.
         offset: u32,
     },
+    /// Starts, stops, restarts or removes a container or a pod, from the
+    /// `manage` level up. Starting what reaches the host takes `full`, and
+    /// what Rakitra made for an app is refused.
+    ContainerAction {
+        /// Whose.
+        engine: Engine,
+        /// A container or a pod.
+        target: ActionTarget,
+        /// Its name or ID.
+        name: ResourceName,
+        /// What to do.
+        action: ContainerAction,
+        /// The highest level the caller's way in allows: the public panel
+        /// never acts at `full`.
+        ceiling: ManagementLevel,
+    },
+    /// Answers with the chosen fields of a container, from `view` up.
+    InspectContainer {
+        /// Whose.
+        engine: Engine,
+        /// Its name or ID.
+        name: ResourceName,
+    },
+    /// Answers with what a container uses now, from `view` up.
+    ContainerUsage {
+        /// Whose.
+        engine: Engine,
+        /// Its name or ID.
+        name: ResourceName,
+    },
+    /// Answers with the last lines a container printed, from `manage` up.
+    ContainerLogs {
+        /// Whose.
+        engine: Engine,
+        /// Its name or ID.
+        name: ResourceName,
+        /// How many lines, at most
+        /// [`MAX_CONTAINER_LOG_LINES`](crate::MAX_CONTAINER_LOG_LINES).
+        lines: u32,
+    },
 }
 
 impl HelperRequest {
@@ -413,6 +456,10 @@ impl HelperRequest {
             | Self::ServerManagement
             | Self::LowerServerManagement { .. }
             | Self::Inventory { .. }
+            | Self::ContainerAction { .. }
+            | Self::InspectContainer { .. }
+            | Self::ContainerUsage { .. }
+            | Self::ContainerLogs { .. }
             | Self::CreateAppUser { .. }
             | Self::DeleteAppUser { .. }
             | Self::AllocateSubIds { .. }
@@ -969,6 +1016,21 @@ pub enum HelperResponse {
         #[serde(deserialize_with = "Option::deserialize")]
         next: Option<u32>,
     },
+    /// The answer to [`HelperRequest::InspectContainer`].
+    Inspected {
+        /// Its chosen fields.
+        container: Box<ContainerDetail>,
+    },
+    /// The answer to [`HelperRequest::ContainerUsage`].
+    Usage {
+        /// What it uses.
+        usage: ContainerUsage,
+    },
+    /// The answer to [`HelperRequest::ContainerLogs`].
+    ContainerLog {
+        /// The newest lines that fit one answer, oldest first.
+        lines: Vec<ContainerLogLine>,
+    },
     /// The request was not carried out.
     Failed {
         /// Why not.
@@ -1039,6 +1101,12 @@ pub enum HelperFailure {
     NotInstalled,
     /// The server management level does not allow it (ADR 0048).
     LevelTooLow,
+    /// Rakitra made it for an app, so it is read only here.
+    Protected,
+    /// It reaches the host, so starting it takes the `full` level.
+    ReachesHost,
+    /// There is no such resource, or its engine does not answer.
+    NotFound,
     /// The disk ran short: the build grew past what one app's storage may
     /// hold, or the filesystem was nearly full.
     DiskFull,
@@ -1604,6 +1672,9 @@ b""#,
             (HelperFailure::BuildFailed, "build_failed"),
             (HelperFailure::FetchFailed, "fetch_failed"),
             (HelperFailure::LevelTooLow, "level_too_low"),
+            (HelperFailure::Protected, "protected"),
+            (HelperFailure::ReachesHost, "reaches_host"),
+            (HelperFailure::NotFound, "not_found"),
         ] {
             let response = HelperResponse::Failed { reason };
             let json = format!(r#"{{"failed":{{"reason":"{name}"}}}}"#);

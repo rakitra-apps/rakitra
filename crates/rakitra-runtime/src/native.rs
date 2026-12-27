@@ -222,7 +222,10 @@ impl RuntimeDriver for NativeDriver {
             | HelperResponse::Done
             | HelperResponse::Image { .. }
             | HelperResponse::ServerManagement { .. }
-            | HelperResponse::Inventory { .. } => Err(RuntimeError::UnexpectedAnswer),
+            | HelperResponse::Inventory { .. }
+            | HelperResponse::Inspected { .. }
+            | HelperResponse::Usage { .. }
+            | HelperResponse::ContainerLog { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 }

@@ -22,7 +22,7 @@ use crate::frame::{Limits, read_frame, write_frame};
 ///
 /// Any change to the envelope or to any message type raises it. Both sides
 /// must speak exactly the same version; there is no negotiation.
-pub const PROTOCOL_VERSION: u16 = 15;
+pub const PROTOCOL_VERSION: u16 = 16;
 
 /// One message with its request id.
 ///

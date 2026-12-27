@@ -21,8 +21,8 @@ use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
 use crate::runner::{DOCKER, PODMAN, RunError, Runner};
 use crate::{
-    build, containers, env_file, fetch, git_auth, image_build, inventory, logs, openrc, site,
-    subids, unit, users,
+    build, containers, env_file, fetch, git_auth, image_build, inventory, logs, manage, openrc,
+    site, subids, unit, users,
 };
 
 /// Where the helper reads and writes.
@@ -276,6 +276,32 @@ impl<R: Runner> System<R> {
                 offset,
             } => {
                 return inventory::list(self, source, *kind, *offset)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::ContainerAction {
+                engine,
+                target,
+                name,
+                action,
+                ceiling,
+            } => manage::act(self, *engine, *target, name, *action, *ceiling).await,
+            HelperRequest::InspectContainer { engine, name } => {
+                return manage::inspect(self, *engine, name)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::ContainerUsage { engine, name } => {
+                return manage::usage(self, *engine, name)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::ContainerLogs {
+                engine,
+                name,
+                lines,
+            } => {
+                return manage::logs(self, *engine, name, *lines)
                     .await
                     .unwrap_or_else(|failure| failed(&failure));
             }

@@ -290,7 +290,8 @@ async fn send(server: &Server, method: &str, target: &str, headers: &[(String, S
 async fn outcome(server: &Server, (method, path): &Operation, caller: Caller) -> String {
     let target = path
         .replace("{id}", &SessionId::generate().to_string())
-        .replace("{name}", "TOKEN");
+        .replace("{name}", "TOKEN")
+        .replace("{engine}", "docker");
     let headers = headers(server, caller).await;
     let answer = send(server, method, &target, &headers).await;
     match answer.status {

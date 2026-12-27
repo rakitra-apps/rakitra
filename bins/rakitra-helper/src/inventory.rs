@@ -60,7 +60,7 @@ fn now() -> u64 {
 
 /// The level of the server. A file that is missing, unreadable, malformed,
 /// or not the helper's own and closed to other writers means `off`.
-async fn state<R: Runner>(system: &System<R>) -> ManagementState {
+pub(crate) async fn state<R: Runner>(system: &System<R>) -> ManagementState {
     let path = system.paths.level.clone();
     let owner = system.helper_uid;
     let text = blocking(move || {
@@ -152,7 +152,7 @@ pub(crate) async fn list<R: Runner>(
     Ok(page(items, offset))
 }
 
-fn require(program: &std::path::Path, engine: &str) -> Result<(), Failure> {
+pub(crate) fn require(program: &std::path::Path, engine: &str) -> Result<(), Failure> {
     if program.is_file() {
         Ok(())
     } else {
@@ -164,7 +164,10 @@ fn require(program: &std::path::Path, engine: &str) -> Result<(), Failure> {
 }
 
 /// What `command` prints, whole or not at all.
-async fn read<R: Runner>(system: &System<R>, command: &SystemCommand) -> Result<Vec<u8>, Failure> {
+pub(crate) async fn read<R: Runner>(
+    system: &System<R>,
+    command: &SystemCommand,
+) -> Result<Vec<u8>, Failure> {
     let mut output = Vec::new();
     let mut whole = true;
     system
@@ -600,7 +603,7 @@ fn bytes(size: u64) -> String {
 }
 
 /// `text` without control characters, at most [`MAX_TEXT`] bytes of it.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let mut clean = String::new();
     for character in text.trim().chars().filter(|c| !c.is_control()) {
         if clean.len() + character.len_utf8() > MAX_TEXT {

@@ -30,6 +30,7 @@ mod error;
 mod frame;
 pub mod helper;
 mod inventory;
+mod manage;
 pub mod network;
 #[cfg(unix)]
 mod peer;
@@ -42,6 +43,10 @@ pub use frame::{
 };
 pub use inventory::{
     InventoryItem, InventorySource, MAX_INVENTORY_BYTES, MAX_INVENTORY_ITEMS, ResourceKind,
+};
+pub use manage::{
+    ActionTarget, BadResourceName, ContainerAction, ContainerDetail, ContainerLogLine,
+    ContainerUsage, Engine, MAX_CONTAINER_LOG_LINES, MAX_RESOURCE_NAME, ResourceName,
 };
 #[cfg(unix)]
 pub use peer::require_peer_uid;

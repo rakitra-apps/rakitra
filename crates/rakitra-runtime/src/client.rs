@@ -102,7 +102,10 @@ impl HelperClient {
             | HelperResponse::Version { .. }
             | HelperResponse::Logs { .. }
             | HelperResponse::ServerManagement { .. }
-            | HelperResponse::Inventory { .. } => Err(RuntimeError::UnexpectedAnswer),
+            | HelperResponse::Inventory { .. }
+            | HelperResponse::Inspected { .. }
+            | HelperResponse::Usage { .. }
+            | HelperResponse::ContainerLog { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 
@@ -117,7 +120,10 @@ impl HelperClient {
             | HelperResponse::Logs { .. }
             | HelperResponse::Image { .. }
             | HelperResponse::ServerManagement { .. }
-            | HelperResponse::Inventory { .. } => Err(RuntimeError::UnexpectedAnswer),
+            | HelperResponse::Inventory { .. }
+            | HelperResponse::Inspected { .. }
+            | HelperResponse::Usage { .. }
+            | HelperResponse::ContainerLog { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 }

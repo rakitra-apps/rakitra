@@ -78,7 +78,7 @@ The containers, images, volumes and networks of the Docker and Podman of a serve
 
 - [x] **3.1** ✅ 🔒 📝 Design and ADR: [ADR 0048](../adr/0048-server-management-security.md) (security, accepted 2026-12-27) and [ADR 0050](../adr/0050-server-management-operations.md) (which operations, resources of root and other users, workers, RAM budgets). Spike on Debian 12, Ubuntu 22.04 and Alpine 3.25. Replaces parts of [ADR 0047](../adr/0047-docker.md) and K25.
 - [x] **3.2** ✅ 🔒 Inventory of containers, pods, images, volumes, networks and disk use, on the main server and on workers.
-- [ ] **3.3** ⬜ 🔒 Containers and pods: create, start, stop, restart, remove, inspect, stats and logs.
+- [ ] **3.3** 🟨 🔒 Containers and pods: create, start, stop, restart, remove, inspect, stats and logs. Done: everything but create (3.3a). Open: create from a typed spec (3.3b).
 - [ ] **3.4** ⬜ 🔒 A terminal inside a container.
 - [ ] **3.5** ⬜ 🔒 Images and registries: pull, build, tag, push, remove, registry login, prune.
 - [ ] **3.6** ⬜ 🔒 Volumes and networks.

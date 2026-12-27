@@ -15,7 +15,8 @@ use std::ops::ControlFlow;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::net::unix::pipe::Receiver;
 
 /// `useradd`, from the `passwd` package on Debian and Ubuntu.
 pub(crate) const USERADD: &str = "/usr/sbin/useradd";
@@ -82,6 +83,9 @@ pub(crate) struct SystemCommand {
     pub(crate) args: Vec<OsString>,
     /// How long it may run, when not the runner's default.
     pub(crate) timeout: Option<Duration>,
+    /// Whether [`Runner::read_lines`] also reads what it writes to stderr,
+    /// in the order written.
+    pub(crate) merge_stderr: bool,
 }
 
 impl SystemCommand {
@@ -95,7 +99,15 @@ impl SystemCommand {
             program,
             args: args.into_iter().map(Into::into).collect(),
             timeout: None,
+            merge_stderr: false,
         }
+    }
+
+    /// The same command, with what it writes to stderr read as output.
+    #[must_use]
+    pub(crate) fn with_stderr(mut self) -> Self {
+        self.merge_stderr = true;
+        self
     }
 
     /// The same command, allowed to run for `timeout`.
@@ -382,21 +394,34 @@ impl Runner for ProcessRunner {
     where
         F: FnMut(Line<'_>) -> ControlFlow<()> + Send,
     {
-        let mut child = tokio::process::Command::new(command.program)
-            .args(&command.args)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(RunError::Spawn)?;
-        let stdout = child.stdout.take();
+        // The builder, which holds the write ends, is gone after this block,
+        // so the output ends when the program does.
+        let (mut child, output) = {
+            let mut builder = tokio::process::Command::new(command.program);
+            builder
+                .args(&command.args)
+                .env_clear()
+                .stdin(Stdio::null())
+                .kill_on_drop(true);
+            let read: Option<Box<dyn AsyncRead + Send + Unpin>> = if command.merge_stderr {
+                let (read, write) = io::pipe().map_err(RunError::Spawn)?;
+                let errors = write.try_clone().map_err(RunError::Spawn)?;
+                builder.stdout(write).stderr(errors);
+                let read = Receiver::from_owned_fd(read.into()).map_err(RunError::Spawn)?;
+                Some(Box::new(read))
+            } else {
+                builder.stdout(Stdio::piped()).stderr(Stdio::null());
+                None
+            };
+            let mut child = builder.spawn().map_err(RunError::Spawn)?;
+            let read = read.or_else(|| child.stdout.take().map(|stdout| Box::new(stdout) as _));
+            (child, read)
+        };
         let timeout = command.timeout.unwrap_or(self.timeout);
         let work = async move {
-            let stdout =
-                stdout.ok_or_else(|| RunError::Spawn(io::Error::other("no output pipe")))?;
-            let mut reader = BufReader::with_capacity(READ_CHUNK, stdout);
+            let output =
+                output.ok_or_else(|| RunError::Spawn(io::Error::other("no output pipe")))?;
+            let mut reader = BufReader::with_capacity(READ_CHUNK, output);
             let mut lines = Lines::new(limits);
             loop {
                 let bytes = reader.fill_buf().await.map_err(RunError::Spawn)?;
@@ -432,6 +457,32 @@ pub(crate) mod tests {
     use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
     use super::*;
+
+    #[tokio::test]
+    async fn stderr_is_read_only_when_asked_for() {
+        let _forking = forking();
+        for (merge, expected) in [(false, vec!["out"]), (true, vec!["err", "out"])] {
+            let mut command = SystemCommand::new("/bin/sh", ["-c", "echo err >&2; echo out"]);
+            if merge {
+                command = command.with_stderr();
+            }
+            let limits = OutputLimits {
+                total: 1024,
+                line: 64,
+            };
+            let mut lines = Vec::new();
+            ProcessRunner::default()
+                .read_lines(&command, limits, |line| {
+                    if let Line::Whole(bytes) = line {
+                        lines.push(String::from_utf8_lossy(bytes).into_owned());
+                    }
+                    ControlFlow::Continue(())
+                })
+                .await
+                .unwrap();
+            assert_eq!(lines, expected);
+        }
+    }
 
     #[test]
     fn output_is_read_16_kib_at_a_time() {
