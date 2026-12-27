@@ -5,6 +5,7 @@ import { serve, signedOut } from './mock';
 for (const [path, heading] of [
   ['/', 'Overview'],
   ['/account', 'Account'],
+  ['/projects', 'Projects'],
 ] as const) {
   test(`${path} has no accessibility violation`, async ({ page }) => {
     await serve(page);

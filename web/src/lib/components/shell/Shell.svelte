@@ -5,6 +5,7 @@
   import { page } from '$app/state';
   import icon from '../../../../../design/brand/app-icon/app-icon.svg';
   import { api } from '../../api/client.ts';
+  import { settle } from '../../api/errors.ts';
   import type { Command } from '../../commands.ts';
   import { t } from '../../i18n/index.ts';
   import { places } from '../../places.svelte.ts';
@@ -24,6 +25,13 @@
   let palette = $state(false);
   let version = $state<string | null>(null);
 
+  // Read again each time the palette opens, so new apps are in it.
+  let apps = $state<{ id: string; name: string }[]>([]);
+  $effect(() => {
+    if (!palette) return;
+    void settle(api.GET('/v1/apps')).then((answer) => (apps = answer.data?.apps ?? apps));
+  });
+
   onMount(() => {
     void places.load();
     api
@@ -31,6 +39,10 @@
       .then((answer) => (version = answer.data?.version ?? null))
       .catch(() => {});
   });
+
+  function isCurrent(path: string, href: string): boolean {
+    return href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`);
+  }
 
   function shortcut(event: KeyboardEvent) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -44,6 +56,11 @@
       id: `page:${entry.href}`,
       label: t('palette.goTo', { page: t(entry.label) }),
       run: () => void goto(entry.href),
+    })),
+    ...apps.map((app) => ({
+      id: `app:${app.id}`,
+      label: t('palette.openApp', { name: app.name }),
+      run: () => void goto(`/apps/${app.id}`),
     })),
     ...places.servers.map((server) => ({
       id: `server:${server.id}`,
@@ -87,7 +104,7 @@
             <a
               href={entry.href}
               class="rounded-control hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-label flex gap-2 px-3 py-2"
-              aria-current={page.url.pathname === entry.href ? 'page' : undefined}
+              aria-current={isCurrent(page.url.pathname, entry.href) ? 'page' : undefined}
               title={t(entry.label)}
             >
               <span aria-hidden="true">{entry.mark}</span>

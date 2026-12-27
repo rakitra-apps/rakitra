@@ -24,7 +24,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 | M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
 | M2 | Connections between apps: declared connections, strict rules per app | 5 | ✅ 5/5 |
 | M3 | Docker, Podman and server management | 9 | ✅ 9/9 |
-| M4 | Basic web UI | 9 | 🟨 3/9 |
+| M4 | Basic web UI | 9 | 🟨 4/9 |
 | M5 | Terminal UI | 4 | ⬜ 0/4 |
 | M6 | Final testing, documentation, release | 5 | ⬜ 0/5 |
 
@@ -94,7 +94,7 @@ The design is in [07-web-ui-design](../07-web-ui-design.md). The logo files it l
 - [x] **4.1** ✅ 🔒 📝 📦 SvelteKit with `adapter-static` in `web/`, assets embedded in `rakitrad` with a strict CSP, a TypeScript client generated from OpenAPI, the translation catalogue, and the web lint and axe gates. Checks the `rakitrad` binary size and RAM budgets.
 - [x] **4.2** ✅ 🔒 API the pages need and that does not exist yet: app status with CPU and RAM, server overview, and live build logs of a deployment.
 - [x] **4.3** ✅ 🔒 Shell (sidebar, pickers, command palette), login with TOTP, account, active sessions.
-- [ ] **4.4** ⬜ Server overview, projects and apps.
+- [x] **4.4** ✅ Server overview, projects and apps.
 - [ ] **4.5** ⬜ Deployments with live build logs, rollback, and app logs.
 - [ ] **4.6** ⬜ 🔒 Domains and TLS, DNS providers, env vars and secrets, Git sources, connections between apps.
 - [ ] **4.7** ⬜ 🔒 Servers, audit log, settings (panel access), and the "Source" link (AGPL section 13).

@@ -20,6 +20,7 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 - The API shows what a server and an app use now and what a build prints while it runs (`/v1/servers/{id}/usage`, `/v1/apps/{id}/usage`, `/v1/deployments/{id}/build-log`, [ADR 0055](docs/adr/0055-panel-observability-api.md)). Build output is kept in files readable by root instead of the journal.
 - `rakitrad` serves the web UI, built into the binary. While the panel is private, reach it with `ssh -L 127.0.0.1:8080:/run/rakitra/api.sock user@server` and open `http://localhost:8080` ([ADR 0054](docs/adr/0054-web-ui-delivery.md)). The local socket now refuses a `Host` or `Origin` that is not local (`403`).
 - The web UI signs in with a password and a second factor, and has an account page for the password, the authenticator app, recovery codes and active sessions.
+- The web UI shows what each server and app uses, and creates and deletes projects, environments and apps.
 - Server management has CLI commands: `rakitra container`, `pod`, `image`, `volume`, `network`, `registry`, `stack`, `service`, `secret`, `config` and `rakitra server level`. A secret, a registry password and the variables of a new container are read from the terminal, stdin or a file, never from the arguments.
 
 ## [0.2.2] - 2026-12-27
