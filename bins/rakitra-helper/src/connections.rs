@@ -1321,4 +1321,166 @@ mod tests {
         assert!(theirs.exists());
         assert!(!theirs.with_file_name(DROP_IN).exists());
     }
+
+    /// An app that reaches one with no instance, one that binds nothing and
+    /// one of each engine, some of them without a user.
+    fn mixed() -> Network {
+        let engine = |name: &str, engine, port, strict, connections| NetworkApp {
+            engine: Some(engine),
+            ..app(name, port, strict, connections)
+        };
+        let mut quiet = app(
+            "quiet",
+            20004,
+            true,
+            vec![to_app("web", 30001, "web", None)],
+        );
+        quiet.ports.clear();
+        Network::try_from(vec![
+            app(
+                "web",
+                20000,
+                true,
+                vec![to_address("db", 30000, "10.0.0.2:5432")],
+            ),
+            quiet,
+            engine(
+                "pod",
+                ContainerEngine::Podman,
+                20001,
+                false,
+                vec![to_address("db", 30002, "127.0.0.2:5432")],
+            ),
+            engine("gone", ContainerEngine::Docker, 20002, true, Vec::new()),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn an_app_without_ports_a_user_or_a_bridge_gets_only_what_applies_to_it() {
+        let uids = known(&[("web", 1001), ("quiet", 1002), ("pod", 1003)]);
+
+        let rules = render(&mixed(), &uids, &BTreeMap::new());
+
+        assert!(rules.contains("chain app_1002"), "{rules}");
+        assert!(rules.contains("chain app_1003"), "{rules}");
+        assert!(rules.contains("dnat ip to 127.0.0.2:5432"), "{rules}");
+        assert!(!rules.contains("chain forward"), "{rules}");
+        assert_eq!(chain_name(&mixed().apps()[0], &known(&[])), "dnat_out");
+    }
+
+    #[test]
+    fn only_a_unit_named_like_a_forwarder_is_one() {
+        for unit in [
+            "rakitra-web.socket",
+            "other-connect-web-30000.socket",
+            &format!("{SOCKET_PREFIX}web-30000.timer"),
+            &format!("{SOCKET_PREFIX}web.socket"),
+            &format!("{SOCKET_PREFIX}web-300.socket"),
+            &format!("{SOCKET_PREFIX}web-3000x.socket"),
+        ] {
+            assert!(!is_forwarder(unit, None), "{unit}");
+        }
+        let ours = format!("{SOCKET_PREFIX}web-30000.service");
+        assert!(is_forwarder(&ours, Some(&name("web"))));
+        assert!(!is_forwarder(&ours, Some(&name("api"))));
+    }
+
+    #[test]
+    fn names_that_are_not_text_or_not_ours_are_passed_over() {
+        use std::os::unix::ffi::OsStrExt;
+        let units = tempfile::tempdir().unwrap();
+        let odd = std::ffi::OsStr::from_bytes(b"\xff");
+        std::fs::write(units.path().join(odd), "").unwrap();
+        std::fs::create_dir(units.path().join("other--.service.d")).unwrap();
+        std::fs::create_dir(units.path().join("rakitra-x.service")).unwrap();
+
+        assert_eq!(
+            forwarders(units.path(), None).unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(!write_drop_ins(units.path(), &BTreeMap::new()).unwrap());
+        remove_others(units.path(), &BTreeSet::new()).unwrap_err();
+    }
+
+    fn network_of_one() -> Network {
+        Network::try_from(vec![app(
+            "web",
+            20000,
+            true,
+            vec![to_address("db", 30000, "127.0.0.1:5432")],
+        )])
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_file_where_apply_writes_fails_it() {
+        /// What stands in the way, and whether it is a directory.
+        const IN_THE_WAY: &[(&str, &str, bool)] = &[
+            ("connections", RULES_NEW, true),
+            ("connections", RULES, true),
+            ("connections", STATE, true),
+            ("connections", ENV_DIR_NAME, false),
+            ("connections", "connect/web.env", true),
+            ("connections", "connect/stale.env", true),
+            ("units", "rakitra-web--.service.d", false),
+            ("units", "rakitra-web--.service.d/10-server.conf", true),
+        ];
+        for (root, path, directory) in IN_THE_WAY {
+            let fixture = fixture();
+            let paths = &fixture.system.paths;
+            let root = if *root == "units" {
+                &paths.units
+            } else {
+                &paths.connections
+            };
+            let path = root.join(path.replace("10-server.conf", DROP_IN));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if *directory {
+                std::fs::create_dir(&path).unwrap();
+            } else {
+                std::fs::write(&path, "").unwrap();
+            }
+
+            let applied = apply(&fixture.system, &network_of_one()).await;
+
+            assert_eq!(applied.unwrap_err().reason, HelperFailure::Io, "{path:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_stands_in_the_way_of_the_openrc_marks_fails_the_apply() {
+        for (path, directory) in [(MARKS_DIR_NAME, false), ("held/web", true)] {
+            let mut fixture = fixture();
+            fixture.system.init = Init::OpenRc;
+            let path = path.replace("held", MARKS_DIR_NAME);
+            let path = fixture.system.paths.connections.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if directory {
+                std::fs::create_dir(&path).unwrap();
+            } else {
+                std::fs::write(&path, "").unwrap();
+            }
+
+            let applied = apply(&fixture.system, &network_of_one()).await;
+
+            assert_eq!(applied.unwrap_err().reason, HelperFailure::Io, "{path:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn units_that_cannot_be_listed_or_read_fail_the_apply_and_the_removal() {
+        let fixture = docker_fixture();
+        std::fs::create_dir_all(fixture.system.paths.units.join(SOCKET)).unwrap();
+        let unreadable = apply_at(&fixture, INSPECTED).await;
+        assert_eq!(unreadable.unwrap_err().reason, HelperFailure::Io);
+        let stuck = remove_sockets(&fixture.system, &name("web")).await;
+        assert_eq!(stuck.unwrap_err().reason, HelperFailure::Io);
+
+        std::fs::remove_dir_all(&fixture.system.paths.units).unwrap();
+        let unlisted = remove_sockets(&fixture.system, &name("web")).await;
+        assert_eq!(unlisted.unwrap_err().reason, HelperFailure::Io);
+        let applied = apply_at(&fixture, INSPECTED).await;
+        assert_eq!(applied.unwrap_err().reason, HelperFailure::Io);
+    }
 }
