@@ -665,3 +665,264 @@ async fn a_service_is_judged_by_what_its_name_stands_for() {
     );
     assert!(!ran(&fixture, "stop"));
 }
+
+async fn access_of(fixture: &Fixture, engine: Engine, output: String) -> Vec<String> {
+    fixture
+        .system
+        .runner
+        .print_next("container inspect", output);
+    let answer = fixture
+        .ask(HelperRequest::InspectContainer {
+            engine,
+            name: "web".parse().unwrap(),
+        })
+        .await;
+    let HelperResponse::Inspected { container } = answer else {
+        panic!("not inspected: {answer:?}");
+    };
+    container.host_access
+}
+
+#[tokio::test]
+async fn every_way_to_the_host_is_named() {
+    let host = json!({
+        "Privileged": true,
+        "CapAdd": ["SYS_ADMIN"],
+        "DeviceRequests": [{}],
+        "SecurityOpt": ["no-new-privileges", "seccomp=unconfined"],
+        "VolumesFrom": ["other"],
+        "PublishAllPorts": true,
+        "NetworkMode": "host",
+        "PidMode": "container:/bad name",
+        "CgroupMode": "host",
+        "PortBindings": {
+            "80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "80"}],
+            "81/tcp": [{"HostIp": "127.0.0.1", "HostPort": "81"}],
+            "82/tcp": null,
+        },
+    });
+    let output = json!([{
+        "Id": "abc123",
+        "Name": "/web",
+        "Image": "sha256:0",
+        "HostConfig": host,
+        "Mounts": [
+            {"Type": "tmpfs"},
+            {"Type": "npipe"},
+            {"Type": "volume", "Name": "bad name", "Destination": "/a"},
+        ],
+    }])
+    .to_string();
+
+    let access = access_of(&full(), Engine::Docker, output).await;
+
+    for way in [
+        "privileged",
+        "capability SYS_ADMIN",
+        "host devices",
+        "security option seccomp=unconfined",
+        "volumes of another container",
+        "every port published",
+        "network namespace host",
+        "PID namespace of another container",
+        "cgroup namespace host",
+        "port 80 published beyond 127.0.0.1",
+        "mount of type npipe",
+        "volume bad name with a driver or options",
+    ] {
+        assert!(access.iter().any(|found| found == way), "{way}: {access:?}");
+    }
+    assert_eq!(access.len(), 12, "{access:?}");
+}
+
+#[tokio::test]
+async fn a_namespace_shared_with_a_private_one_is_no_host_access() {
+    let shared = inspected(
+        "/web",
+        "running",
+        &json!({"NetworkMode": "container:infra"}),
+        &json!({}),
+    );
+    let fixture = full();
+    fixture
+        .system
+        .runner
+        .print_next("container inspect web", shared);
+    fixture
+        .system
+        .runner
+        .print_next("container inspect infra", plain("running"));
+
+    let answer = fixture
+        .ask(HelperRequest::InspectContainer {
+            engine: Engine::Docker,
+            name: "web".parse().unwrap(),
+        })
+        .await;
+
+    let HelperResponse::Inspected { container } = answer else {
+        panic!("not inspected: {answer:?}");
+    };
+    assert_eq!(container.host_access.len(), 0);
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_one_object_with_a_usable_id_is_refused() {
+    for output in [
+        "not json".to_owned(),
+        "[]".to_owned(),
+        json!([{"Id": "--all"}]).to_string(),
+        json!({"Id": 7}).to_string(),
+    ] {
+        let fixture = full();
+        let answer = act_on(
+            &fixture,
+            output,
+            ContainerAction::Stop,
+            ManagementLevel::Full,
+        )
+        .await;
+        assert_eq!(answer, refused(HelperFailure::CommandFailed));
+    }
+}
+
+fn pod_stop(engine: Engine) -> HelperRequest {
+    HelperRequest::ContainerAction {
+        engine,
+        target: ActionTarget::Pod,
+        name: "web".parse().unwrap(),
+        action: ContainerAction::Stop,
+        ceiling: ManagementLevel::Full,
+    }
+}
+
+#[tokio::test]
+async fn a_pod_is_acted_on_only_when_all_of_it_is_the_owners() {
+    let pod = |name: &str, id: &str, members: Vec<Value>| {
+        json!({"Name": name, "Id": id, "Containers": members}).to_string()
+    };
+    let one_member = || vec![json!({"Id": "abc123"})];
+    for (output, reason) in [
+        (
+            pod("rakitra-web", "p1", one_member()),
+            HelperFailure::Protected,
+        ),
+        (
+            pod(
+                "web",
+                "p1",
+                (0..=MAX_POD_CONTAINERS)
+                    .map(|_| json!({"Id": "abc123"}))
+                    .collect(),
+            ),
+            HelperFailure::TooLarge,
+        ),
+        (
+            pod("web", "p1", vec![json!({"Id": "--all"})]),
+            HelperFailure::CommandFailed,
+        ),
+        (
+            pod("web", "--all", one_member()),
+            HelperFailure::CommandFailed,
+        ),
+    ] {
+        let fixture = full();
+        fixture.system.runner.print_next("pod inspect", output);
+        fixture
+            .system
+            .runner
+            .print_next("container inspect", plain("running"));
+        assert_eq!(fixture.ask(pod_stop(Engine::Podman)).await, refused(reason));
+    }
+
+    let fixture = full();
+    fixture
+        .system
+        .runner
+        .print_next("pod inspect", pod("web", "p1", one_member()));
+    fixture
+        .system
+        .runner
+        .print_next("container inspect", plain("running"));
+    assert_eq!(
+        fixture.ask(pod_stop(Engine::Podman)).await,
+        HelperResponse::Done
+    );
+    assert!(ran(&fixture, "pod stop p1"));
+    assert_eq!(
+        full().ask(pod_stop(Engine::Docker)).await,
+        refused(HelperFailure::NotFound)
+    );
+}
+
+#[tokio::test]
+async fn what_a_container_uses_is_read_from_either_engine() {
+    for (engine, stats, processes) in [
+        (
+            Engine::Docker,
+            json!({"CPUPerc": "1%", "MemUsage": "2MB", "PIDs": "3"}),
+            "3",
+        ),
+        (
+            Engine::Podman,
+            json!([{"cpu_percent": "1%", "mem_usage": "2MB", "pids": 4}]),
+            "4",
+        ),
+        (Engine::Podman, json!([{"cpu_percent": "1%"}]), ""),
+    ] {
+        let fixture = ready("view\n");
+        fixture
+            .system
+            .runner
+            .print_next("container inspect", plain("running"));
+        fixture.system.runner.print_next("stats", stats.to_string());
+
+        let answer = fixture
+            .ask(HelperRequest::ContainerUsage {
+                engine,
+                name: "web".parse().unwrap(),
+            })
+            .await;
+
+        let HelperResponse::Usage { usage } = answer else {
+            panic!("no usage: {answer:?}");
+        };
+        assert_eq!(
+            (usage.cpu.as_str(), usage.processes.as_str()),
+            ("1%", processes)
+        );
+    }
+}
+
+#[test]
+fn a_log_line_without_a_time_is_left_out() {
+    assert!(log_line(b"no-time message").is_none());
+    assert!(log_line(b"").is_none());
+    let bare = log_line(b"1970-01-01T00:00:01Z").unwrap();
+    assert_eq!((bare.time, bare.message.as_str()), (1_000_000, ""));
+    let cleaned = log_line(b"1970-01-01T00:00:00.5+00:00 a\tb\x1b").unwrap();
+    assert_eq!((cleaned.time, cleaned.message.as_str()), (500_000, "a\tb"));
+}
+
+#[tokio::test]
+async fn an_engine_command_that_fails_is_never_reported_as_done() {
+    for after in 0..3 {
+        let fixture = full();
+        fixture
+            .system
+            .runner
+            .print_next("container inspect", plain("exited"));
+        fixture.system.runner.fail_after("", after, Some(1));
+
+        let answer = fixture
+            .ask(request(ContainerAction::Remove, ManagementLevel::Full))
+            .await;
+
+        if after < 2 {
+            assert!(
+                matches!(answer, HelperResponse::Failed { .. }),
+                "{after}: {answer:?}"
+            );
+        }
+    }
+}
