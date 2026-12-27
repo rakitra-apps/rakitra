@@ -4,6 +4,7 @@ use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::screen::{Command, Page, Tab, Tone};
+use super::server::{self, Engine, Kind};
 use super::state::State;
 use super::view::{self, Theme};
 use super::{apps, fatal, notify};
@@ -262,4 +263,59 @@ fn p_opens_the_panel_from_the_app_list_only() {
         state.modal.is_none(),
         "no switch before the status is known"
     );
+}
+
+#[test]
+fn a_server_is_browsed_by_kind_and_engine() {
+    let mut state = listed(&["web"]);
+    assert!(matches!(
+        press(&mut state, &[KeyCode::Char('v')]),
+        Command::Reload
+    ));
+    state.show(server::servers(&[rakitra_api::ServerInfo {
+        id: "0190b0e0-0000-7000-8000-000000000002".to_owned(),
+        name: "main".to_owned(),
+        role: rakitra_api::ServerRole::Main,
+        created_at_unix_ms: 0,
+        certificate_expires_at_unix_ms: None,
+        token_expires_at_unix_ms: None,
+    }]));
+    press(&mut state, &[KeyCode::Enter, KeyCode::Char('g')]);
+    assert!(matches!(
+        state.page,
+        Page::Server(_, Kind::Containers, Engine::Docker)
+    ));
+    press(&mut state, &[KeyCode::Char('3'), KeyCode::Char('a')]);
+    let drawn = screen(&mut state, Theme::Plain);
+    assert!(drawn.contains("Pull an image"), "{drawn}");
+    press(&mut state, &[KeyCode::Esc, KeyCode::Char('8')]);
+    assert!(matches!(state.page, Page::Server(_, Kind::Configs, _)));
+    press(&mut state, &[KeyCode::Char('9')]);
+    assert!(matches!(state.page, Page::Server(_, Kind::Configs, _)));
+}
+
+#[test]
+fn keys_that_change_need_a_selected_resource() {
+    let mut state = listed(&["web"]);
+    let server = server::ServerRef {
+        id: "0190b0e0-0000-7000-8000-000000000002".to_owned(),
+        name: "main".to_owned(),
+    };
+    state.replace(Page::Server(server, Kind::Containers, Engine::Podman), None);
+    for code in ['s', 't', 'e', 'x', 'P', 'a'] {
+        assert!(matches!(
+            press(&mut state, &[KeyCode::Char(code)]),
+            Command::None
+        ));
+        assert!(state.modal.is_none(), "{code}");
+    }
+}
+
+#[test]
+fn a_failed_load_takes_loading_off() {
+    let mut state = listed(&["web"]);
+    state.replace(Page::Servers, None);
+    assert!(screen(&mut state, Theme::Plain).contains("Loading…"));
+    state.give_up_loading();
+    assert!(screen(&mut state, Theme::Plain).contains("Nothing to show."));
 }

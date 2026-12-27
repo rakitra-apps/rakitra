@@ -13,6 +13,7 @@ mod apps;
 mod load;
 mod modal;
 mod screen;
+mod server;
 mod settings;
 mod state;
 #[cfg(test)]
@@ -297,6 +298,9 @@ async fn session(
             match job {
                 Job::Load => {
                     let loaded = load(client, &mut state).await;
+                    if loaded.is_err() {
+                        state.give_up_loading();
+                    }
                     notify(&mut state, loaded).map(|()| None)
                 }
                 Job::Measure => {

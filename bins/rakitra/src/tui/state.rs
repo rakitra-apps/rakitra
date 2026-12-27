@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use rakitra_api::{AppListing, PanelStatus};
+use rakitra_api::{AppListing, ContainerActionName, PanelStatus, ServiceActionName};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
 
@@ -12,7 +12,11 @@ use super::app::{self, Build};
 use super::apps::Stats;
 use super::modal::{Form, Modal};
 use super::screen::{AppRef, Command, Content, Item, Page, Tab, Tone};
+use super::server::{self, Engine, Kind};
 use super::settings;
+
+/// Shown until a page's first answer.
+const LOADING: &str = "Loading…";
 
 /// How many lines `PgUp` and `PgDn` move a text page.
 const PAGE_LINES: usize = 10;
@@ -77,10 +81,17 @@ impl State {
         self.content = content;
     }
 
+    /// Takes "Loading…" off a page whose load failed.
+    pub(super) fn give_up_loading(&mut self) {
+        if self.content == Content::message(LOADING) {
+            self.content = Content::message("Nothing to show.");
+        }
+    }
+
     /// Changes the page shown, without a way back to the one it replaces.
     pub(super) fn replace(&mut self, page: Page, selected: Option<usize>) {
         self.page = page;
-        self.content = Content::message("Loading…");
+        self.content = Content::message(LOADING);
         self.table = TableState::default().with_selected(selected);
         self.scroll = 0;
         self.queue.clear();
@@ -111,7 +122,8 @@ impl State {
             Page::Apps => Some(Duration::from_secs(5)),
             Page::App(_, Tab::Logs) => Some(Duration::from_secs(2)),
             Page::App(..) => Some(Duration::from_secs(3)),
-            Page::Panel => Some(Duration::from_secs(5)),
+            Page::Panel | Page::Servers | Page::Server(..) => Some(Duration::from_secs(5)),
+            Page::ServerLog(..) => Some(Duration::from_secs(2)),
             Page::Build(..) if self.build.finished => None,
             Page::Build(..) => Some(Duration::from_secs(1)),
         }
@@ -170,6 +182,10 @@ impl State {
                 Command::None
             }
             (Some(Item::Var(name)), Some(app)) => self.send(settings::reveal_var(&app, &name)),
+            (Some(Item::Server(server)), _) => {
+                self.open(Page::Server(server, Kind::Containers, Engine::Podman))
+            }
+            (Some(Item::Resource { name, .. }), _) => self.enter_resource(&name),
             _ => Command::None,
         }
     }
@@ -247,6 +263,7 @@ impl State {
                 }
             }
             (Page::Apps, KeyCode::Char('p'), _) => return self.open(Page::Panel),
+            (Page::Apps, KeyCode::Char('v'), _) => return self.open(Page::Servers),
             (Page::Panel, KeyCode::Char('m'), _) => {
                 if let Some(status) = &self.panel {
                     let asked = settings::switch_panel(status);
@@ -257,6 +274,97 @@ impl State {
                 return Command::Act(settings::confirm_panel());
             }
             (Page::Panel, KeyCode::Char('h'), _) => self.open_form(Form::panel_domain()),
+            _ => return self.tab(code),
+        }
+        Command::None
+    }
+
+    /// The log of a container or service, or the value of a config.
+    fn enter_resource(&mut self, name: &str) -> Command {
+        let Page::Server(server, kind, engine) = self.page.clone() else {
+            return Command::None;
+        };
+        let engine = match kind {
+            Kind::Containers => Some(engine),
+            Kind::Services => None,
+            Kind::Configs => return self.send(server::reveal_config(&server, name)),
+            _ => return Command::None,
+        };
+        match server::log_path(&server, engine, name) {
+            Ok(path) => self.open(Page::ServerLog(server, name.to_owned(), path)),
+            Err(error) => self.send(Err(error)),
+        }
+    }
+
+    /// An action that asks first when it has a question.
+    fn start(&mut self, asked: Result<(Option<String>, Action), String>) -> Command {
+        match asked {
+            Ok((Some(question), action)) => {
+                self.confirm(Ok((question, action)));
+                Command::None
+            }
+            Ok((None, action)) => Command::Act(action),
+            Err(error) => self.send(Err(error)),
+        }
+    }
+
+    /// The keys of a page of a server.
+    fn server_key(&mut self, code: KeyCode) -> Command {
+        let Page::Server(server, kind, engine) = self.page.clone() else {
+            return Command::None;
+        };
+        let used = kind.engine(engine).unwrap_or(engine);
+        let selected = match self.selected() {
+            Some(Item::Resource { name, id }) => Some((name.clone(), id.clone())),
+            _ => None,
+        };
+        let power = matches!(kind, Kind::Containers | Kind::Pods);
+        let stored = matches!(kind, Kind::Secrets | Kind::Configs);
+        match (code, selected) {
+            (KeyCode::Char(key @ ('s' | 't' | 'e')), Some((name, _))) if power => {
+                let action = match key {
+                    's' => ContainerActionName::Start,
+                    't' => ContainerActionName::Stop,
+                    _ => ContainerActionName::Restart,
+                };
+                let pod = kind == Kind::Pods;
+                return self.start(server::power(&server, used, pod, &name, action));
+            }
+            (KeyCode::Char(key @ ('s' | 't' | 'e' | 'o' | 'f')), Some((name, _)))
+                if kind == Kind::Services =>
+            {
+                let action = match key {
+                    's' => ServiceActionName::Start,
+                    't' => ServiceActionName::Stop,
+                    'e' => ServiceActionName::Restart,
+                    'o' => ServiceActionName::Enable,
+                    _ => ServiceActionName::Disable,
+                };
+                return self.start(server::service(&server, &name, action));
+            }
+            (KeyCode::Char('x'), Some((name, id))) if kind != Kind::Services => {
+                self.confirm(server::remove(&server, used, kind, &name, &id));
+            }
+            (KeyCode::Char('P'), _)
+                if matches!(kind, Kind::Images | Kind::Volumes | Kind::Networks) =>
+            {
+                self.confirm(server::prune(&server, used, kind));
+            }
+            (KeyCode::Char('a'), _) => match kind {
+                Kind::Images => self.open_form(Form::pull(server, used)),
+                Kind::Volumes | Kind::Networks => {
+                    self.open_form(Form::resource(server, used, kind));
+                }
+                Kind::Secrets | Kind::Configs => self.open_form(Form::item(server, kind, None)),
+                _ => {}
+            },
+            (KeyCode::Char('e'), Some((name, _))) if stored => {
+                self.open_form(Form::item(server, kind, Some(&name)));
+            }
+            (KeyCode::Char('g'), _) if kind.engine(engine).is_some() && kind != Kind::Pods => {
+                self.replace(Page::Server(server, kind, engine.other()), None);
+                return Command::Reload;
+            }
             _ => return self.tab(code),
         }
         Command::None
@@ -304,32 +412,51 @@ impl State {
                 self.ask(asked);
                 Command::None
             }
+            code if matches!(self.page, Page::Server(..)) => self.server_key(code),
             code => self.change(code),
         }
     }
 
-    /// The keys that move between the tabs of an app.
+    /// The keys that move between the tabs of an app or a server.
     fn tab(&mut self, code: KeyCode) -> Command {
-        let Page::App(app, tab) = &self.page else {
-            return Command::None;
+        let count = match self.page {
+            Page::App(..) => Tab::ALL.len(),
+            Page::Server(..) => Kind::ALL.len(),
+            _ => return Command::None,
         };
-        let next = match code {
-            KeyCode::Tab | KeyCode::Right => Some(tab.step(1)),
-            KeyCode::BackTab | KeyCode::Left => Some(tab.step(Tab::ALL.len().saturating_sub(1))),
-            KeyCode::Char(digit @ '1'..='9') => digit
-                .to_digit(10)
-                .and_then(|digit| usize::try_from(digit).ok())
-                .and_then(|digit| Tab::ALL.get(digit.saturating_sub(1)))
-                .copied(),
-            _ => None,
-        };
-        match next {
-            Some(next) => {
-                let page = Page::App(app.clone(), next);
-                self.replace(page, None);
-                Command::Reload
+        // Steps to the right of the tab shown, or a tab by its number.
+        let (step, number) = match code {
+            KeyCode::Tab | KeyCode::Right => (Some(1), None),
+            KeyCode::BackTab | KeyCode::Left => (Some(count.saturating_sub(1)), None),
+            KeyCode::Char(digit @ '1'..='9') => {
+                let at = digit
+                    .to_digit(10)
+                    .and_then(|digit| usize::try_from(digit).ok())
+                    .and_then(|digit| digit.checked_sub(1))
+                    .filter(|at| *at < count);
+                (None, at)
             }
-            None => Command::None,
+            _ => (None, None),
+        };
+        if step.is_none() && number.is_none() {
+            return Command::None;
         }
+        let page = match &self.page {
+            Page::App(app, tab) => {
+                let next = number
+                    .and_then(|at| Tab::ALL.get(at).copied())
+                    .unwrap_or_else(|| tab.step(step.unwrap_or(0)));
+                Page::App(app.clone(), next)
+            }
+            Page::Server(server, kind, engine) => {
+                let next = number
+                    .and_then(|at| Kind::ALL.get(at).copied())
+                    .unwrap_or_else(|| kind.step(step.unwrap_or(0)));
+                Page::Server(server.clone(), next, *engine)
+            }
+            _ => return Command::None,
+        };
+        self.replace(page, None);
+        Command::Reload
     }
 }

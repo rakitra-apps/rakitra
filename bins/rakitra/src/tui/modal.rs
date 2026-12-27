@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 
 use super::act::{Action, Shown};
 use super::screen::{AppRef, Command};
+use super::server::{self, Engine, Kind, ServerRef};
 use super::settings;
 
 /// The most bytes of one field. Each buffer has this much from the start,
@@ -65,6 +66,11 @@ pub(super) enum Purpose {
     /// The app, and the apps a connection can reach, by name and id.
     Connection(AppRef, Vec<(String, String)>),
     PanelDomain,
+    Pull(ServerRef, Engine),
+    /// A new volume or network.
+    Resource(ServerRef, Engine, Kind),
+    /// The value of a secret or config.
+    Item(ServerRef, Kind),
 }
 
 pub(super) struct Form {
@@ -147,6 +153,45 @@ impl Form {
         )
     }
 
+    pub(super) fn pull(server: ServerRef, engine: Engine) -> Self {
+        Self::new(
+            "Pull an image",
+            vec![Field::new("Image", false)],
+            Purpose::Pull(server, engine),
+        )
+    }
+
+    pub(super) fn resource(server: ServerRef, engine: Engine, kind: Kind) -> Self {
+        let mut fields = vec![Field::new("Name", false)];
+        let title = if kind == Kind::Networks {
+            fields.push(Field::new("Internal (y/n)", false));
+            "Create a network"
+        } else {
+            "Create a volume"
+        };
+        Self::new(title, fields, Purpose::Resource(server, engine, kind))
+    }
+
+    /// A new secret or config, or with `name` a new value for one.
+    pub(super) fn item(server: ServerRef, kind: Kind, name: Option<&str>) -> Self {
+        let secret = kind == Kind::Secrets;
+        let title = if secret {
+            "Set a secret"
+        } else {
+            "Set a config"
+        };
+        let mut form = Self::new(
+            title,
+            vec![
+                Field::filled("Name", name.unwrap_or_default()),
+                Field::new("Value", secret),
+            ],
+            Purpose::Item(server, kind),
+        );
+        form.focus = usize::from(name.is_some());
+        form
+    }
+
     /// The text of field `at`.
     fn text(&self, at: usize) -> &str {
         self.fields.get(at).map_or("", |field| field.value.as_str())
@@ -176,6 +221,13 @@ impl Form {
                 settings::add_connection(app, self.text(0), self.text(1), apps)
             }
             Purpose::PanelDomain => settings::panel_domain(self.text(0)),
+            Purpose::Pull(server, engine) => server::pull(server, *engine, self.text(0)),
+            Purpose::Resource(server, engine, kind) => {
+                server::create(server, *engine, *kind, self.text(0), self.text(1))
+            }
+            Purpose::Item(server, kind) => {
+                server::set_item(server, *kind, self.text(0), &secret(1))
+            }
         };
         action.map(Command::Act)
     }

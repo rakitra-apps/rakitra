@@ -50,7 +50,7 @@ use crate::{Context, Failure, Io, Options, json_line, sanitize, usage};
 
 /// How long an operation that pulls, builds or waits for services is
 /// waited for: longer than rakitrad waits for each step of it.
-const SLOW_ANSWER: Duration = Duration::from_mins(90);
+pub(crate) const SLOW_ANSWER: Duration = Duration::from_mins(90);
 
 /// The most bytes of the value of a secret or config.
 const MAX_VALUE: usize = 32 * 1024;
@@ -351,7 +351,7 @@ pub(crate) fn commands() -> Vec<Command> {
 
 /// `text` as it may stand in a path: a name of a container, a service or a
 /// registry.
-fn segment<'t>(text: &'t str, what: &str) -> Result<&'t str, Failure> {
+pub(crate) fn segment<'t>(text: &'t str, what: &str) -> Result<&'t str, Failure> {
     let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"_.-@:".contains(&byte);
     let starts_well = text
         .bytes()

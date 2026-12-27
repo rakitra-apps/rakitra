@@ -13,6 +13,7 @@ use ratatui::widgets::{Block, Clear, Paragraph, Row, Table, TableState, Wrap};
 
 use super::modal::Modal;
 use super::screen::{Content, Page, Tab, Tone};
+use super::server::Kind;
 use super::state::State;
 use crate::sanitize;
 
@@ -94,12 +95,22 @@ fn title(page: &Page) -> String {
         Page::App(app, _) => app.name.clone(),
         Page::Build(app, id) => format!("{}  build of {id}", app.name),
         Page::Panel => "Panel".to_owned(),
+        Page::Servers => "Servers".to_owned(),
+        Page::Server(server, kind, engine) => match kind.engine(*engine) {
+            Some(engine) => format!("{}  {}", server.name, engine.name()),
+            None => server.name.clone(),
+        },
+        Page::ServerLog(server, name, _) => format!("{}  log of {name}", server.name),
     }
 }
 
 fn keys(page: &Page) -> &'static str {
     match page {
-        Page::Apps => "↑↓ move  enter open  d deploy  p panel  r refresh  q quit",
+        Page::Servers => "↑↓ move  enter open  esc back  q quit",
+        // Room is short: esc, tab and q work here too.
+        Page::Server(_, kind, _) => kind.keys(),
+        Page::ServerLog(..) => "↑↓ scroll  esc back  q quit",
+        Page::Apps => "↑↓ move  enter open  d deploy  p panel  v servers  r refresh  q quit",
         Page::App(_, Tab::Logs) => "↑↓ scroll  tab next  d deploy  esc back  q quit",
         Page::App(_, Tab::Deployments) => {
             "↑↓ move  enter build output  tab next  d deploy  esc back  q quit"
@@ -115,16 +126,16 @@ fn keys(page: &Page) -> &'static str {
     }
 }
 
-/// The tabs of an app, the one shown in reverse video.
-fn tabs(shown: Tab, theme: Theme) -> Line<'static> {
+/// Numbered tabs, the one shown in reverse video.
+fn tabs(names: &[(&'static str, bool)], theme: Theme) -> Line<'static> {
     let mut spans = Vec::new();
-    for (number, tab) in (1..).zip(Tab::ALL) {
-        let style = if tab == shown {
+    for (number, (name, shown)) in (1..).zip(names) {
+        let style = if *shown {
             theme.primary().add_modifier(Modifier::REVERSED)
         } else {
             theme.tone(Tone::Muted)
         };
-        spans.push(Span::styled(format!(" {number} {} ", tab.name()), style));
+        spans.push(Span::styled(format!(" {number} {name} "), style));
     }
     Line::from(spans)
 }
@@ -146,7 +157,11 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &mut State, theme: Theme) {
         Span::raw(format!("  {}", sanitize(&title(&state.page)))),
     ])];
     if let Page::App(_, tab) = state.page {
-        heading.push(tabs(tab, theme));
+        heading.push(tabs(&Tab::ALL.map(|one| (one.name(), one == tab)), theme));
+    }
+    if let Page::Server(_, shown, _) = state.page {
+        let names = Kind::ALL.map(|kind| (kind.name(), kind == shown));
+        heading.push(tabs(&names, theme));
     }
     frame.render_widget(Paragraph::new(heading), head);
     content(frame, body, state, theme);

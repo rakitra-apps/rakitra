@@ -5,6 +5,7 @@ use rakitra_api::AppListing;
 use secrecy::SecretString;
 
 use super::act::Action;
+use super::server::{Engine, Kind, ServerRef};
 
 /// How a cell or a message reads. Each has a word of its own on screen,
 /// so colour is never the only sign.
@@ -88,6 +89,12 @@ pub(super) enum Page {
     Build(AppRef, String),
     /// The panel's address and access.
     Panel,
+    /// Every server.
+    Servers,
+    /// What one server holds, of the engine chosen.
+    Server(ServerRef, Kind, Engine),
+    /// The log of a container or service of a server, at this path.
+    ServerLog(ServerRef, String, String),
 }
 
 /// What a row stands for: what the keys of its page act on.
@@ -95,10 +102,22 @@ pub(super) enum Page {
 pub(super) enum Item {
     App(AppRef),
     Deployment(String),
-    Release { id: String, live: bool },
-    Domain { id: String, host: String },
+    Release {
+        id: String,
+        live: bool,
+    },
+    Domain {
+        id: String,
+        host: String,
+    },
     Var(String),
     Connection(String),
+    Server(ServerRef),
+    /// Something a server holds: its name, and its id or else its name.
+    Resource {
+        name: String,
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

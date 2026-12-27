@@ -1,7 +1,7 @@
 //! A change asked of rakitrad. It is a value, so that it can be asked
 //! about first and sent again after sudo mode.
 
-use rakitra_api::{EnvValue, EnvValueRequest, Secret};
+use rakitra_api::{EnvValue, EnvValueRequest, Secret, ServerConfigValue, ServerItemValueRequest};
 use rakitra_client::{Client, Error};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
@@ -17,6 +17,10 @@ pub(super) enum Verb {
     Put(Value),
     /// `{"value": ...}`, built only as it is sent.
     PutValue(SecretString),
+    /// The same for a secret or config of a server.
+    PutItem(SecretString),
+    /// Read a config and show it.
+    RevealConfig(String),
     Delete,
     /// Read an env var and show it.
     Reveal(String),
@@ -86,7 +90,20 @@ impl Action {
                 };
                 client.put(&self.path, &body).await?;
             }
+            Verb::PutItem(value) => {
+                let body = ServerItemValueRequest {
+                    value: Secret::new(value.expose_secret().to_owned()),
+                };
+                client.put(&self.path, &body).await?;
+            }
             Verb::Delete => client.delete(&self.path).await?,
+            Verb::RevealConfig(title) => {
+                let shown: ServerConfigValue = client.get(&self.path).await?;
+                return Ok(Some(Shown {
+                    title: title.clone(),
+                    text: Zeroizing::new(shown.value),
+                }));
+            }
             Verb::Reveal(title) => {
                 let shown: EnvValue = client.get(&self.path).await?;
                 return Ok(Some(Shown {

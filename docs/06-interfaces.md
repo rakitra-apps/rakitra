@@ -312,7 +312,19 @@ User input is checked with the same rules in the CLI, TUI, web UI, API and `raki
 
 ## TUI (`ratatui`)
 
-Planned (Phase 2). A dashboard with the app list and status, CPU and RAM per app, streaming logs, deploy and rollback, and domain and env management. It works directly on the server (over the local socket) or from a laptop (over any remote).
+In development (Phase 2). `rakitra tui` runs in the terminal, on the server (over the local socket) or from a laptop (over any remote), with the same login and re-authentication as the other commands ([ADR 0057](adr/0057-terminal-ui.md)).
+
+| Page | Opened with | Shows and does |
+|---|---|---|
+| Apps | start | Every app with status, CPU, memory and last deployment. `d` deploys. |
+| App | `enter` on an app | Tabs for the log, deployments, releases, domains, env vars and connections. `enter` on a deployment follows its build output, on a release rolls back to it, on an env var shows its value. |
+| Panel | `p` | The panel's address and whether it is public or private; switches both. |
+| Servers | `v` | Every server. |
+| Server | `enter` on a server | The server management level, and tabs for containers, pods, images, volumes, networks, services, secrets and configs. `g` switches between Podman and Docker. Start, stop, restart and remove; pull and prune images; create volumes and networks; enable and disable services; set secrets and configs. `enter` on a container or service follows its log, on a config shows its value. |
+
+The keys of the page shown are listed at the bottom. Whatever stops or removes something asks first. What the server management level does not allow is refused by the server, and the answer is shown.
+
+Creating projects, apps, containers, pods and stacks, building and pushing images, registry logins, Git sources, DNS providers, manual certificates, users, sessions and the audit log stay in the CLI and the web UI. A shell in a container is `rakitra terminal`.
 
 The TUI uses the same semantic tokens as the web UI ([07-web-ui-design](07-web-ui-design.md#tui)): status is always shown as label plus colour and stays readable on a 16 colour terminal.
 
