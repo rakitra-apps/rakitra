@@ -59,6 +59,9 @@ use tokio::sync::{OwnedMutexGuard, mpsc};
 use tokio::task::JoinHandle;
 
 pub mod sse;
+mod terminal;
+
+pub use terminal::{Terminal, TerminalEvent};
 
 /// Where rakitrad serves its API on the server.
 pub const SOCKET_PATH: &str = "/run/rakitra/rakitrad/api.sock";
@@ -143,6 +146,9 @@ pub enum Error {
     /// so what comes next on it may be the rest of that one.
     #[error("the connection to rakitrad was left in the middle of a request")]
     Unusable,
+    /// The connection of a terminal broke, or is not a WebSocket.
+    #[error("the terminal's connection failed")]
+    Terminal(#[source] io::Error),
     /// An event stream that cannot be read on.
     #[error("the event stream of rakitrad cannot be read")]
     Stream(#[source] sse::StreamError),
@@ -409,7 +415,7 @@ impl Client {
             .map_err(Error::Connection)?;
         // A broken connection shows up in the request's result, so the
         // driver's own error has nothing more to say.
-        let task = tokio::spawn(async move { connection.await.is_ok() });
+        let task = tokio::spawn(async move { connection.with_upgrades().await.is_ok() });
         Ok((sender, Driver { task }))
     }
 

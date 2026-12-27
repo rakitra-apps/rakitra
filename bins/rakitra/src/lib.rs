@@ -42,6 +42,7 @@ mod server;
 mod session;
 mod setup;
 mod table;
+mod terminal;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod testing;
@@ -298,6 +299,7 @@ where
         Some(("remote", sub)) => session::remote(context, &options, sub),
         Some(("dns", sub)) => dns::dns(context, &options, sub, &mut io),
         Some(("server", sub)) => server::server(context, &options, sub, &mut io),
+        Some(("terminal", sub)) => terminal::terminal(context, &options, sub, &mut io),
         Some(("join", sub)) => join::join(context, &options, sub, &mut io),
         Some(("project", sub)) => workloads::project(context, &options, sub, &mut io),
         Some(("environment", sub)) => workloads::environment(context, &options, sub, &mut io),
@@ -375,6 +377,7 @@ fn command() -> Command {
         .subcommand(acme::command())
         .subcommand(panel::command())
         .subcommand(server::command())
+        .subcommand(terminal::command())
         .subcommand(join::command())
         .subcommand(setup::command())
         .subcommand(management::command())

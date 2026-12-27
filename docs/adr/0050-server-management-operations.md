@@ -42,6 +42,8 @@ The level is stored in `/etc/rakitra/server-management` (root, `0644`), with the
 
 The helper runs `docker exec -it` or `podman exec -it` with a pseudo terminal as its standard streams and passes bytes both ways. It does not give the engine client a controlling terminal, which would need `unsafe`; a change of the window size is sent as `SIGWINCH`. Ending the engine client leaves the process running in the container, so the helper starts each terminal with the variable `RAKITRA_TERMINAL=<random>` and, when the session ends, kills the processes of the server that carry it. Between the browser or the CLI and `rakitrad` the terminal is a WebSocket, checked for the owner role, TOTP, sudo mode and the `Origin` header before it is accepted. It ends after 10 minutes without input. At most 4 run at once on a server.
 
+The WebSocket ends at `rakitrad` of the main server. Behind it the helper keeps the session, and `rakitrad` opens, reads, writes and closes it with one request and one answer each, so the worker link carries a terminal as it carries any other call. A browser cannot set `Origin` to another site's, so the check is: an `Origin` must be `https://` with the request's own `Host`; a request without one is taken only when it carries no cookie and, on the panel, has an `Authorization` header.
+
 This needs:
 
 - the `ws` feature of `axum`, which adds `tokio-tungstenite`, `tungstenite` and their hashing crates to `rakitrad`;

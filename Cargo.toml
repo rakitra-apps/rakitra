@@ -67,6 +67,10 @@ aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sy
 # used directly to read the names and dates of a certificate.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
+# The terminal of server management (ADR 0050). Both already in the graph
+# through axum.
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # The names of a TLS-ALPN-01 challenge certificate in rakitra-proxy (RFC 8737 makes its
 # acmeIdentifier extension critical, which rustls-webpki refuses). Approved by the owner

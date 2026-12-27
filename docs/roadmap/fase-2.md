@@ -79,7 +79,7 @@ The containers, images, volumes and networks of the Docker and Podman of a serve
 - [x] **3.1** ✅ 🔒 📝 Design and ADR: [ADR 0048](../adr/0048-server-management-security.md) (security, accepted 2026-12-27) and [ADR 0050](../adr/0050-server-management-operations.md) (which operations, resources of root and other users, workers, RAM budgets). Spike on Debian 12, Ubuntu 22.04 and Alpine 3.25. Replaces parts of [ADR 0047](../adr/0047-docker.md) and K25.
 - [x] **3.2** ✅ 🔒 Inventory of containers, pods, images, volumes, networks and disk use, on the main server and on workers.
 - [x] **3.3** ✅ 🔒 Containers and pods: create, start, stop, restart, remove, inspect, stats and logs.
-- [ ] **3.4** ⬜ 🔒 A terminal inside a container.
+- [x] **3.4** ✅ 🔒 A terminal inside a container: `rakitra terminal` and the WebSocket API, on the main server and workers. The exec behaviour of real engines is checked by 3.10.
 - [ ] **3.5** ⬜ 🔒 Images and registries: pull, build, tag, push, remove, registry login, prune.
 - [ ] **3.6** ⬜ 🔒 Volumes and networks.
 - [ ] **3.7** ⬜ 🔒 Rakitra's own secrets and configs, encrypted, and stacks from Compose files.
