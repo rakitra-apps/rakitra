@@ -16,10 +16,10 @@ Each phase has completion criteria. The next phase starts only after the criteri
 
 ## Phase 1: MVP (end-to-end native deployment, multi-server)
 
-**Status:** closed by the owner on 2026-12-26 with open debts. `v0.2.0` was released the same day. Details are in the [work plan](roadmap/fase-1.md).
+**Status:** complete, with no open debt (owner decision, 2026-12-27). `v0.2.0` was released on 2026-12-26. Details are in the [work plan](roadmap/fase-1.md).
 
 - One-line installer (`get.rakitra.app`) and `rakitra setup` (`strict` and `standard` profiles, nftables)
-- Tier 1 distributions: Debian, Ubuntu and Alpine, with `ServiceManager` for systemd **and** OpenRC plus `rakitra-run`, and a CI test matrix per distribution (a release requirement in [gitflow](dev/gitflow.md#release))
+- Tier 1 distributions: Debian, Ubuntu and Alpine, with `ServiceManager` for systemd **and** OpenRC plus `rakitra-run`, and system tests per distribution before a release ([gitflow](dev/gitflow.md#release))
 - `rakitra-proxy`: routing, ACME HTTP-01 and **DNS-01 (all MVP providers, RFC 2136 and acme-dns)**, redirects, static files
 - Native deployment: static, Node, Go and prebuilt binaries. Deploy from Git (GitHub and GitLab webhooks) and by upload
 - **Multi-server:** main and agent roles, join tokens, mTLS, desired state cached on workers
@@ -37,9 +37,10 @@ Steps and progress: [roadmap/fase-1.md](roadmap/fase-1.md).
 
 ## Phase 2: Containers, databases, full authentication, basic web UI
 
+**Status:** in progress. Containers come first (owner decision, 2026-12-27). Steps and progress: [roadmap/fase-2.md](roadmap/fase-2.md).
+
 - Basic web UI (SvelteKit `adapter-static` in `web/`, assets embedded in `rakitrad` with a strict CSP, TypeScript client from OpenAPI, web lint gate and axe): login with TOTP, server overview, apps, deployments (live build logs), domains and TLS, env and secrets, servers, DNS, audit log, settings (panel access), active sessions, and a "Source" link (AGPL section 13)
 - Podman and Docker drivers, Dockerfile, Compose
-- Phase 1 debts: Node apps on Alpine, and static sites on workers
 - Managed databases with S3 backups
 - Passkeys, API tokens, RBAC
 - Terminal UI

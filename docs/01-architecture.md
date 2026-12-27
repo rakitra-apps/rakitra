@@ -159,6 +159,6 @@ rakitra/
 
 The layout shows the planned structure. Some directories and crates appear only in the phase that needs them.
 
-**Main dependencies:** `tokio`, `axum`, `hyper`, `rustls`, `instant-acme`, `rusqlite` (bundled SQLite, [ADR 0003](adr/0003-rusqlite.md)), `argon2`, `totp-rs`, `webauthn-rs`, `openidconnect`, `clap`, `ratatui`, `bollard`, `gix` (git), `nftables` (JSON API), `tracing`, `rust-embed`, `utoipa`, `secrecy`, `thiserror`.
+**Main dependencies:** `tokio`, `axum`, `hyper`, `rustls`, `instant-acme`, `rusqlite` (bundled SQLite, [ADR 0003](adr/0003-rusqlite.md)), `argon2`, `totp-rs`, `webauthn-rs`, `openidconnect`, `clap`, `ratatui`, `gix` (git), `nftables` (JSON API), `tracing`, `rust-embed`, `utoipa`, `secrecy`, `thiserror`.
 
 Every new dependency must pass the rules in [dev/coding-standards](dev/coding-standards.md#dependencies).

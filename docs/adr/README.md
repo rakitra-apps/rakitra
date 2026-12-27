@@ -68,3 +68,4 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0042](0042-dns-01.md) | DNS-01: the `DnsProvider` trait, propagation check against authoritative name servers, and provider credentials | Accepted |
 | [0043](0043-app-cleanup-server.md) | Cleanup of deleted apps follows the server they ran on | Accepted |
 | [0044](0044-acme-consent-from-cli.md) | Turning ACME on from the CLI: the agreement is kept in the database | Accepted |
+| [0045](0045-container-runtime.md) | Container runtime: rootless Podman, Dockerfile, Compose and Docker | Accepted |

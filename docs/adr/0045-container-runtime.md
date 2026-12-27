@@ -1,0 +1,109 @@
+# 0045 · Container runtime: rootless Podman, Dockerfile, Compose and Docker
+
+- **Status**: Accepted
+- **Date**: 2026-12-27
+- **Proposed by**: Claude Code
+- **Approved by**: owner, 2026-12-27
+
+## Context
+
+Phase 2 adds containers next to the native runtime ([02-runtime](../02-runtime.md#containers-optional)): images from a registry, Dockerfile builds, Compose and Docker. The constraints are unchanged: a 1 vCPU / 512 MB server, an unprivileged control plane, a small root helper, one Linux user per app, and every tier 1 distribution.
+
+The owner approved four directions on 2026-12-27:
+
+1. Docker is driven by the helper running the `docker` command with fixed arguments from a typed spec, not through the Engine API with `bollard`.
+2. Compose files are read by Rakitra itself. Only a safe subset is accepted (`image`, `build`, `environment`, named volumes, `depends_on`, one public service) and every other key is refused.
+3. Images are always built with rootless Podman or Buildah, also on a server that runs apps with Docker.
+4. Order of work: Podman first, then Dockerfile builds, then Compose, then Docker.
+
+This ADR records what the approved directions leave open, based on measurements.
+
+## Measurements (2026-12-27)
+
+One run per distribution in a 1 vCPU / 512 MB KVM VM from the pinned images, with a `busybox httpd` container run as a system user without a login session. Each hardening directive was tried alone, then the passing ones together.
+
+| Distribution | Podman | `pasta` | `slirp4netns` |
+|---|---|---|---|
+| Ubuntu 22.04 | 3.4.4 | not packaged | works |
+| Debian 12 | 4.3.1 | not supported by this Podman | works |
+| Ubuntu 24.04 | 4.9.3 | works | works |
+| Debian 13 | 5.4.2 | works (default) | works |
+| Alpine 3.25 | 6.2.1 | works (default) | removed from Podman |
+
+Memory charged to the unit's cgroup, without the application's own working set:
+
+| Mode | Debian 12 | Ubuntu 22.04 | Ubuntu 24.04 | Debian 13 |
+|---|---|---|---|---|
+| `podman run` stays in the foreground, `slirp4netns` | 25 MiB | 37 MiB | 22 MiB | 23 MiB |
+| detached, `conmon` is the main process, `slirp4netns` | 8 MiB | 24 MiB | 4 MiB | 3 MiB |
+| detached, `pasta` | n/a | n/a | 30 MiB | 17 MiB |
+
+These are single samples. Shared pages may be charged elsewhere, so step 1.3 measures again with several containers. Memory was not measured on Alpine.
+
+Unit directives that stop rootless Podman on every distribution:
+
+- `NoNewPrivileges=yes`, `CapabilityBoundingSet=` (empty), `CapabilityBoundingSet=CAP_SETUID CAP_SETGID`: `newuidmap` cannot write the user namespace map.
+- `ProtectHome=yes` (hides `/run/user`), `PrivateDevices=yes` (hides `/dev/net/tun`), `ProtectKernelTunables=yes`, `ProtectKernelLogs=yes`, `ProtectHostname=yes`, `ProtectControlGroups=yes` with `--cgroups=split`, `RestrictNamespaces=yes`, `SystemCallFilter=@system-service`.
+
+Directives that work:
+
+| Directive | Debian 12 | Ubuntu 22.04 | Ubuntu 24.04 | Debian 13 |
+|---|---|---|---|---|
+| `PrivateTmp=yes` | yes | yes | yes | yes |
+| `RestrictNamespaces=user mnt pid net ipc uts cgroup` | yes | yes | yes | yes |
+| `ProtectSystem=strict` | no | no | yes | yes |
+| `ProtectKernelModules`, `ProtectClock`, `RestrictRealtime`, `LockPersonality`, `SystemCallArchitectures=native` | no | no | yes | yes |
+| `RestrictSUIDSGID=yes` | no | no | yes | no |
+| `SystemCallFilter=~@obsolete @raw-io @reboot @swap @clock @module @cpu-emulation @debug` | no | no | yes | yes |
+
+The likely reason for the split is that older systemd turns on `NoNewPrivileges` implicitly for several of these when `User=` is set. This was not verified.
+
+Also tested on Ubuntu 24.04 and Debian 13: `CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SYS_ADMIN CAP_DAC_OVERRIDE` and `DevicePolicy=closed` with `DeviceAllow=/dev/net/tun rw` work (the latter also with `slirp4netns` on Debian 12 and Ubuntu 22.04), and `ProtectControlGroups=yes` works with `--cgroups=disabled`.
+
+Other findings:
+
+- The container flags `--cap-drop=all --security-opt=no-new-privileges --read-only --tmpfs=/tmp --pids-limit=128 --init` worked in every successful run.
+- Without a stop timeout `systemctl stop` hangs, because the container's first process ignores SIGTERM.
+- With `--log-driver=journald`, the container's output is in the journal under the unit and its `RAKITRA_APP` field.
+- Debian 12 chose the `vfs` storage driver, which copies every layer in full.
+- `podman build` worked on all five distributions when run outside a unit. Builds inside the sandbox were not tested.
+- Alpine was not tested under a service manager. `rakitra-run` sets `no_new_privs`, so it cannot start a rootless container as it is today.
+
+## Options considered
+
+### A. Sandbox of a container unit
+
+1. **The strongest set each distribution accepts** (two profiles, chosen by systemd version). Pros: the secure default. Cons: two profiles to test.
+2. **One set that works everywhere** (`PrivateTmp`, the namespace list, the device list). Pros: simple. Cons: newer distributions get less than they could.
+
+### B. Network
+
+1. **`slirp4netns` where it exists, `pasta` otherwise.** Pros: the lowest memory. Cons: upstream is moving away from it, so this choice will be revisited.
+2. **`pasta` where it exists.** Pros: upstream default. Cons: 13 to 26 MiB more per instance in the measurements.
+3. **Host network.** Pros: no helper process. Cons: images that listen on port 80 cannot be remapped, and the container shares the host's loopback. Rejected.
+
+### C. Who composes the command
+
+The helper composes the unit and the whole `podman` command from a typed spec, as for native apps ([ADR 0010](0010-native-runtime-systemd.md)). Letting `rakitrad` pass arguments would let a compromised control plane run any container, so no other option is considered.
+
+## Decision
+
+**A1, B1, C**.
+
+- **One unit per instance**, `rakitra-<app>--<port>.service`, as for native apps. `User=rk-<app>`, `Delegate=yes`, `Type=forking` with `conmon`'s PID file, `TimeoutStopSec`, `podman run -d --rm --init --cgroup-manager=cgroupfs --cgroups=split --log-driver=journald`.
+- **Unit sandbox**: every directive of the table above that the server's systemd accepts, plus the device list and `CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SYS_ADMIN CAP_DAC_OVERRIDE`. That capability set worked on Debian 12, Ubuntu 24.04 and Debian 13 (Ubuntu 22.04 is checked in step 1.3). `CAP_SYS_ADMIN` is broad, so it limits less than it appears to. `ProtectControlGroups` stays off because `--cgroups=split` needs a writable cgroup tree.
+- **Ports**: published on `127.0.0.1` only, from the same 20000 to 29999 range. The container must not reach the host's loopback services. This is a test requirement of step 1.3, not yet verified.
+- **Container defaults** (only tried with `busybox`; many official images need the opt-outs): `--cap-drop=all`, `no-new-privileges`, a read only root with a `/tmp` tmpfs, a PID limit, and the app's memory and CPU limits on the unit. An app may turn off the read only root or ask for a capability from a fixed list (`CHOWN`, `SETGID`, `SETUID`, `NET_BIND_SERVICE`) in `rakitra.toml`. Both are shown in the panel and recorded in the audit log.
+- **User IDs**: the helper gives each `rk-<app>` its own range of 65,536 IDs in `/etc/subuid` and `/etc/subgid`. Ranges never overlap.
+- **Storage**: per app, under the app's data directory, with the `overlay` driver forced where the kernel allows it. Images are not shared between apps.
+- **Supported versions**: every tier 1 distribution, so Podman 3.4 is the oldest. Podman is installed only when the first container app needs it or when the admin asks for it at setup.
+
+## Consequences
+
+- **A container app has a weaker host sandbox than a native app.** Its unit cannot set `NoNewPrivileges`, so a process that escapes the container is `rk-<app>` and can still run set-user-ID programs on the host. What protects the host is the user namespace, the dropped capabilities and seccomp filter inside the container, and the unprivileged user. This is stated in [04-security](../04-security.md) and in the user documentation.
+- Each container instance costs memory on top of the app: roughly 3 to 30 MiB depending on distribution and network.
+- Removing an app must delete files owned by its sub user IDs, which needs a helper request of its own.
+- Alpine needs a container mode in `rakitra-run` or an OpenRC script of its own. It is designed in step 1.7 as an amendment to this ADR.
+- Compose and Docker get their own ADRs before their steps.
+- New IPC requests and unit rendering get fuzz targets, and the system tests gain a container scenario on every image.
+- Updated on acceptance: [02-runtime](../02-runtime.md), [04-security](../04-security.md), [09-platform-support](../09-platform-support.md), [01-architecture](../01-architecture.md).

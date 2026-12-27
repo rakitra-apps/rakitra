@@ -217,6 +217,12 @@ Rules checked at every start:
 
 Keep a copy of every key (not the `.cred` file, which opens only on that server) separate from database backups. If the raw copy has been deleted, `systemd-creds decrypt` on the same server can still extract it. Without the key, env vars, TOTP secrets, Git tokens, webhook secrets and certificate keys cannot be recovered. While any env var is sealed with a missing key, `rakitrad` refuses to start (for TOTP secrets, Git tokens, webhook secrets and certificate keys, see the exceptions above). There is no way yet to drop such env vars without the key.
 
+## Container apps
+
+Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md)). **A container app has a weaker host sandbox than a native app.** Its unit cannot set `NoNewPrivileges`, so a process that escapes the container runs as `rk-<app>` and can still run set-user-ID programs on the host. What protects the host is the user namespace, the dropped capabilities and seccomp filter inside the container, and the unprivileged user.
+
+By default a container has no capabilities and a read-only root filesystem. An app may turn the read-only root off or ask for a capability from a fixed list, and both are recorded in the audit log.
+
 ## Supply chain
 
 - Releases are signed and have SHA-256 checksums. The `release.yml` workflow builds static musl binaries from a tag on `main`, writes `SHA256SUMS`, then signs it with keyless cosign: the certificate names the workflow and tag that made it, so there is no private key to protect. To verify release `vX.Y.Z` (cosign 2.4 or newer):

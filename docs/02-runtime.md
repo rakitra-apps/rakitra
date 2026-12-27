@@ -86,9 +86,11 @@ A static site needs no process at all. The files are served directly by `rakitra
 
 ## Containers (optional)
 
-- **Rootless Podman** is recommended: no daemon and no root socket.
-- **Docker** is supported through its API (the `bollard` crate, compatible with the Podman API). Because access to the Docker socket is equivalent to root, `rakitrad` is **not** added to the `docker` group. Access goes through the helper with a filtered API (only the endpoints that are needed).
-- Supported: Dockerfile, images from a registry and Docker Compose.
+Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md), [work plan](roadmap/fase-2.md)).
+
+- **Rootless Podman** is recommended: no daemon and no root socket. Every instance is a systemd unit of its own that runs as the app's user, with ports published on `127.0.0.1` only. Networking uses `slirp4netns` where it exists and `pasta` otherwise.
+- **Docker** is supported through the `docker` command, which the helper runs with fixed arguments from a typed spec. Because access to the Docker socket is equivalent to root, `rakitrad` is **not** added to the `docker` group.
+- Supported: images from a registry, Dockerfile and a safe subset of Docker Compose (`image`, `build`, `environment`, named volumes, `depends_on`, one public service; other keys are refused). Images are always built with rootless Podman or Buildah, also on a server that runs apps with Docker.
 
 ## Hybrid
 
