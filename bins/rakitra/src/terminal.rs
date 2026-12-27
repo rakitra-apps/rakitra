@@ -87,7 +87,7 @@ pub(crate) fn terminal(
         let path = path(SERVER_CONTAINER_TERMINAL_PATH, &id)?
             .replacen("{engine}", engine, 1)
             .replacen("{name}", container, 1);
-        attached(client, &path).await
+        attached(client, &path, io::stdin().as_fd()).await
     })?;
     if !EXPECTED.contains(&reason.as_str()) {
         // The message is lost with the terminal otherwise.
@@ -102,31 +102,22 @@ fn size(fd: BorrowedFd<'_>) -> Option<(u16, u16)> {
     (size.ws_row > 0 && size.ws_col > 0).then_some((size.ws_row, size.ws_col))
 }
 
-/// Opens the terminal at `path` and joins it to this one until it ends, and
-/// returns why it did.
-async fn attached(client: &mut Client, path: &str) -> Result<String, Error> {
-    let stdin = io::stdin();
-    let now = size(stdin.as_fd());
+/// Opens the terminal at `path` and joins it to the one at `stdin` until it
+/// ends, and returns why it did.
+async fn attached(client: &mut Client, path: &str, stdin: BorrowedFd<'_>) -> Result<String, Error> {
+    let now = size(stdin);
     let path = match now {
         Some((rows, cols)) => format!("{path}?rows={rows}&cols={cols}"),
         None => path.to_owned(),
     };
     let terminal = client.terminal(&path).await?;
     // A copy of fd 0, not `io::stdin()`, whose lock the prompt holds.
-    let input = File::from(
-        stdin
-            .as_fd()
-            .try_clone_to_owned()
-            .map_err(Error::Terminal)?,
-    );
-    let _raw = Raw::new(stdin.as_fd()).map_err(Error::Terminal)?;
+    let input = File::from(stdin.try_clone_to_owned().map_err(Error::Terminal)?);
+    let _raw = Raw::new(stdin).map_err(Error::Terminal)?;
     let (typed, received) = mpsc::channel(4);
     // Not joined: it may be blocked reading, and the process ends soon.
     std::thread::spawn(move || read_typed(input, &typed));
-    join(terminal, received, &mut io::stdout(), now, || {
-        size(stdin.as_fd())
-    })
-    .await
+    join(terminal, received, &mut io::stdout(), now, || size(stdin)).await
 }
 
 /// Sends what `input` gives to `typed`, until either ends.
@@ -146,10 +137,31 @@ fn read_typed(mut input: impl Read, typed: &mpsc::Sender<Vec<u8>>) {
     }
 }
 
+/// The other end of a terminal: the shell inside the container.
+trait Shell {
+    async fn next(&mut self) -> Result<TerminalEvent, Error>;
+    async fn type_bytes(&mut self, typed: Vec<u8>) -> Result<(), Error>;
+    async fn resize(&mut self, rows: u16, cols: u16) -> Result<(), Error>;
+}
+
+impl Shell for Terminal {
+    async fn next(&mut self) -> Result<TerminalEvent, Error> {
+        Terminal::next(self).await
+    }
+
+    async fn type_bytes(&mut self, typed: Vec<u8>) -> Result<(), Error> {
+        Terminal::type_bytes(self, typed).await
+    }
+
+    async fn resize(&mut self, rows: u16, cols: u16) -> Result<(), Error> {
+        Terminal::resize(self, rows, cols).await
+    }
+}
+
 /// Carries what is typed to `terminal`, what it prints to `output`, and the
 /// size of the window when it changes.
 async fn join(
-    mut terminal: Terminal,
+    mut terminal: impl Shell,
     mut typed: mpsc::Receiver<Vec<u8>>,
     output: &mut dyn Write,
     mut known: Option<(u16, u16)>,
@@ -209,7 +221,12 @@ impl Drop for Raw<'_> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
     use super::*;
+    use crate::testing::{FakePrompt, Script, TOKEN, error, rakitra, rakitra_on_terminal};
 
     #[test]
     fn a_container_name_is_safe_in_a_path() {
@@ -230,5 +247,206 @@ mod tests {
 
         assert_eq!(received.try_recv().ok(), Some(b"ls\r".to_vec()));
         assert!(received.try_recv().is_err());
+    }
+
+    /// Gives each read its own outcome.
+    struct Reads(Vec<io::Result<&'static [u8]>>);
+
+    impl Read for Reads {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let mut bytes = self.0.pop().unwrap_or(Ok(b""))?;
+            bytes.read(buffer)
+        }
+    }
+
+    #[test]
+    fn an_interrupted_read_is_tried_again_and_a_broken_one_ends() {
+        let (typed, mut received) = mpsc::channel(4);
+        // Last first.
+        let reads = Reads(vec![
+            Ok(b"never"),
+            Err(io::ErrorKind::BrokenPipe.into()),
+            Ok(b"a"),
+            Err(io::ErrorKind::Interrupted.into()),
+        ]);
+
+        read_typed(reads, &typed);
+
+        assert_eq!(received.try_recv().ok(), Some(b"a".to_vec()));
+        assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn reading_stops_once_nobody_takes_what_is_typed() {
+        let (typed, received) = mpsc::channel(4);
+        drop(received);
+        let reads = Reads(vec![Ok(b"b"), Ok(b"a")]);
+
+        read_typed(reads, &typed);
+    }
+
+    /// A shell that plays its events and keeps what it was sent.
+    #[derive(Default)]
+    struct Played {
+        events: VecDeque<Result<TerminalEvent, Error>>,
+        /// How long it says nothing before its next event.
+        quiet: Duration,
+        /// Whether what is sent to it gets lost.
+        deaf: bool,
+        sent: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Played {
+        fn take(&self, sent: String) -> Result<(), Error> {
+            if self.deaf {
+                return Err(Error::Timeout);
+            }
+            self.sent.borrow_mut().push(sent);
+            Ok(())
+        }
+    }
+
+    impl Shell for Played {
+        async fn next(&mut self) -> Result<TerminalEvent, Error> {
+            tokio::time::sleep(self.quiet).await;
+            match self.events.pop_front() {
+                Some(event) => event,
+                None => std::future::pending().await,
+            }
+        }
+
+        async fn type_bytes(&mut self, typed: Vec<u8>) -> Result<(), Error> {
+            self.take(String::from_utf8_lossy(&typed).into_owned())
+        }
+
+        async fn resize(&mut self, rows: u16, cols: u16) -> Result<(), Error> {
+            self.take(format!("{rows}x{cols}"))
+        }
+    }
+
+    /// An output that takes nothing.
+    struct Full;
+
+    impl Write for Full {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn output(text: &'static str) -> Result<TerminalEvent, Error> {
+        Ok(TerminalEvent::Output(text.as_bytes().to_vec().into()))
+    }
+
+    #[tokio::test]
+    async fn output_is_written_and_a_new_size_is_sent_once() {
+        let sent = Rc::default();
+        let shell = Played {
+            events: [output("$ "), Ok(TerminalEvent::Ended("bye".to_owned()))].into(),
+            quiet: Duration::from_millis(20),
+            sent: Rc::clone(&sent),
+            ..Played::default()
+        };
+        let (_typed, received) = mpsc::channel(4);
+        let mut written = Vec::new();
+
+        let reason = join(shell, received, &mut written, None, || Some((40, 100))).await;
+
+        assert_eq!(reason.unwrap(), "bye");
+        assert_eq!(written, b"$ ");
+        assert_eq!(*sent.borrow(), ["40x100"]);
+    }
+
+    #[tokio::test]
+    async fn what_is_typed_goes_to_the_shell_until_the_input_ends() {
+        let sent = Rc::default();
+        let shell = Played {
+            sent: Rc::clone(&sent),
+            ..Played::default()
+        };
+        let (typed, received) = mpsc::channel(4);
+        typed.send(b"ls".to_vec()).await.unwrap();
+        drop(typed);
+
+        let reason = join(shell, received, &mut Vec::new(), None, || None).await;
+
+        assert_eq!(reason.unwrap(), "");
+        assert_eq!(*sent.borrow(), ["ls"]);
+    }
+
+    #[tokio::test]
+    async fn a_broken_terminal_ends_with_its_error() {
+        let deaf = || Played {
+            deaf: true,
+            quiet: Duration::from_millis(20),
+            ..Played::default()
+        };
+        let (typed, received) = mpsc::channel(4);
+        typed.send(b"a".to_vec()).await.unwrap();
+        let typing = join(deaf(), received, &mut Vec::new(), None, || None).await;
+        assert!(typing.is_err());
+
+        let (_typed, received) = mpsc::channel(4);
+        let resizing = join(deaf(), received, &mut Vec::new(), None, || Some((1, 1))).await;
+        assert!(resizing.is_err());
+
+        for event in [output("x"), Err(Error::Timeout)] {
+            let shell = Played {
+                events: [event].into(),
+                ..Played::default()
+            };
+            let (_typed, received) = mpsc::channel(4);
+            assert!(
+                join(shell, received, &mut Full, None, || None)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_no_terminal_has_no_size_and_takes_no_raw_mode() {
+        let file = File::open("/dev/null").unwrap();
+
+        assert_eq!(size(file.as_fd()), None);
+        assert!(Raw::new(file.as_fd()).is_err());
+    }
+
+    #[test]
+    fn the_command_needs_a_terminal_and_says_what_refused_it() {
+        let servers = r#"{"servers":[{"id":"0190b0e0-0000-7000-8000-000000000002","name":"web1","role":"main","created_at_unix_ms":0,"certificate_expires_at_unix_ms":null,"token_expires_at_unix_ms":null}]}"#;
+        let args = ["terminal", "web1", "docker", "db"];
+        let script = Script::new(&[]);
+        script.keep(TOKEN);
+        let mut prompt = FakePrompt::lines(&[]);
+
+        let piped = rakitra(&args, &script.context, None, Some(&mut prompt));
+        assert!(
+            piped.stderr.contains("needs a terminal"),
+            "{}",
+            piped.stderr
+        );
+        let unasked = rakitra_on_terminal(&args, &script.context, None, None);
+        assert!(
+            unasked.stderr.contains("needs a terminal"),
+            "{}",
+            unasked.stderr
+        );
+        assert!(script.seen().is_empty());
+
+        let refused = error("management_off");
+        let script = Script::new(&[("200 OK", servers), ("409 Conflict", &refused)]);
+        script.keep(TOKEN);
+        let out = rakitra_on_terminal(&args, &script.context, None, Some(&mut prompt));
+        assert!(out.stderr.contains("management_off said"), "{}", out.stderr);
+        let seen = script.seen();
+        assert!(
+            seen[1].head.contains("/containers/docker/db/terminal"),
+            "{}",
+            seen[1].head
+        );
     }
 }

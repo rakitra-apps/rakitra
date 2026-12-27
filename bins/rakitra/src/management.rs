@@ -38,6 +38,17 @@ pub(crate) fn server_management(
     options: &Options,
     matches: &ArgMatches,
 ) -> Result<Vec<u8>, Failure> {
+    let root = rustix::process::geteuid().is_root();
+    run(options, matches, Path::new(LEVEL_FILE), root)
+}
+
+/// The command on the level file at `path`; only `root` changes it.
+fn run(
+    options: &Options,
+    matches: &ArgMatches,
+    path: &Path,
+    root: bool,
+) -> Result<Vec<u8>, Failure> {
     if options
         .remote
         .as_deref()
@@ -52,7 +63,6 @@ pub(crate) fn server_management(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(u64::MAX, |age| age.as_secs());
-    let path = Path::new(LEVEL_FILE);
     let Some(level) = level else {
         if duration.is_some() {
             return Err(usage("--for goes with `full`".to_owned()));
@@ -60,7 +70,7 @@ pub(crate) fn server_management(
         return Ok(shown(read(path).at(now), now, options.json));
     };
     let state = wanted(level, duration.map(String::as_str), now)?;
-    if !rustix::process::geteuid().is_root() {
+    if !root {
         return Err(usage(
             "setting the level takes root: run it with sudo".to_owned(),
         ));
@@ -177,6 +187,49 @@ fn shown(state: ManagementState, now: u64, json: bool) -> Vec<u8> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    fn ran(args: &[&str], remote: Option<&str>, path: &Path, root: bool) -> Result<String, String> {
+        let options = Options {
+            json: false,
+            no_input: false,
+            remote: remote.map(str::to_owned),
+        };
+        let matches = command()
+            .try_get_matches_from([&["server-management"], args].concat())
+            .unwrap();
+        run(&options, &matches, path, root)
+            .map(|out| String::from_utf8(out).unwrap())
+            .map_err(|failure| failure.message)
+    }
+
+    #[test]
+    fn root_sets_the_level_and_anyone_reads_it() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let path = dir.path().join("server-management");
+
+        assert_eq!(ran(&[], None, &path, false).unwrap(), "off\n");
+        assert_eq!(ran(&["view"], None, &path, true).unwrap(), "view\n");
+        assert_eq!(ran(&[], Some(LOCAL), &path, false).unwrap(), "view\n");
+        let full = ran(&["full", "--for", "2m"], None, &path, true).unwrap();
+        assert_eq!(full, "full (ends in 2 min)\n");
+    }
+
+    #[test]
+    fn the_command_refuses_what_it_cannot_do_here() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let path = dir.path().join("server-management");
+        let refused =
+            |args: &[&str], remote, path: &Path, root| ran(args, remote, path, root).unwrap_err();
+
+        assert!(refused(&[], Some("web1"), &path, true).contains("log in there"));
+        assert!(refused(&["--for", "1h"], None, &path, true).contains("full"));
+        assert!(refused(&["view"], None, &path, false).contains("sudo"));
+        assert!(refused(&["full", "--for", "x"], None, &path, true).contains("30m"));
+        // A directory where the file belongs cannot be replaced.
+        assert!(refused(&["view"], None, dir.path(), true).starts_with("cannot write"));
+        assert!(refused(&["view"], None, Path::new("/"), true).starts_with("cannot write"));
+        assert!(!path.exists());
+    }
 
     #[test]
     fn a_duration_is_digits_and_a_unit() {

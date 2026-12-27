@@ -503,3 +503,32 @@ fn control_c_stops_waiting_and_other_keys_are_kept() {
     assert_eq!(done.unwrap(), None);
     assert_eq!(typed.len(), 1);
 }
+
+#[test]
+fn the_command_fails_before_it_takes_the_screen() {
+    let script = Script::new(&[]);
+    script.keep(TOKEN);
+    let mut prompt = FakePrompt::lines(&[]);
+    let context = &script.context;
+    let out = rakitra(&["tui"], context, None, Some(&mut prompt));
+    assert!(out.stderr.contains("needs a terminal"), "{}", out.stderr);
+    let out = rakitra_on_terminal(&["tui"], context, None, None);
+    assert!(out.stderr.contains("needs a terminal"), "{}", out.stderr);
+    let json = ["--json", "tui"];
+    let out = rakitra_on_terminal(&json, context, None, Some(&mut prompt));
+    assert!(out.stderr.contains("no --json"), "{}", out.stderr);
+    assert!(script.seen().is_empty());
+
+    // The first load is refused, so the terminal is never touched.
+    for (status, code) in [
+        ("401 Unauthorized", "unauthenticated"),
+        ("500 Internal Server Error", "internal_error"),
+    ] {
+        let refused = error(code);
+        let script = Script::new(&[(status, &refused)]);
+        script.keep(TOKEN);
+        let out = rakitra_on_terminal(&["tui"], &script.context, None, Some(&mut prompt));
+        assert_ne!(out.code, 0);
+        assert!(out.stderr.contains(code), "{}", out.stderr);
+    }
+}
