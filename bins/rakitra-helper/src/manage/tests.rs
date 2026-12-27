@@ -926,3 +926,175 @@ async fn an_engine_command_that_fails_is_never_reported_as_done() {
         }
     }
 }
+
+fn create_pod(spec: &Value, ceiling: ManagementLevel) -> HelperRequest {
+    HelperRequest::CreatePod {
+        spec: serde_json::from_value(spec.clone()).unwrap(),
+        ceiling,
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_created_through_a_way_in_that_only_views() {
+    for request in [
+        create(spec(|_| {}), ManagementLevel::View),
+        create_pod(&json!({"name": "web"}), ManagementLevel::View),
+    ] {
+        let fixture = full();
+        assert_eq!(
+            fixture.ask(request).await,
+            refused(HelperFailure::LevelTooLow)
+        );
+        assert_eq!(fixture.system.runner.lines().len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn every_choice_of_a_spec_reaches_the_engine() {
+    for (restart, flag) in [
+        ("no", "--restart=no"),
+        ("on_failure", "--restart=on-failure"),
+        ("unless_stopped", "--restart=unless-stopped"),
+        ("always", "--restart=always"),
+    ] {
+        let mut fixture = full();
+        fixture.system.init = crate::manager::Init::OpenRc;
+        let spec = spec(|spec| {
+            spec.restart = serde_json::from_value(json!(restart)).unwrap();
+            spec.ports = serde_json::from_value(
+                json!([{"address": "::1", "host": 53, "container": 53, "protocol": "udp"}]),
+            )
+            .unwrap();
+            spec.volumes = serde_json::from_value(
+                json!([{"source": "data", "target": "/data", "read_only": true}]),
+            )
+            .unwrap();
+            spec.memory_mib = Some(64);
+            spec.items =
+                serde_json::from_value(json!([{"kind": "secret", "name": "key"}])).unwrap();
+        });
+        assert_eq!(make(&fixture, spec, plain("created")).await, created());
+        assert!(ran(&fixture, flag), "{flag}");
+        assert!(ran(&fixture, "--publish=[::1]:53:53/udp"));
+        assert!(ran(&fixture, "--volume=data:/data:ro"));
+        assert!(ran(&fixture, "--memory=64m"));
+        assert!(ran(&fixture, "destination=/run/secrets/key,readonly"));
+        // Only systemd takes the logs into its journal.
+        assert!(!ran(&fixture, "--log-driver"));
+    }
+}
+
+#[tokio::test]
+async fn an_image_the_server_lacks_is_pulled_first() {
+    let fixture = full();
+    fixture.system.runner.fail_next("image inspect", Some(1));
+    assert_eq!(
+        make(&fixture, spec(|_| {}), plain("created")).await,
+        created()
+    );
+    assert!(ran(&fixture, "pull docker.io/library/nginx:1.27"));
+}
+
+#[tokio::test]
+async fn what_fails_while_creating_leaves_nothing_behind() {
+    let fixture = full();
+    let items = fixture.system.paths.items.join("web/secrets");
+    std::fs::create_dir_all(&items).unwrap();
+    fixture.system.runner.fail_next(" create --name=", Some(1));
+    let answer = make(&fixture, spec(|_| {}), plain("created")).await;
+    assert_eq!(answer, refused(HelperFailure::CommandFailed));
+    assert!(!fixture.system.paths.items.join("web").exists());
+
+    let fixture = full();
+    fixture.system.runner.fail_next("start abc123", Some(1));
+    let answer = make(&fixture, spec(|_| {}), plain("created")).await;
+    assert_eq!(answer, refused(HelperFailure::CommandFailed));
+    assert!(ran(&fixture, "rm --force abc123"));
+}
+
+fn made_pod(members: &[&str]) -> String {
+    let members: Vec<Value> = members.iter().map(|id| json!({"Id": id})).collect();
+    json!({"Name": "web", "Id": "p1", "Containers": members}).to_string()
+}
+
+#[tokio::test]
+async fn a_pod_is_made_with_its_ports_and_network() {
+    for level in ["manage\n", "full"] {
+        let fixture = if level == "full" {
+            full()
+        } else {
+            ready(level)
+        };
+        let runner = &fixture.system.runner;
+        runner.print_next("pod inspect", made_pod(&["abc123"]));
+        runner.print_next("container inspect", plain("created"));
+        let spec = json!({
+            "name": "web",
+            "network": "shop",
+            "ports": [{"host": 8080, "container": 80}],
+        });
+        let answer = fixture.ask(create_pod(&spec, ManagementLevel::Full)).await;
+        assert_eq!(
+            answer,
+            HelperResponse::Created {
+                id: "p1".to_owned()
+            }
+        );
+        assert!(ran(&fixture, "pod create --name=web"));
+        assert!(ran(
+            &fixture,
+            "--network=shop --publish=127.0.0.1:8080:80/tcp"
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_pod_that_reaches_the_host_is_not_left_behind() {
+    let open =
+        json!({"name": "web", "ports": [{"address": "0.0.0.0", "host": 80, "container": 80}]});
+    let fixture = ready("manage\n");
+    let answer = fixture.ask(create_pod(&open, ManagementLevel::Full)).await;
+    assert_eq!(answer, refused(HelperFailure::ReachesHost));
+    assert_eq!(fixture.system.runner.lines().len(), 0);
+
+    let host = json!({"NetworkMode": "host"});
+    let fixture = ready("manage\n");
+    let runner = &fixture.system.runner;
+    runner.print_next("pod inspect", made_pod(&["abc123"]));
+    runner.print_next(
+        "container inspect",
+        inspected("/web", "created", &host, &json!({})),
+    );
+    let spec = json!({"name": "web"});
+    let answer = fixture.ask(create_pod(&spec, ManagementLevel::Full)).await;
+    assert_eq!(answer, refused(HelperFailure::ReachesHost));
+    assert!(ran(&fixture, "pod rm --force p1"));
+}
+
+#[tokio::test]
+async fn a_container_joins_a_pod_only_when_the_pod_keeps_to_itself() {
+    let join = |spec: &mut ContainerSpec| spec.pod = Some("web".parse().unwrap());
+    let host = json!({"NetworkMode": "host"});
+    for (made, expected) in [
+        (
+            inspected("/other", "running", &host, &json!({})),
+            refused(HelperFailure::ReachesHost),
+        ),
+        (plain("running"), created()),
+    ] {
+        let fixture = ready("manage\n");
+        let request = HelperRequest::CreateContainer {
+            engine: Engine::Podman,
+            spec: Box::new(spec(join)),
+            ceiling: ManagementLevel::Full,
+        };
+        let runner = &fixture.system.runner;
+        runner.print_next("pod inspect", made_pod(&["abc123"]));
+        runner.print_next("container inspect", made);
+        // The second run looks for a container of the new name.
+        runner.fail_after("container inspect", 1, Some(1));
+        runner.print_next("container inspect", "");
+        runner.print_next("container inspect", plain("created"));
+        assert_eq!(fixture.ask(request).await, expected);
+    }
+}
