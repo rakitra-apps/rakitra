@@ -27,7 +27,7 @@ A server without Docker or Podman reports that engine as absent. Rakitra install
 
 Each operation is its own helper request with validated types and a fuzz target. There is no request that carries arguments for the engine.
 
-- **Inventory** (`view`): containers, pods, images, volumes, networks, disk use. A list is paged by 100, because an IPC frame holds at most 1 MiB.
+- **Inventory** (`view`): containers, pods, images, volumes, networks, disk use. A list is paged by at most 100 entries and 48 KiB, because a frame of the helper holds 64 KiB. Docker is listed with `--format` templates and Podman as JSON. The containers of one app's rootless Podman are listed on `systemd` servers only.
 - **Inspect and stats** (`view`): chosen fields only. Environment values are never part of the answer.
 - **Containers and pods** (`manage`): create from a typed spec, start, stop, restart, remove, logs (the last lines, asked again to follow).
 - **Images** (`manage`): pull, build, tag, push, remove, prune. A build takes an uploaded archive or a Git source, as app builds do.
@@ -36,7 +36,7 @@ Each operation is its own helper request with validated types and a fuzz target.
 - **Secrets, configs and stacks** (`manage`): Podman secrets; Compose stacks checked with the subset parser and the refusals of ADR 0048. Docker secrets and configs exist only in Swarm and need `full`.
 - **Swarm** and **native services** (`full`): decided in their own records, in 3.8 and 3.9.
 
-The level is stored in `/etc/rakitra/server-management` (root, `0644`), with the time `full` ends. `rakitra server-management <level>` writes it directly and works only as root, on the main server and on a worker. Workers receive the same requests over the worker channel and apply their own level.
+The level is stored in `/etc/rakitra/server-management` (root, `0644`), with the time `full` ends. `rakitra server-management <level>` writes it directly and works only as root, on the main server and on a worker. `sudo` records the command in the server's authentication log; a change through the API, refused ones included, is in Rakitra's audit log. Workers receive the same requests over the worker channel and apply their own level.
 
 ### Terminal
 

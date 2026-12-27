@@ -77,6 +77,8 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | GET | `/v1/projects/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/projects/{id}/environments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/servers` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/inventory` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/management` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/session` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/users` | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok |
 | GET | `/v1/version` | ok | ok | ok | ok | ok | ok | ok | ok |
@@ -111,4 +113,5 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | PUT | `/v1/host/acme` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/panel/domain` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/panel/mode` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
+| PUT | `/v1/servers/{id}/management` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | PUT | `/v1/users/{id}/password` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |

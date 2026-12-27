@@ -12,13 +12,13 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::fleet::Fleet;
+use crate::fleet::{CallError, Fleet};
 use crate::proxy_routes::RoutesChanged;
 use anyhow::Context as _;
 use rakitra_build::{CopyLimits, Toolchain, Toolchains};
 use rakitra_core::{
     AppId, AppName, AppPort, ContainerEngine, DeploymentId, HealthPath, ImageDigest, ImageRef,
-    LogCursor, LogLines, ReleaseId, ReleasePath, ServerId,
+    LogCursor, LogLines, ReleaseId, ReleasePath, ServerId, ServerName,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{
@@ -28,7 +28,8 @@ use rakitra_db::{
 };
 use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, ContainerUnitSpec, FetchSpec, GitAuth,
-    HelperFailure, ImageBuild, ImageKeep, Program, SiteKeep, UnitSpec,
+    HelperFailure, HelperRequest, HelperResponse, ImageBuild, ImageKeep, Program, SiteKeep,
+    UnitSpec,
 };
 use rakitra_ipc::network::Network;
 use rakitra_runtime::{
@@ -425,6 +426,24 @@ impl Deploys {
         let engine = self.engine.as_ref()?;
         let seat = engine.seat_named(app).await;
         Some(seat.logs(app, after, max).await)
+    }
+
+    /// Asks the helper of the worker `name`. `Away` without a channel to
+    /// workers.
+    pub(crate) async fn ask_worker(
+        &self,
+        name: &ServerName,
+        request: HelperRequest,
+        timeout: Duration,
+    ) -> Result<HelperResponse, CallError> {
+        let fleet = self
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.fleet.as_ref());
+        match fleet {
+            Some(fleet) => fleet.ask(name, request, timeout).await,
+            None => Err(CallError::Away),
+        }
     }
 
     /// The fake runtime of an engine [`Self::with_fake_engine`] made.

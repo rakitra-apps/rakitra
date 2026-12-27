@@ -5765,6 +5765,337 @@
         ]
       }
     },
+    "/v1/servers/{id}/inventory": {
+      "get": {
+        "summary": "One page of what an engine of the server holds, from the level `view` up",
+        "operationId": "server_inventory",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "`docker`, `podman` (of root) or `app`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app",
+            "in": "query",
+            "description": "The app, with `source=app` only",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`containers`, `pods`, `images`, `volumes`, `networks` or `disk_use`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Where the page starts, from a `next`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InventoryList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level of the server is `off`, or the engine is not installed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/servers/{id}/management": {
+      "get": {
+        "summary": "How far the server may be managed",
+        "operationId": "server_management",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The level",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The helper of the server is not installed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Lowers the level of the server. Raising it takes root on the server",
+        "operationId": "lower_server_management",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The level",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level asked for is above the current one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/session": {
       "get": {
         "summary": "The request's session",
@@ -7636,6 +7967,263 @@
           "ok"
         ]
       },
+      "InventoryEntry": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A container.",
+            "required": [
+              "id",
+              "name",
+              "image",
+              "state",
+              "status",
+              "ports",
+              "rakitra",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Its ID."
+              },
+              "image": {
+                "type": "string",
+                "description": "The image it runs."
+              },
+              "name": {
+                "type": "string",
+                "description": "Its name."
+              },
+              "ports": {
+                "type": "string",
+                "description": "Its published ports."
+              },
+              "rakitra": {
+                "type": "boolean",
+                "description": "Whether Rakitra made it for an app, which makes it read only."
+              },
+              "state": {
+                "type": "string",
+                "description": "Its state, such as `running`."
+              },
+              "status": {
+                "type": "string",
+                "description": "The engine's words about it."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "container"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A pod.",
+            "required": [
+              "id",
+              "name",
+              "status",
+              "containers",
+              "type"
+            ],
+            "properties": {
+              "containers": {
+                "type": "integer",
+                "format": "int32",
+                "description": "How many containers it has.",
+                "minimum": 0
+              },
+              "id": {
+                "type": "string",
+                "description": "Its ID."
+              },
+              "name": {
+                "type": "string",
+                "description": "Its name."
+              },
+              "status": {
+                "type": "string",
+                "description": "Its state."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "pod"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An image, once for each of its names.",
+            "required": [
+              "id",
+              "name",
+              "size",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Its ID."
+              },
+              "name": {
+                "type": "string",
+                "description": "Its name with tag, or `<none>`."
+              },
+              "size": {
+                "type": "string",
+                "description": "Its size, as text."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "image"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A volume.",
+            "required": [
+              "name",
+              "driver",
+              "rakitra",
+              "type"
+            ],
+            "properties": {
+              "driver": {
+                "type": "string",
+                "description": "Its driver."
+              },
+              "name": {
+                "type": "string",
+                "description": "Its name."
+              },
+              "rakitra": {
+                "type": "boolean",
+                "description": "Whether Rakitra made it for an app."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "volume"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A network.",
+            "required": [
+              "id",
+              "name",
+              "driver",
+              "rakitra",
+              "type"
+            ],
+            "properties": {
+              "driver": {
+                "type": "string",
+                "description": "Its driver."
+              },
+              "id": {
+                "type": "string",
+                "description": "Its ID, when the engine gives one."
+              },
+              "name": {
+                "type": "string",
+                "description": "Its name."
+              },
+              "rakitra": {
+                "type": "boolean",
+                "description": "Whether Rakitra made it for an app."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "network"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The disk one kind of resource uses.",
+            "required": [
+              "kind",
+              "total",
+              "active",
+              "size",
+              "reclaimable",
+              "type"
+            ],
+            "properties": {
+              "active": {
+                "type": "integer",
+                "format": "int64",
+                "description": "How many are in use.",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "description": "The kind, such as `Images`."
+              },
+              "reclaimable": {
+                "type": "string",
+                "description": "What pruning would free, as text."
+              },
+              "size": {
+                "type": "string",
+                "description": "Their size, as text."
+              },
+              "total": {
+                "type": "integer",
+                "format": "int64",
+                "description": "How many there are.",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "disk_use"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One entry of a list."
+      },
+      "InventoryList": {
+        "type": "object",
+        "description": "The answer of `GET /v1/servers/{id}/inventory`.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InventoryEntry"
+            },
+            "description": "The entries of this page."
+          },
+          "next": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The `offset` of the next page, when there is one.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "JoinRequest": {
         "type": "object",
         "description": "The body of `POST /v1/agent/join`.",
@@ -7739,6 +8327,52 @@
             "description": "The entries, oldest first."
           }
         }
+      },
+      "ManagementInfo": {
+        "type": "object",
+        "description": "The answer of `GET` and `PUT` on the level of a server.",
+        "required": [
+          "level"
+        ],
+        "properties": {
+          "full_until_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When `full` ends, in Unix milliseconds."
+          },
+          "level": {
+            "$ref": "#/components/schemas/ManagementLevelName",
+            "description": "The level now."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ManagementLevelName": {
+        "type": "string",
+        "description": "How far a server may be managed. Each level holds the ones before it.",
+        "enum": [
+          "off",
+          "view",
+          "manage",
+          "full"
+        ]
+      },
+      "ManagementRequest": {
+        "type": "object",
+        "description": "The body of `PUT /v1/servers/{id}/management`.",
+        "required": [
+          "level"
+        ],
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/ManagementLevelName",
+            "description": "The new level. It may not be above the current one: only root on the\nserver raises it, with `rakitra server-management`."
+          }
+        },
+        "additionalProperties": false
       },
       "NewAppRequest": {
         "type": "object",

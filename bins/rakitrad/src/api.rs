@@ -67,6 +67,7 @@ mod matrix;
 mod panel;
 mod panel_mode;
 mod places;
+mod server_management;
 mod servers;
 mod session;
 mod users;
@@ -95,8 +96,9 @@ use rakitra_api::{
     HOST_FIREWALL_PATH, HOST_HARDEN_PATH, Health, JSON, MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES,
     PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PASSWORD_PATH,
     PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH,
-    SERVER_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH,
-    USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
+    SERVER_INVENTORY_PATH, SERVER_MANAGEMENT_PATH, SERVER_PATH, SERVERS_PATH, SESSION_PATH,
+    TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH,
+    USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -360,6 +362,11 @@ fn workload_routes() -> Router<App> {
             get(workloads::servers).post(workloads::add_server),
         )
         .route(SERVER_PATH, delete(workloads::remove_server))
+        .route(
+            SERVER_MANAGEMENT_PATH,
+            get(server_management::level).put(server_management::lower),
+        )
+        .route(SERVER_INVENTORY_PATH, get(server_management::inventory))
         .route(
             DNS_PROVIDERS_PATH,
             get(dns_providers::list).post(dns_providers::add),

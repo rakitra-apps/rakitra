@@ -110,7 +110,7 @@ async fn mark<R>(system: &System<R>, app: &AppName) -> Result<(), Failure> {
     blocking(move || write_atomic(&dir, &name, b"", 0o600)).await
 }
 
-fn docker<I, S>(args: I) -> SystemCommand
+pub(crate) fn docker<I, S>(args: I) -> SystemCommand
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,

@@ -34,6 +34,7 @@ pub mod fuzzing;
 mod git_auth;
 mod hardening;
 mod image_build;
+mod inventory;
 mod job;
 mod logs;
 mod manager;

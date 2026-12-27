@@ -29,6 +29,7 @@ mod hooks;
 mod host;
 mod logs;
 mod panel;
+mod server_management;
 mod servers;
 mod workloads;
 
@@ -81,6 +82,10 @@ pub use logs::{
 pub use panel::{
     PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PanelDomain,
     PanelDomainRequest, PanelMode, PanelModeRequest, PanelPending, PanelStatus,
+};
+pub use server_management::{
+    InventoryEntry, InventoryList, ManagementInfo, ManagementLevelName, ManagementRequest,
+    SERVER_INVENTORY_PATH, SERVER_MANAGEMENT_PATH,
 };
 pub use servers::{
     AGENT_JOIN_PATH, JoinRequest, JoinResponse, NewServerRequest, SERVER_PATH, WorkerInvite,
@@ -1002,6 +1007,11 @@ impl ErrorCode {
     StrictRequest,
     ServerInfo,
     ServerRole,
+    ManagementLevelName,
+    ManagementInfo,
+    ManagementRequest,
+    InventoryList,
+    InventoryEntry,
     Servers,
     NewServerRequest,
     DnsProviderInfo,
@@ -1098,11 +1108,11 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    dns::add_paths(servers::add_paths(host::add_paths(logs::add_paths(
-        panel::add_paths(hooks::add_paths(deployments::add_paths(audit::add_paths(
-            app_config::add_paths(connections::add_paths(
+    server_management::add_paths(dns::add_paths(servers::add_paths(host::add_paths(
+        logs::add_paths(panel::add_paths(hooks::add_paths(deployments::add_paths(
+            audit::add_paths(app_config::add_paths(connections::add_paths(
                 workloads::add_paths(account_paths()),
-            )),
+            ))),
         )))),
     ))))
     .build()

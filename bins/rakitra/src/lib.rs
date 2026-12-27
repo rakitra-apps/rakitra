@@ -33,6 +33,7 @@ mod domains;
 pub mod framing;
 mod join;
 mod logs;
+mod management;
 mod pack;
 mod panel;
 pub mod prompt;
@@ -311,6 +312,7 @@ where
         Some(("acme", sub)) => acme::acme(context, &options, sub, &mut io),
         Some(("panel", sub)) => panel::panel(context, &options, sub, &mut io),
         Some(("setup", sub)) => setup::setup(context, &options, sub, &mut io),
+        Some(("server-management", sub)) => management::server_management(&options, sub),
         Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
         Some(("session", sub)) => account::session(context, &options, sub, &mut io),
@@ -375,6 +377,7 @@ fn command() -> Command {
         .subcommand(server::command())
         .subcommand(join::command())
         .subcommand(setup::command())
+        .subcommand(management::command())
         .subcommand(users::command())
         .subcommand(account::session_command())
         .subcommand(account::audit_command())

@@ -754,46 +754,15 @@ impl<'a, R: Runner> Podman<'a, R> {
             )
             .await;
         }
-        let user = user_name(self.app);
-        let mut words: Vec<String> = [
-            "--quiet",
-            "--wait",
-            "--collect",
-            "--pipe",
-            "--no-ask-password",
-            "--service-type=exec",
-        ]
-        .iter()
-        .map(|word| (*word).to_owned())
-        .collect();
-        words.push(format!("--unit={}", build::unit_name(self.app)));
-        let mut properties = vec![
-            format!("User={user}"),
-            format!("Group={user}"),
-            "Delegate=yes".to_owned(),
-            format!("MemoryMax={memory}"),
-            "MemorySwapMax=0".to_owned(),
-            format!("TasksMax={TASKS_MAX}"),
-            format!("RuntimeMaxSec={}", limit.as_secs()),
-            format!("TimeoutStopSec={STOP_TIMEOUT_SEC}"),
-            format!("WorkingDirectory={}", self.places.base.display()),
-        ];
-        properties.extend(
-            self.places
-                .environment()
-                .map(|pair| format!("Environment={pair}")),
-        );
-        properties.extend(self.places.sandbox(self.version));
-        words.extend(
-            properties
-                .into_iter()
-                .map(|property| format!("--property={property}")),
-        );
-        words.push("--".to_owned());
-        words.push(PODMAN.to_owned());
-        words.extend(self.places.podman_options());
-        words.extend(args.iter().map(|arg| (*arg).to_owned()));
-        Ok(SystemCommand::new(SYSTEMD_RUN, words).with_timeout(limit.saturating_add(GRACE)))
+        Ok(transient(
+            &user_name(self.app),
+            &self.places,
+            self.version,
+            &build::unit_name(self.app),
+            args,
+            memory,
+            limit,
+        ))
     }
 
     /// Kills what a run left behind. A transient unit does that by itself.
@@ -817,6 +786,57 @@ impl<'a, R: Runner> Podman<'a, R> {
         self.finish().await?;
         lines
     }
+}
+
+/// The transient unit that runs `podman` with `args` as `user`.
+pub(crate) fn transient(
+    user: &str,
+    places: &Places,
+    version: u32,
+    unit: &str,
+    args: &[&str],
+    memory: u64,
+    limit: Duration,
+) -> SystemCommand {
+    let mut words: Vec<String> = [
+        "--quiet",
+        "--wait",
+        "--collect",
+        "--pipe",
+        "--no-ask-password",
+        "--service-type=exec",
+    ]
+    .iter()
+    .map(|word| (*word).to_owned())
+    .collect();
+    words.push(format!("--unit={unit}"));
+    let mut properties = vec![
+        format!("User={user}"),
+        format!("Group={user}"),
+        "Delegate=yes".to_owned(),
+        format!("MemoryMax={memory}"),
+        "MemorySwapMax=0".to_owned(),
+        format!("TasksMax={TASKS_MAX}"),
+        format!("RuntimeMaxSec={}", limit.as_secs()),
+        format!("TimeoutStopSec={STOP_TIMEOUT_SEC}"),
+        format!("WorkingDirectory={}", places.base.display()),
+    ];
+    properties.extend(
+        places
+            .environment()
+            .map(|pair| format!("Environment={pair}")),
+    );
+    properties.extend(places.sandbox(version));
+    words.extend(
+        properties
+            .into_iter()
+            .map(|property| format!("--property={property}")),
+    );
+    words.push("--".to_owned());
+    words.push(PODMAN.to_owned());
+    words.extend(places.podman_options());
+    words.extend(args.iter().map(|arg| (*arg).to_owned()));
+    SystemCommand::new(SYSTEMD_RUN, words).with_timeout(limit.saturating_add(GRACE))
 }
 
 /// Downloads `image` into the app's storage, using at most `memory`, and

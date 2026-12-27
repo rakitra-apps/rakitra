@@ -10,7 +10,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use rakitra_core::AppName;
+use rakitra_core::{AppName, LEVEL_FILE};
 use rakitra_ipc::PROTOCOL_VERSION;
 use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
 use tracing::warn;
@@ -21,8 +21,8 @@ use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
 use crate::runner::{DOCKER, PODMAN, RunError, Runner};
 use crate::{
-    build, containers, env_file, fetch, git_auth, image_build, logs, openrc, site, subids, unit,
-    users,
+    build, containers, env_file, fetch, git_auth, image_build, inventory, logs, openrc, site,
+    subids, unit, users,
 };
 
 /// Where the helper reads and writes.
@@ -83,6 +83,8 @@ pub(crate) struct Paths {
     pub(crate) docker: PathBuf,
     /// Where the runtime state of container apps lives, made by systemd.
     pub(crate) container_run: PathBuf,
+    /// The server management level (ADR 0048), [`LEVEL_FILE`].
+    pub(crate) level: PathBuf,
 }
 
 impl Paths {
@@ -113,6 +115,7 @@ impl Paths {
             podman: PathBuf::from(PODMAN),
             docker: PathBuf::from(DOCKER),
             container_run: Path::new("/run").join(containers::RUN_DIR),
+            level: PathBuf::from(LEVEL_FILE),
         }
     }
 }
@@ -261,6 +264,21 @@ impl<R: Runner> System<R> {
             HelperRequest::RemoveSite { release } => site::remove(self, release).await,
             HelperRequest::PruneSites { keep } => site::prune(self, keep).await,
             HelperRequest::ApplyConnections { network } => connections::apply(self, network).await,
+            HelperRequest::ServerManagement => return inventory::level(self).await,
+            HelperRequest::LowerServerManagement { level } => {
+                return inventory::lower(self, *level)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::Inventory {
+                source,
+                kind,
+                offset,
+            } => {
+                return inventory::list(self, source, *kind, *offset)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
             HelperRequest::ApplyFirewall { ssh_port } => {
                 hardening::apply_firewall(self, *ssh_port).await
             }
@@ -488,6 +506,7 @@ pub(crate) mod tests {
                 podman: root.join("podman"),
                 docker: root.join("docker"),
                 container_run: root.join("run-containers"),
+                level: root.join("etc/server-management"),
                 host: HostPaths {
                     firewall: root.join("etc-rakitra/firewall.nft"),
                     sysctl: root.join("sysctl.d/90-rakitra.conf"),
@@ -635,6 +654,7 @@ pub(crate) mod tests {
                 podman: PathBuf::from("/usr/bin/podman"),
                 docker: PathBuf::from("/usr/bin/docker"),
                 container_run: PathBuf::from("/run/rakitra-containers"),
+                level: PathBuf::from("/etc/rakitra/server-management"),
                 host: HostPaths::system(),
                 connections: PathBuf::from("/etc/rakitra"),
             }

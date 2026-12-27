@@ -161,6 +161,15 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 - `rakitra setup` asks the same question and takes `--acme-terms-agreed`, `--acme-email` and `--acme-staging`.
 - On a server where nobody is signed in yet, `rakitra setup` cannot read the panel's state (that needs a session). It reports `panel: not checked` with the next command and still finishes.
 
+### Server management
+
+[ADR 0048](adr/0048-server-management-security.md), [ADR 0050](adr/0050-server-management-operations.md)
+
+- `rakitra server-management` shows the level of the server it runs on: `off`, `view`, `manage` or `full`, with the time left of `full`.
+- `sudo rakitra server-management <level>` sets it, on the main server or on a worker. It is the only way to raise a level. `full` ends after 1 hour, or after `--for` (such as `30m` or `2h`, at most `24h`). It does not work with `--remote`.
+- `GET` and `PUT /v1/servers/{id}/management` show and lower the level of any server; a higher level is refused with `409`.
+- `GET /v1/servers/{id}/inventory?source=docker|podman|app&kind=...` lists what an engine holds, from `view` up (`409` at `off`). `kind` is `containers`, `pods`, `images`, `volumes`, `networks` or `disk_use`; `source=app` also takes `app=<name>`. Pass `next` back as `offset` for the next page.
+
 ### Panel
 
 [ADR 0022](adr/0022-panel-mode.md), [ADR 0023](adr/0023-panel-domain-row.md)

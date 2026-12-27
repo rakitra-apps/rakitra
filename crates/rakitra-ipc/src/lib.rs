@@ -29,6 +29,7 @@ mod envelope;
 mod error;
 mod frame;
 pub mod helper;
+mod inventory;
 pub mod network;
 #[cfg(unix)]
 mod peer;
@@ -38,6 +39,9 @@ pub use envelope::{Envelope, PROTOCOL_VERSION, Rejection, receive, send, send_re
 pub use error::IpcError;
 pub use frame::{
     Limits, MAX_FRAME_LEN, PREFIX_LEN, payload_len, prefix_for, read_frame, write_frame,
+};
+pub use inventory::{
+    InventoryItem, InventorySource, MAX_INVENTORY_BYTES, MAX_INVENTORY_ITEMS, ResourceKind,
 };
 #[cfg(unix)]
 pub use peer::require_peer_uid;

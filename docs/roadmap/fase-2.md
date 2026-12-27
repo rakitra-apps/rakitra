@@ -23,7 +23,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 |---|---|---|---|
 | M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
 | M2 | Connections between apps: declared connections, strict rules per app | 5 | ✅ 5/5 |
-| M3 | Docker, Podman and server management | 9 | 🟨 1/9 |
+| M3 | Docker, Podman and server management | 9 | 🟨 2/9 |
 | M4 | Basic web UI | 9 | ⬜ 0/9 |
 | M5 | Terminal UI | 4 | ⬜ 0/4 |
 | M6 | Final testing, documentation, release | 5 | ⬜ 0/5 |
@@ -77,7 +77,7 @@ The containers, images, volumes and networks of the Docker and Podman of a serve
 - Changed by the owner on 2026-12-27 ([ADR 0051](../adr/0051-server-management-owner-changes.md)): Docker Swarm is left out, because Rakitra's workers are the way to run several servers; secrets and configs are Rakitra's own, encrypted; containers Rakitra creates log through Rakitra.
 
 - [x] **3.1** ✅ 🔒 📝 Design and ADR: [ADR 0048](../adr/0048-server-management-security.md) (security, accepted 2026-12-27) and [ADR 0050](../adr/0050-server-management-operations.md) (which operations, resources of root and other users, workers, RAM budgets). Spike on Debian 12, Ubuntu 22.04 and Alpine 3.25. Replaces parts of [ADR 0047](../adr/0047-docker.md) and K25.
-- [ ] **3.2** ⬜ 🔒 Inventory of containers, pods, images, volumes, networks and disk use, on the main server and on workers.
+- [x] **3.2** ✅ 🔒 Inventory of containers, pods, images, volumes, networks and disk use, on the main server and on workers.
 - [ ] **3.3** ⬜ 🔒 Containers and pods: create, start, stop, restart, remove, inspect, stats and logs.
 - [ ] **3.4** ⬜ 🔒 A terminal inside a container.
 - [ ] **3.5** ⬜ 🔒 Images and registries: pull, build, tag, push, remove, registry login, prune.

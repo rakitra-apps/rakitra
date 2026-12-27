@@ -14,12 +14,12 @@ use std::collections::BTreeSet;
 use crate::network::Network;
 use rakitra_core::{
     AppName, AppPort, Capability, CommandArg, ContainerEngine, ContainerPort, CpuQuota,
-    DeploymentId, EnvVarName, ImageDigest, ImageRef, LogCursor, LogLines, MemorySize, PinnedImage,
-    ReleaseId, ReleasePath, ServiceName, Services,
+    DeploymentId, EnvVarName, ImageDigest, ImageRef, LogCursor, LogLines, ManagementLevel,
+    MemorySize, PinnedImage, ReleaseId, ReleasePath, ServiceName, Services,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::Limits;
+use crate::{InventoryItem, InventorySource, Limits, ResourceKind};
 
 pub use crate::build::{
     BUILD_TIME_LIMIT, BadStepCount, BuildSpec, BuildStep, BuildSteps, FETCH_TIME_LIMIT, FetchSpec,
@@ -376,6 +376,24 @@ pub enum HelperRequest {
         /// Which step.
         step: HardenStep,
     },
+    /// Answers with the server management level (ADR 0048).
+    ServerManagement,
+    /// Lowers the level. Raising it takes root on the server itself, so a
+    /// level above the current one is refused.
+    LowerServerManagement {
+        /// The level wanted.
+        level: ManagementLevel,
+    },
+    /// Lists one kind of resource of one engine (ADR 0050), from the
+    /// `view` level up.
+    Inventory {
+        /// Whose.
+        source: InventorySource,
+        /// What.
+        kind: ResourceKind,
+        /// How many entries to skip: the `next` of the answer before.
+        offset: u32,
+    },
 }
 
 impl HelperRequest {
@@ -392,6 +410,9 @@ impl HelperRequest {
             | Self::ApplyFirewall { .. }
             | Self::ConfirmFirewall
             | Self::Harden { .. }
+            | Self::ServerManagement
+            | Self::LowerServerManagement { .. }
+            | Self::Inventory { .. }
             | Self::CreateAppUser { .. }
             | Self::DeleteAppUser { .. }
             | Self::AllocateSubIds { .. }
@@ -930,6 +951,24 @@ pub enum HelperResponse {
         #[serde(deserialize_with = "Option::deserialize")]
         cursor: Option<LogCursor>,
     },
+    /// The answer to [`HelperRequest::ServerManagement`] and
+    /// [`HelperRequest::LowerServerManagement`].
+    ServerManagement {
+        /// The level now.
+        level: ManagementLevel,
+        /// When `full` ends, in seconds since the Unix epoch.
+        #[serde(deserialize_with = "Option::deserialize")]
+        full_until: Option<u64>,
+    },
+    /// The answer to [`HelperRequest::Inventory`].
+    Inventory {
+        /// At most [`MAX_INVENTORY_ITEMS`](crate::MAX_INVENTORY_ITEMS)
+        /// entries.
+        items: Vec<InventoryItem>,
+        /// Where the next page starts, when there is one.
+        #[serde(deserialize_with = "Option::deserialize")]
+        next: Option<u32>,
+    },
     /// The request was not carried out.
     Failed {
         /// Why not.
@@ -998,6 +1037,8 @@ pub enum HelperFailure {
     NoSshKey,
     /// A program the step needs is not installed.
     NotInstalled,
+    /// The server management level does not allow it (ADR 0048).
+    LevelTooLow,
     /// The disk ran short: the build grew past what one app's storage may
     /// hold, or the filesystem was nearly full.
     DiskFull,
@@ -1562,6 +1603,7 @@ b""#,
             (HelperFailure::Io, "io"),
             (HelperFailure::BuildFailed, "build_failed"),
             (HelperFailure::FetchFailed, "fetch_failed"),
+            (HelperFailure::LevelTooLow, "level_too_low"),
         ] {
             let response = HelperResponse::Failed { reason };
             let json = format!(r#"{{"failed":{{"reason":"{name}"}}}}"#);

@@ -220,7 +220,9 @@ impl RuntimeDriver for NativeDriver {
             HelperResponse::Pong
             | HelperResponse::Version { .. }
             | HelperResponse::Done
-            | HelperResponse::Image { .. } => Err(RuntimeError::UnexpectedAnswer),
+            | HelperResponse::Image { .. }
+            | HelperResponse::ServerManagement { .. }
+            | HelperResponse::Inventory { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 }
