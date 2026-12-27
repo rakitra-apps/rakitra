@@ -1,3 +1,4 @@
+mod keys;
 mod session;
 
 use rakitra_api::{AppListing, ErrorCode};
