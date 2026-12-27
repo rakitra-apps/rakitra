@@ -339,6 +339,24 @@ pub(crate) const SERVER_ITEM_VALUE: &str = "SELECT key_id, sealed FROM server_it
 
 pub(crate) const DELETE_SERVER_ITEM: &str = "DELETE FROM server_items WHERE id = ?1";
 
+// Which container uses which of them (migration 0031).
+pub(crate) const INSERT_CONTAINER_ITEM: &str = "INSERT INTO server_container_items \
+     (server_id, engine, container, container_id, pod, kind, name, restarts, stopped) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)";
+
+pub(crate) const CONTAINER_ITEMS: &str = "SELECT server_id, engine, container, container_id, \
+     pod, kind, name, restarts, stopped FROM server_container_items \
+     ORDER BY server_id, engine, container, kind, name";
+
+pub(crate) const DELETE_CONTAINER_ITEMS: &str = "DELETE FROM server_container_items \
+     WHERE server_id = ?1 AND engine = ?2 AND container = ?3";
+
+pub(crate) const STOP_CONTAINER_ITEMS: &str = "UPDATE server_container_items SET stopped = ?4 \
+     WHERE server_id = ?1 AND engine = ?2 AND container = ?3";
+
+pub(crate) const SERVER_ITEM_USERS: &str = "SELECT count(*) FROM server_container_items \
+     WHERE server_id = ?1 AND kind = ?2 AND name = ?3";
+
 pub(crate) const SERVER_ITEM_KEY_COUNTS: &str =
     "SELECT key_id, count(*) FROM server_items GROUP BY key_id ORDER BY key_id";
 
@@ -1064,6 +1082,9 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_DNS_PROVIDER,
     REKEY_DNS_PROVIDER,
     PUT_SERVER_ITEM,
+    INSERT_CONTAINER_ITEM,
+    DELETE_CONTAINER_ITEMS,
+    STOP_CONTAINER_ITEMS,
     DELETE_SERVER_ITEM,
     REKEY_SERVER_ITEM,
     SET_CERTIFICATE_ATTEMPT,
@@ -1168,6 +1189,8 @@ pub(crate) const READS: &[&str] = &[
     DNS_PROVIDER_KEY_SAMPLES,
     DNS_PROVIDER_STALE,
     SERVER_ITEM_COUNT,
+    CONTAINER_ITEMS,
+    SERVER_ITEM_USERS,
     SERVER_ITEMS,
     SERVER_ITEM_VALUE,
     SERVER_ITEM_KEY_COUNTS,

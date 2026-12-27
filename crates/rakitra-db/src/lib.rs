@@ -55,6 +55,10 @@ mod certificates;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod certificates_tests;
 mod connection;
+mod container_items;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod container_items_tests;
 mod database;
 mod deploys;
 #[cfg(test)]
@@ -129,6 +133,7 @@ pub use app_connections::{
 pub use certificates::{
     MAX_CERTIFICATE_CHAIN_LEN, NewCertificate, StoredCertificate, StoredCertificateKey,
 };
+pub use container_items::ContainerItemsRecord;
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use deploys::{
     AppCleanup, Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance,

@@ -180,7 +180,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] when there is none, and the errors of writing.
+    /// [`DbError::NotFound`] when there is none, [`DbError::InUse`] while a
+    /// container uses it, and the errors of writing.
     pub async fn remove_server_item(
         &self,
         actor: &Actor,
@@ -189,6 +190,20 @@ impl Database {
         let (actor, item, now) = (actor.clone(), item.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, action(item.kind, true), now, |tx| {
+                let server = item.server.to_string();
+                let users = one(
+                    tx,
+                    sql::SERVER_ITEM_USERS,
+                    [server.as_str(), item.kind.as_str(), item.name.as_str()],
+                    |(n,): (i64,)| Ok(n),
+                )?
+                .unwrap_or(0);
+                if users > 0 {
+                    return Err(DbError::InUse {
+                        what: "secret or config",
+                        by: "containers",
+                    });
+                }
                 if tx.execute(sql::DELETE_SERVER_ITEM, [item.to_string()])? == 0 {
                     return Err(DbError::NotFound {
                         what: "secret or config",

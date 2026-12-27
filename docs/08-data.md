@@ -243,6 +243,11 @@ The design is in [ADR 0011](adr/0011-deployments-and-releases.md).
 - `server_items` (`id`, `server_id`, `kind`, `name`, `sealed`, `key_id`, `updated_at`) holds Rakitra's own secrets and configs ([ADR 0052](adr/0052-server-secrets-and-configs.md)). `id` is `<server>/<kind>/<name>` and is in the AAD of the sealed value, so a value moved to another row does not open. At most 128 of each kind per server; removing the server removes them.
 - Operations: `set_server_item` (audit `server.secret.set` or `server.config.set`), `server_items` (without values), `server_item`, `remove_server_item` (audit `.remove`) and rotation (`server_item.rekey`).
 
+### Containers that use them (migration 0031)
+
+- `server_container_items` (`server_id`, `engine`, `container`, `container_id`, `pod`, `kind`, `name`, `restarts`, `stopped`) records which container reads which secrets and configs, with names only. The files are in memory, so this is what puts them back after a reboot. Removing the server removes the rows.
+- Operations: `record_container_items` (replaces the rows of one container), `container_items`, `forget_container_items` and `set_container_stopped`. They are bookkeeping and not audited. `remove_server_item` answers `InUse` while a row names the item.
+
 ### Certificates (migration 0014)
 
 - `certificates` (`domain_id`, `certificate_id`, `chain`, `sealed`, `key_id`, `not_before`, `not_after`, `created_at`) holds each domain's TLS certificate ([ADR 0018](adr/0018-proxy-tls.md)). One domain has at most one certificate. A replacement takes the same row with a new `certificate_id`. It is filled by the ACME client (5.4).

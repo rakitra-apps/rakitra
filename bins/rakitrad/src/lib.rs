@@ -697,6 +697,7 @@ async fn serve(
         .with_deploys(deploys)
         .with_routes(routes)
         .with_acme(control);
+    let restoring = tokio::spawn(api::keep_containers(app.clone()));
     serve_sockets(app, &bound, panel.as_ref(), shutdown).await;
     // A purge or a rotation batch already handed to the writer still
     // finishes; closing the database waits for it. A batch is one
@@ -704,6 +705,7 @@ async fn serve(
     // next start goes on with the rest.
     retaining.abort();
     reverting.abort();
+    restoring.abort();
     // A deployment cut short here is failed and cleaned up by the next
     // start's recovery.
     deploying.abort();

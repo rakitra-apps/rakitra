@@ -60,6 +60,7 @@ mod hooks;
 mod logs;
 #[cfg(feature = "fuzzing")]
 pub(crate) use logs::read_request as read_log_request;
+pub(crate) use server_management::kept::keep_containers;
 mod host;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]

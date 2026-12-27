@@ -22,7 +22,7 @@ use crate::access::{Peer, ops};
 fn refused(cause: &DbError) -> Response {
     failure(match cause {
         DbError::NotFound { .. } => ErrorCode::NotFound,
-        DbError::Full { .. } => ErrorCode::Conflict,
+        DbError::Full { .. } | DbError::InUse { .. } => ErrorCode::Conflict,
         DbError::Crypto(CryptoError::InvalidServerItem) => ErrorCode::BadRequest,
         other => {
             error!(error = %other, "reading or writing a secret or config failed");

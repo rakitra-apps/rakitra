@@ -15,7 +15,7 @@ use rakitra_api::{
 };
 use rakitra_core::{ManagementLevel, ServerId, ServerItem, ServerItemKind};
 use rakitra_crypto::{WorkerPublicKey, item_context};
-use rakitra_db::{Actor, Server, ServerRole};
+use rakitra_db::{Actor, ContainerItemsRecord, Server, ServerRole};
 use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse, IMAGE_ANSWER_TIMEOUT};
 use rakitra_ipc::{
     ActionTarget, ContainerAction, ContainerDetail, ContainerItem, ContainerSpec, Engine, EnvPair,
@@ -31,6 +31,7 @@ use crate::access::{Peer, ops};
 
 pub(super) mod images;
 pub(super) mod items;
+pub(super) mod kept;
 pub(super) mod resources;
 pub(super) mod terminal;
 
@@ -611,13 +612,14 @@ async fn item_writes(
     app: &App,
     server: &Server,
     engine: Engine,
-    spec: &ContainerSpec,
+    container: &ResourceName,
+    items: &[ContainerItem],
 ) -> Result<Vec<HelperRequest>, ErrorCode> {
     let broken = |cause: &dyn std::fmt::Display| {
         error!(error = %cause, "preparing a secret or config failed");
         ErrorCode::Unavailable
     };
-    if spec.items.is_empty() {
+    if items.is_empty() {
         return Ok(Vec::new());
     }
     let worker = match server.role {
@@ -632,8 +634,8 @@ async fn item_writes(
         }
         _ => None,
     };
-    let mut requests = Vec::with_capacity(spec.items.len());
-    for item in &spec.items {
+    let mut requests = Vec::with_capacity(items.len());
+    for item in items {
         let stored = ServerItem {
             server: server.id,
             kind: item.kind,
@@ -648,7 +650,7 @@ async fn item_writes(
         let data = match &worker {
             Some(key) => {
                 let context =
-                    item_context(spec.name.as_str(), item.kind.as_str(), item.name.as_str());
+                    item_context(container.as_str(), item.kind.as_str(), item.name.as_str());
                 let sealed = key.seal(&value, &context).map_err(|cause| broken(&cause))?;
                 ItemData::Sealed(ItemBytes::new(sealed).map_err(|cause| broken(&cause))?)
             }
@@ -659,7 +661,7 @@ async fn item_writes(
         };
         requests.push(HelperRequest::WriteContainerItem {
             engine,
-            container: spec.name.clone(),
+            container: container.clone(),
             item: item.clone(),
             data,
         });
@@ -674,6 +676,7 @@ async fn create(
     server: &Server,
     (before, request): (Vec<HelperRequest>, HelperRequest),
     (kind, engine, name): (&str, Engine, &ResourceName),
+    kept: Option<ContainerItemsRecord>,
 ) -> Response {
     let mut failed = None;
     for first in before {
@@ -694,6 +697,13 @@ async fn create(
             Err(code) => Err(code),
         },
     };
+    // Without the record its files are not put back after a reboot.
+    if let (Ok(made), Some(mut record)) = (&made, kept) {
+        record.container_id.clone_from(&made.id);
+        if let Err(cause) = app.database.record_container_items(record).await {
+            error!(error = %cause, "recording what a container uses failed");
+        }
+    }
     let outcome = match &made {
         Ok(_) => "done",
         Err(ErrorCode::Conflict | ErrorCode::NotFound) => "refused",
@@ -734,7 +744,21 @@ pub(super) async fn create_container(
         return failure(ErrorCode::BadRequest);
     };
     let name = spec.name.clone();
-    let before = match item_writes(&app, &server, engine, &spec).await {
+    let kept = ContainerItemsRecord {
+        server: server.id,
+        engine: engine_word(engine).to_owned(),
+        container: name.as_str().to_owned(),
+        container_id: String::new(),
+        pod: spec.pod.as_ref().map(|pod| pod.as_str().to_owned()),
+        items: spec
+            .items
+            .iter()
+            .map(|item| (item.kind, item.name.clone()))
+            .collect(),
+        restarts: spec.restart != RestartChoice::No,
+        stopped: false,
+    };
+    let before = match item_writes(&app, &server, engine, &name, &spec.items).await {
         Ok(before) => before,
         Err(code) => return failure(code),
     };
@@ -744,7 +768,8 @@ pub(super) async fn create_container(
         ceiling: ceiling(caller.on_panel_socket()),
     };
     let what = ("container", engine, &name);
-    create(&app, permit.actor(), &server, (before, request), what).await
+    let actor = permit.actor();
+    create(&app, actor, &server, (before, request), what, Some(kept)).await
 }
 
 /// `POST /v1/servers/{id}/pods`.
@@ -770,7 +795,8 @@ pub(super) async fn create_pod(
         ceiling: ceiling(caller.on_panel_socket()),
     };
     let what = ("pod", Engine::Podman, &name);
-    create(&app, permit.actor(), &server, (Vec::new(), request), what).await
+    let actor = permit.actor();
+    create(&app, actor, &server, (Vec::new(), request), what, None).await
 }
 
 /// Has the helper act on a container or a pod and records it, also when it
@@ -791,9 +817,15 @@ async fn act(
         action,
         ceiling,
     };
-    let done = match ask(app, server, request).await {
-        Ok(HelperResponse::Done) => Ok(()),
-        Ok(_) => Err(ErrorCode::Internal),
+    let done = match kept::before_action(app, server, (engine, target, &name), action).await {
+        Ok(records) => match ask(app, server, request).await {
+            Ok(HelperResponse::Done) => {
+                kept::after_action(app, &records, action).await;
+                Ok(())
+            }
+            Ok(_) => Err(ErrorCode::Internal),
+            Err(code) => Err(code),
+        },
         Err(code) => Err(code),
     };
     let outcome = match done {
