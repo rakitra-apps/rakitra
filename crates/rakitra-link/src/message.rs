@@ -17,7 +17,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);

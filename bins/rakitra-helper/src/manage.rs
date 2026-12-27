@@ -7,6 +7,7 @@
 
 mod create;
 mod images;
+mod resources;
 mod terminal;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -604,6 +605,9 @@ pub(crate) use images::{
     build as build_image, login as registry_login, logout as registry_logout,
     prune as prune_images, pull as pull_image, push as push_image, registries,
     remove as remove_image, tag as tag_image,
+};
+pub(crate) use resources::{
+    create_network, create_volume, prune_networks, prune_volumes, remove_network, remove_volume,
 };
 pub(crate) use terminal::{Terminals, close as close_terminal, close_all as close_terminals};
 pub(crate) use terminal::{open as open_terminal, read as read_terminal, write as write_terminal};

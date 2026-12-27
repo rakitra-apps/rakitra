@@ -59,6 +59,12 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::PushServerImage { .. }
         | HelperRequest::RemoveServerImage { .. }
         | HelperRequest::PruneServerImages { .. }
+        | HelperRequest::CreateVolume { .. }
+        | HelperRequest::RemoveVolume { .. }
+        | HelperRequest::PruneVolumes { .. }
+        | HelperRequest::CreateNetwork { .. }
+        | HelperRequest::RemoveNetwork { .. }
+        | HelperRequest::PruneNetworks { .. }
         | HelperRequest::BuildServerImage { .. }
         | HelperRequest::RegistryLogout { .. }
         | HelperRequest::Registries => {}

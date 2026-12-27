@@ -330,6 +330,40 @@ impl<R: Runner> System<R> {
                     .await
                     .unwrap_or_else(|failure| failed(&failure));
             }
+            HelperRequest::CreateVolume { engine, name } => {
+                return manage::create_volume(self, *engine, name)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::RemoveVolume { engine, name } => {
+                return manage::remove_volume(self, *engine, name)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::PruneVolumes { engine } => {
+                return manage::prune_volumes(self, *engine)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::CreateNetwork {
+                engine,
+                name,
+                internal,
+            } => {
+                return manage::create_network(self, *engine, name, *internal)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::RemoveNetwork { engine, name } => {
+                return manage::remove_network(self, *engine, name)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::PruneNetworks { engine } => {
+                return manage::prune_networks(self, *engine)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
             HelperRequest::PruneServerImages { engine } => {
                 return manage::prune_images(self, *engine)
                     .await

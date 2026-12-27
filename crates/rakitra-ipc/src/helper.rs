@@ -469,6 +469,47 @@ pub enum HelperRequest {
         /// Whose.
         engine: Engine,
     },
+    /// Makes a volume of the local driver without options, from `manage` up.
+    CreateVolume {
+        /// Whose.
+        engine: Engine,
+        /// Its name, which is not one Rakitra keeps for its apps.
+        name: ResourceName,
+    },
+    /// Removes a volume no container uses, from `manage` up.
+    RemoveVolume {
+        /// Whose.
+        engine: Engine,
+        /// Which.
+        name: ResourceName,
+    },
+    /// Removes the volumes without a name that nothing uses, from `manage`
+    /// up.
+    PruneVolumes {
+        /// Whose.
+        engine: Engine,
+    },
+    /// Makes a bridge network, from `manage` up.
+    CreateNetwork {
+        /// Whose.
+        engine: Engine,
+        /// Its name, which is not one the engine or Rakitra keeps.
+        name: ResourceName,
+        /// Without a way out of the server.
+        internal: bool,
+    },
+    /// Removes a network no container uses, from `manage` up.
+    RemoveNetwork {
+        /// Whose.
+        engine: Engine,
+        /// Which.
+        name: ResourceName,
+    },
+    /// Removes the networks nothing uses, from `manage` up.
+    PruneNetworks {
+        /// Whose.
+        engine: Engine,
+    },
     /// Builds an image from a Git repository or an archive over `https`,
     /// from `manage` up. The engine fetches it itself.
     BuildServerImage {
@@ -569,8 +610,14 @@ impl HelperRequest {
             | Self::CreateContainer { .. }
             | Self::PullServerImage { .. }
             | Self::PushServerImage { .. }
-            | Self::PruneServerImages { .. } => image_answer_limits(),
+            | Self::PruneServerImages { .. }
+            | Self::PruneVolumes { .. }
+            | Self::PruneNetworks { .. } => image_answer_limits(),
             Self::Ping
+            | Self::CreateVolume { .. }
+            | Self::RemoveVolume { .. }
+            | Self::CreateNetwork { .. }
+            | Self::RemoveNetwork { .. }
             | Self::Version
             | Self::ApplyFirewall { .. }
             | Self::ConfirmFirewall

@@ -28,6 +28,7 @@ use super::{App, answer, failure};
 use crate::access::{Peer, ops};
 
 pub(super) mod images;
+pub(super) mod resources;
 pub(super) mod terminal;
 
 /// How many log lines are answered when the query does not say.

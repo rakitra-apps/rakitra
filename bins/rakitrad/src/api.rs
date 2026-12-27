@@ -100,10 +100,12 @@ use rakitra_api::{
     SERVER_CONTAINER_TERMINAL_PATH, SERVER_CONTAINER_USAGE_PATH, SERVER_CONTAINERS_PATH,
     SERVER_IMAGE_BUILD_PATH, SERVER_IMAGE_PRUNE_PATH, SERVER_IMAGE_PULL_PATH,
     SERVER_IMAGE_PUSH_PATH, SERVER_IMAGE_REMOVE_PATH, SERVER_IMAGE_TAG_PATH, SERVER_INVENTORY_PATH,
-    SERVER_MANAGEMENT_PATH, SERVER_PATH, SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH,
-    SERVER_PODS_PATH, SERVER_REGISTRIES_PATH, SERVER_REGISTRY_PATH, SERVERS_PATH, SESSION_PATH,
-    TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH,
-    USERS_PATH, VERSION_PATH, VersionInfo,
+    SERVER_MANAGEMENT_PATH, SERVER_NETWORK_CREATE_PATH, SERVER_NETWORK_PRUNE_PATH,
+    SERVER_NETWORK_REMOVE_PATH, SERVER_PATH, SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH,
+    SERVER_PODS_PATH, SERVER_REGISTRIES_PATH, SERVER_REGISTRY_PATH, SERVER_VOLUME_CREATE_PATH,
+    SERVER_VOLUME_PRUNE_PATH, SERVER_VOLUME_REMOVE_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
+    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
+    VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -377,6 +379,30 @@ fn workload_routes() -> Router<App> {
             post(server_management::create_container),
         )
         .route(SERVER_PODS_PATH, post(server_management::create_pod))
+        .route(
+            SERVER_VOLUME_CREATE_PATH,
+            post(server_management::resources::create_volume),
+        )
+        .route(
+            SERVER_VOLUME_REMOVE_PATH,
+            post(server_management::resources::remove_volume),
+        )
+        .route(
+            SERVER_VOLUME_PRUNE_PATH,
+            post(server_management::resources::prune_volumes),
+        )
+        .route(
+            SERVER_NETWORK_CREATE_PATH,
+            post(server_management::resources::create_network),
+        )
+        .route(
+            SERVER_NETWORK_REMOVE_PATH,
+            post(server_management::resources::remove_network),
+        )
+        .route(
+            SERVER_NETWORK_PRUNE_PATH,
+            post(server_management::resources::prune_networks),
+        )
         .route(
             SERVER_IMAGE_PULL_PATH,
             post(server_management::images::pull),

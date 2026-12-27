@@ -77,6 +77,51 @@ pub const SERVER_REGISTRIES_PATH: &str = "/v1/servers/{id}/registries";
 /// `PUT`: log in to a registry ([`RegistryLoginRequest`]). `DELETE`: log out.
 pub const SERVER_REGISTRY_PATH: &str = "/v1/servers/{id}/registries/{host}";
 
+/// `POST`: create a volume ([`ServerVolumeRequest`]).
+pub const SERVER_VOLUME_CREATE_PATH: &str = "/v1/servers/{id}/volumes/{engine}/create";
+
+/// `POST`: remove a volume ([`ServerVolumeRequest`]).
+pub const SERVER_VOLUME_REMOVE_PATH: &str = "/v1/servers/{id}/volumes/{engine}/remove";
+
+/// `POST`: remove the volumes that have no name and no container.
+pub const SERVER_VOLUME_PRUNE_PATH: &str = "/v1/servers/{id}/volumes/{engine}/prune";
+
+/// `POST`: create a network ([`ServerNetworkRequest`]).
+pub const SERVER_NETWORK_CREATE_PATH: &str = "/v1/servers/{id}/networks/{engine}/create";
+
+/// `POST`: remove a network ([`ServerNetworkRemoveRequest`]).
+pub const SERVER_NETWORK_REMOVE_PATH: &str = "/v1/servers/{id}/networks/{engine}/remove";
+
+/// `POST`: remove the networks no container uses.
+pub const SERVER_NETWORK_PRUNE_PATH: &str = "/v1/servers/{id}/networks/{engine}/prune";
+
+/// The volume to create or remove.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerVolumeRequest {
+    /// Its name.
+    pub name: String,
+}
+
+/// The network to create.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerNetworkRequest {
+    /// Its name.
+    pub name: String,
+    /// Its containers cannot reach anything outside the server.
+    #[serde(default)]
+    pub internal: bool,
+}
+
+/// The network to remove.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerNetworkRemoveRequest {
+    /// Its name.
+    pub name: String,
+}
+
 /// The image an operation is about.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -546,7 +591,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             ("offset", false, "Where the page starts, from a `next`"),
         ],
     );
-    add_image_paths(add_container_paths(paths))
+    add_resource_paths(add_image_paths(add_container_paths(paths)))
         .path(
             SERVER_MANAGEMENT_PATH,
             PathItemBuilder::new()
@@ -684,6 +729,68 @@ fn add_image_paths(mut paths: PathsBuilder) -> PathsBuilder {
                 .operation(HttpMethod::Delete, logout)
                 .build(),
         )
+}
+
+/// The paths of the volumes and networks of a server.
+fn add_resource_paths(mut paths: PathsBuilder) -> PathsBuilder {
+    let engine = ("engine", "`docker` or `podman` (of root)");
+    let refused = "The level does not allow it, Rakitra or the engine keeps \
+                   the name, it is taken, or a container uses it";
+    let resources = [
+        (
+            SERVER_VOLUME_CREATE_PATH,
+            "create_server_volume",
+            "Creates a volume of the local driver",
+            Some("ServerVolumeRequest"),
+        ),
+        (
+            SERVER_VOLUME_REMOVE_PATH,
+            "remove_server_volume",
+            "Removes a volume and its data",
+            Some("ServerVolumeRequest"),
+        ),
+        (
+            SERVER_VOLUME_PRUNE_PATH,
+            "prune_server_volumes",
+            "Removes the volumes without a name or a container",
+            None,
+        ),
+        (
+            SERVER_NETWORK_CREATE_PATH,
+            "create_server_network",
+            "Creates a bridge network",
+            Some("ServerNetworkRequest"),
+        ),
+        (
+            SERVER_NETWORK_REMOVE_PATH,
+            "remove_server_network",
+            "Removes a network",
+            Some("ServerNetworkRemoveRequest"),
+        ),
+        (
+            SERVER_NETWORK_PRUNE_PATH,
+            "prune_server_networks",
+            "Removes the networks no container uses",
+            None,
+        ),
+    ];
+    for (path, id, summary, schema) in resources {
+        let summary = format!("{summary}, from `manage` up. Needs sudo mode");
+        let responses =
+            changed(refused).response("400", error("The body is not what this endpoint takes"));
+        let operation = parameters(operation(id, &summary, responses), &[engine], &[]);
+        let operation = match schema {
+            Some(schema) => with_body(operation, schema),
+            None => operation,
+        };
+        paths = paths.path(
+            path,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Post, operation)
+                .build(),
+        );
+    }
+    paths
 }
 
 /// The paths of the containers and pods of a server.

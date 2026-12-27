@@ -24,7 +24,7 @@ use super::{WORKER_TIMEOUT, ask, ask_within, engine_word, server};
 use crate::access::{Peer, ops};
 
 /// The engine in `/v1/servers/{id}/images/{engine}/...`.
-fn engine_of(uri: &Uri) -> Option<Engine> {
+pub(super) fn engine_of(uri: &Uri) -> Option<Engine> {
     match uri.path().split('/').nth(5)? {
         "docker" => Some(Engine::Docker),
         "podman" => Some(Engine::Podman),
@@ -39,7 +39,7 @@ fn registry_of(uri: &Uri) -> Option<RegistryHost> {
 }
 
 /// Has the helper make a change and records it. `what` names what changed.
-async fn change(
+pub(super) async fn change(
     app: &App,
     actor: &Actor,
     server: &Server,
@@ -64,7 +64,7 @@ async fn change(
         .record_host_change(actor, record, &target)
         .await
     {
-        error!(error = %cause, "recording an image change failed");
+        error!(error = %cause, "recording a resource change failed");
     }
     match done {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
