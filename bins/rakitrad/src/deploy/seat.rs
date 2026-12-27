@@ -1498,6 +1498,13 @@ mod tests {
         ));
         let release = ReleaseId::generate();
 
+        // Health checks do not go through the helper: nothing listens here.
+        let path = "/healthz".parse().unwrap();
+        for (path, published) in [(None, true), (None, false), (Some(&path), true)] {
+            let checked = driver.check(port(), path, published).await;
+            assert!(checked.is_err(), "{published}: {checked:?}");
+        }
+
         let results = [
             driver.prepare_app(&app()).await,
             driver.install_env(&app()).await,
