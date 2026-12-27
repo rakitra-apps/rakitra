@@ -48,6 +48,7 @@ mod terminal;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod testing;
 mod transport;
+mod tui;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod unlucky;
@@ -322,6 +323,7 @@ where
             sub,
         )) => engines::engines(context, &options, group, sub, &mut io),
         Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
+        Some(("tui", _)) => tui::tui(context, &options, &mut io),
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
         Some(("session", sub)) => account::session(context, &options, sub, &mut io),
         Some(("audit", sub)) => account::audit(context, &options, sub, &mut io),
@@ -378,6 +380,7 @@ fn command() -> Command {
         .subcommands(app_config::commands())
         .subcommands(deploys::commands())
         .subcommand(logs::command())
+        .subcommand(tui::command())
         .subcommand(domains::command())
         .subcommand(dns::command())
         .subcommand(acme::command())

@@ -33,6 +33,7 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 - The web UI opens a terminal inside a container and manages the native
   services of a server.
 - Server management has CLI commands: `rakitra container`, `pod`, `image`, `volume`, `network`, `registry`, `stack`, `service`, `secret`, `config` and `rakitra server level`. A secret, a registry password and the variables of a new container are read from the terminal, stdin or a file, never from the arguments.
+- `rakitra tui` shows every app with its status, CPU, memory and last deployment, over the local socket or any remote ([ADR 0057](docs/adr/0057-terminal-ui.md)).
 
 ## [0.2.2] - 2026-12-27
 

@@ -51,6 +51,7 @@ rakitra-ipc = { path = "crates/rakitra-ipc" }
 rakitra-proxy = { path = "bins/rakitra-proxy" }
 rakitra-runtime = { path = "crates/rakitra-runtime" }
 rakitra-testkit = { path = "crates/rakitra-testkit" }
+rakitra-tokens = { path = "crates/rakitra-tokens" }
 rakitrad = { path = "bins/rakitrad" }
 # SQLite with the library bundled, so its version is pinned by Cargo.lock
 # (ADR 0003). No statement cache: fewer dependencies.
@@ -140,6 +141,10 @@ landlock = { version = "0.4.8", default-features = false }
 # seccomp-bpf for rakitra-run (ADR 0039, approved by the owner 2026-12-23):
 # compiles the filter in Rust and installs it; `unsafe` stays in the crate.
 seccompiler = { version = "0.5", default-features = false }
+
+# The terminal UI of `rakitra tui` (ADR 0057): widgets and the crossterm
+# backend, nothing else.
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
 # Dev-only
 proptest = { version = "1.12", default-features = false, features = ["std"] }

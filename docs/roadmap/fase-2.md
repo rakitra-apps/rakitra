@@ -25,7 +25,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 | M2 | Connections between apps: declared connections, strict rules per app | 5 | ✅ 5/5 |
 | M3 | Docker, Podman and server management | 9 | ✅ 9/9 |
 | M4 | Basic web UI | 9 | ✅ 9/9 |
-| M5 | Terminal UI | 4 | ⬜ 0/4 |
+| M5 | Terminal UI | 4 | 🚧 1/4 |
 | M6 | Final testing, documentation, release | 5 | ⬜ 0/5 |
 
 ## M1 · Containers
@@ -107,7 +107,7 @@ VPN devices belong to Phase 3.
 
 `rakitra tui`, over the local socket or any remote ([TUI](../06-interfaces.md#tui-ratatui)), with the colours of `rakitra-tokens`.
 
-- [ ] **5.1** ⬜ 📦 The app list with status, CPU and RAM.
+- [x] **5.1** ✅ 📦 The app list with status, CPU and RAM ([ADR 0057](../adr/0057-terminal-ui.md)).
 - [ ] **5.2** ⬜ Streaming logs, deploy and rollback.
 - [ ] **5.3** ⬜ 🔒 Domains, env vars, connections between apps and panel mode.
 - [ ] **5.4** ⬜ 🔒 Docker and Podman resources and native services.
