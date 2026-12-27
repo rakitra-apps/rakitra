@@ -9,6 +9,7 @@
 
 mod command;
 mod compose;
+mod connection;
 mod domain;
 mod env;
 pub mod failpoint;
@@ -32,6 +33,10 @@ pub use compose::{
     ParseMountPathError, ParsePlainValueError, ParseServiceNameError, ParseVolumeNameError,
     PlainValue, Service, ServiceName, ServiceVar, Services, ServicesError, VolumeName,
 };
+pub use connection::{
+    ConnectionAddress, ConnectionPort, MAX_CONNECTIONS_PER_APP, ParseConnectionAddressError,
+    ParseConnectionPortError,
+};
 pub use domain::{DomainHost, ParseDomainHostError};
 pub use env::{EnvVarName, ParseEnvVarNameError};
 pub use git::{
@@ -48,7 +53,9 @@ pub use id::{
     ParseIdError, ProjectId, ReleaseId, RequestId, ServerId, SessionId, UserId,
 };
 pub use log::{LogCursor, LogLines, MAX_LOG_CURSOR_LEN, ParseLogCursorError, ParseLogLinesError};
-pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username};
+pub use name::{
+    AppName, ConnectionName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username,
+};
 pub use path::{ParseReleasePathError, ReleasePath};
 pub use port::{AppPort, ParsePortError};
 pub use resource::{CpuQuota, MemorySize, ParseCpuQuotaError, ParseMemorySizeError};

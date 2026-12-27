@@ -45,6 +45,10 @@ mod acme_consent_tests;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod acme_tests;
+mod app_connections;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod app_connections_tests;
 mod backups;
 mod certificates;
 #[cfg(test)]
@@ -118,6 +122,7 @@ pub use acme::{
     MAX_ATTEMPT_ERROR_LEN, MAX_ATTEMPT_FAILURES,
 };
 pub use acme_consent::{AcmeCa, AcmeConsent};
+pub use app_connections::{AppConnection, AppNetwork, ConnectionTarget, NewTarget};
 pub use certificates::{
     MAX_CERTIFICATE_CHAIN_LEN, NewCertificate, StoredCertificate, StoredCertificateKey,
 };

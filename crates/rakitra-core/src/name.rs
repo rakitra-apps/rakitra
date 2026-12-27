@@ -197,6 +197,16 @@ define_name! {
     expecting = "a username"
 }
 
+define_name! {
+    /// The name of a connection from an app, unique in that app (ADR 0049).
+    ///
+    /// It becomes the env var `RAKITRA_CONNECT_<NAME>`, so it is short.
+    ConnectionName,
+    max = 32,
+    reserved = [],
+    expecting = "a connection name"
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {

@@ -605,16 +605,16 @@ impl Database {
         .await
     }
 
-    /// Deletes an app that has no domains, env vars or deployments under
-    /// way left, with its instances, deployments, releases and Git source,
+    /// Deletes an app that has no domains, env vars, deployments under way
+    /// or connections from other apps left, with its connections, instances, deployments, releases and Git source,
     /// and records it in `app_cleanups` for the deploy engine to remove
     /// what runs on the server. Until that is done, no new app takes its name.
     ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown app, [`DbError::InUse`] while
-    /// it has domains, env vars or deployments under way, and the errors of
-    /// writing.
+    /// it has domains, env vars, deployments under way or connections from
+    /// other apps, and the errors of writing.
     pub async fn delete_app(&self, actor: &Actor, id: AppId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
@@ -633,6 +633,11 @@ impl Database {
                 refuse_if(tx, sql::APP_HAS_ENV_VARS, [&key], used)?;
                 let used = DbError::InUse {
                     what: "app",
+                    by: "connections from other apps",
+                };
+                refuse_if(tx, sql::APP_HAS_CONNECTIONS_TO_IT, [&key], used)?;
+                let used = DbError::InUse {
+                    what: "app",
                     by: "deployments under way",
                 };
                 refuse_if(tx, sql::APP_HAS_UNFINISHED_DEPLOYMENTS, [&key], used)?;
@@ -648,6 +653,7 @@ impl Database {
                     params![app.name.as_str(), now, server],
                 )?;
                 tx.execute(sql::INSERT_CLEANUP_PORTS, params![&key, app.name.as_str()])?;
+                tx.execute(sql::DELETE_APP_CONNECTIONS, [&key])?;
                 tx.execute(sql::DELETE_APP_INSTANCES, [&key])?;
                 tx.execute(sql::DELETE_APP_SITE, [&key])?;
                 tx.execute(sql::DELETE_APP_DEPLOYMENTS, [&key])?;

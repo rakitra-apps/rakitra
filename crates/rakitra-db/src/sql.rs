@@ -157,6 +157,42 @@ pub(crate) const LIVE_RELEASE_OF: &str =
 
 pub(crate) const APP_NAME_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM apps WHERE name = ?1)";
 
+// Connections between apps (ADR 0049).
+
+pub(crate) const APP_STRICT: &str = "SELECT strict FROM apps WHERE id = ?1";
+
+pub(crate) const SET_APP_STRICT: &str = "UPDATE apps SET strict = ?2 WHERE id = ?1";
+
+pub(crate) const APP_CONNECTIONS: &str = "SELECT c.source_app_id, c.name, c.target_app_id, a.name, \
+     c.target_address, c.port, c.created_at \
+     FROM connections c LEFT JOIN apps a ON a.id = c.target_app_id \
+     WHERE c.source_app_id = ?1 ORDER BY c.name";
+
+pub(crate) const CONNECTION_NAME_TAKEN: &str =
+    "SELECT EXISTS (SELECT 1 FROM connections WHERE source_app_id = ?1 AND name = ?2)";
+
+pub(crate) const CONNECTION_COUNT: &str =
+    "SELECT COUNT(*) FROM connections WHERE source_app_id = ?1";
+
+// The lowest port from 30000 to 30999 no connection has.
+pub(crate) const FREE_CONNECTION_PORT: &str = "WITH RECURSIVE ports (port) AS ( \
+         SELECT 30000 UNION ALL SELECT port + 1 FROM ports WHERE port < 30999) \
+     SELECT port FROM ports WHERE port NOT IN (SELECT port FROM connections) \
+     ORDER BY port LIMIT 1";
+
+pub(crate) const INSERT_CONNECTION: &str = "INSERT INTO connections \
+     (source_app_id, name, target_app_id, target_address, port, created_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+
+pub(crate) const DELETE_CONNECTION: &str =
+    "DELETE FROM connections WHERE source_app_id = ?1 AND name = ?2";
+
+pub(crate) const DELETE_APP_CONNECTIONS: &str = "DELETE FROM connections WHERE source_app_id = ?1";
+
+// An app's own connections go with it, so only those of others count.
+pub(crate) const APP_HAS_CONNECTIONS_TO_IT: &str = "SELECT EXISTS (SELECT 1 FROM connections \
+     WHERE target_app_id = ?1 AND source_app_id <> ?1)";
+
 pub(crate) const APP_HAS_DOMAINS: &str = "SELECT EXISTS (SELECT 1 FROM domains WHERE app_id = ?1)";
 
 pub(crate) const DELETE_APP: &str = "DELETE FROM apps WHERE id = ?1";
@@ -914,6 +950,16 @@ pub(crate) const WRITES: &[&str] = &[
     COMPOSE_RELEASE,
     APP,
     APP_NAME_TAKEN,
+    APP_STRICT,
+    SET_APP_STRICT,
+    APP_CONNECTIONS,
+    CONNECTION_NAME_TAKEN,
+    CONNECTION_COUNT,
+    FREE_CONNECTION_PORT,
+    INSERT_CONNECTION,
+    DELETE_CONNECTION,
+    DELETE_APP_CONNECTIONS,
+    APP_HAS_CONNECTIONS_TO_IT,
     APP_HAS_DOMAINS,
     DELETE_APP,
     INSERT_RELEASE,
@@ -1055,6 +1101,8 @@ pub(crate) const READS: &[&str] = &[
     ENVIRONMENTS,
     APP,
     APP_BY_NAME,
+    APP_STRICT,
+    APP_CONNECTIONS,
     APPS,
     DOMAIN,
     DOMAINS,
