@@ -1098,3 +1098,124 @@ async fn a_container_joins_a_pod_only_when_the_pod_keeps_to_itself() {
         assert_eq!(fixture.ask(request).await, expected);
     }
 }
+
+fn session_of(answer: HelperResponse) -> rakitra_core::RequestId {
+    match answer {
+        HelperResponse::Terminal { session } => session,
+        answer => panic!("{answer:?}"),
+    }
+}
+
+fn typed(session: rakitra_core::RequestId, data: Vec<u8>) -> HelperRequest {
+    HelperRequest::WriteTerminal {
+        session,
+        data: TerminalData::new(data).unwrap(),
+        size: None,
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_into_what_reaches_the_host_needs_full_for_as_long_as_it_lives() {
+    let fixture = full();
+    fixture.system.runner.print_next(
+        "container inspect",
+        inspected("/web", "running", &json!({"Privileged": true}), &json!({})),
+    );
+    let view = fixture.ask(open_terminal(ManagementLevel::View)).await;
+    assert_eq!(view, refused(HelperFailure::LevelTooLow));
+    let session = session_of(fixture.ask(open_terminal(ManagementLevel::Full)).await);
+
+    std::fs::write(&fixture.system.paths.level, "manage\n").unwrap();
+    assert_eq!(
+        fixture.ask(typed(session, b"x".to_vec())).await,
+        refused(HelperFailure::LevelTooLow)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_terminal_whose_program_left_says_it_is_closed() {
+    let fixture = ready("manage\n");
+    let session = session_of(terminal(&fixture, plain("running")).await);
+
+    // Nothing printed yet, and nothing typed.
+    let quiet = fixture.ask(HelperRequest::ReadTerminal { session }).await;
+    assert_eq!(
+        quiet,
+        HelperResponse::TerminalOutput {
+            data: TerminalData::new(Vec::new()).unwrap(),
+            closed: false
+        }
+    );
+    assert_eq!(
+        fixture.ask(typed(session, Vec::new())).await,
+        HelperResponse::Done
+    );
+
+    drop(fixture.system.runner.attached.lock().unwrap().remove(0));
+    let left = fixture.ask(HelperRequest::ReadTerminal { session }).await;
+    assert_eq!(
+        left,
+        HelperResponse::TerminalOutput {
+            data: TerminalData::new(Vec::new()).unwrap(),
+            closed: true
+        }
+    );
+    // Closing what has ended is no error.
+    assert_eq!(
+        fixture.ask(HelperRequest::CloseTerminal { session }).await,
+        HelperResponse::Done
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_program_that_reads_nothing_does_not_hold_the_writer() {
+    let fixture = ready("manage\n");
+    let session = session_of(terminal(&fixture, plain("running")).await);
+    let chunk = vec![b'\n'; rakitra_ipc::MAX_TERMINAL_CHUNK];
+    let mut answer = HelperResponse::Done;
+    for _ in 0..256 {
+        answer = fixture.ask(typed(session, chunk.clone())).await;
+        if answer != HelperResponse::Done {
+            break;
+        }
+    }
+    assert_eq!(answer, refused(HelperFailure::TimedOut));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_terminal_nobody_reads_is_ended_with_what_it_left_running() {
+    let fixture = ready("manage\n");
+    let closed = session_of(terminal(&fixture, plain("running")).await);
+    fixture
+        .ask(HelperRequest::CloseTerminal { session: closed })
+        .await;
+    let session = session_of(terminal(&fixture, plain("running")).await);
+    // A process that carries the marker and is already gone.
+    let line = fixture.system.runner.lines().pop().unwrap_or_default();
+    let exec = fixture
+        .system
+        .runner
+        .lines()
+        .into_iter()
+        .rfind(|line| line.contains("RAKITRA_TERMINAL="))
+        .unwrap_or(line);
+    let marker = exec
+        .split_whitespace()
+        .find(|word| word.starts_with("RAKITRA_TERMINAL="))
+        .unwrap()
+        .to_owned();
+    let process = fixture.system.paths.proc.join(i32::MAX.to_string());
+    std::fs::create_dir_all(&process).unwrap();
+    std::fs::write(process.join("environ"), marker).unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_secs(66)).await;
+
+    assert_eq!(
+        fixture.ask(HelperRequest::ReadTerminal { session }).await,
+        refused(HelperFailure::NotFound)
+    );
+    assert_eq!(
+        *fixture.system.runner.signals.lock().unwrap(),
+        ["kill", "kill"]
+    );
+}
