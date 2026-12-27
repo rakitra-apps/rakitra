@@ -107,6 +107,9 @@ pub(super) async fn create(
             deployments::rollback(&app.database, permit, id, &release_id).await
         }
         NewDeploymentRequest::Git {} => deployments::queue_git(&app.database, permit, id).await,
+        NewDeploymentRequest::Image { image } => {
+            deployments::queue_image(&app.database, permit, id, image.as_deref()).await
+        }
     };
     if queued.is_ok() {
         app.deploys.wake();
@@ -209,6 +212,8 @@ fn respond<T: Serialize>(status: StatusCode, body: Result<T, DeployError>) -> Re
             DeployError::QueueFull => ErrorCode::DeployQueueFull,
             DeployError::NoGitSource => ErrorCode::NoGitSource,
             DeployError::ContainerApp => ErrorCode::ContainerApp,
+            DeployError::NotContainerApp => ErrorCode::NotContainerApp,
+            DeployError::ImageInvalid => ErrorCode::ContainerImageInvalid,
             DeployError::Internal(cause) => {
                 error!(
                     error = format!("{cause:#}"),

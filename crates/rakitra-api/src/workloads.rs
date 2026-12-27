@@ -199,8 +199,8 @@ pub struct NewAppRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<String>,
     /// Runs it in a rootless Podman container instead of as a native
-    /// program. It cannot be changed later, and such an app cannot be
-    /// deployed yet.
+    /// program. It cannot be changed later. Such an app is deployed from
+    /// its image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<NewContainer>,
 }

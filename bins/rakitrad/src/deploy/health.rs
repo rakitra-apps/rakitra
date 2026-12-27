@@ -15,10 +15,33 @@ use tokio::task::JoinSet;
 /// How long one attempt may take.
 const ATTEMPT: Duration = Duration::from_secs(5);
 
+/// How long a connection to a published container port must stay open:
+/// Podman's forwarder accepts it, then closes it at once when nothing
+/// listens inside the container.
+const STAYS_OPEN: Duration = Duration::from_millis(500);
+
 /// One attempt at `address`. The failure, for the log, never repeats what
 /// the app answered.
 pub(crate) async fn check(address: SocketAddr, path: Option<&HealthPath>) -> Result<(), String> {
     within(ATTEMPT, attempt(address, path)).await
+}
+
+/// One attempt at the published port of a container that names no health
+/// path: the connection must not be closed at once. A server that waits for
+/// the client, or speaks first, passes.
+pub(crate) async fn check_published(address: SocketAddr) -> Result<(), String> {
+    within(ATTEMPT, async {
+        let stream = TcpStream::connect(address)
+            .await
+            .map_err(|e| format!("connecting to {address}: {e}"))?;
+        let closed = || Err(format!("nothing listens behind {address}"));
+        match tokio::time::timeout(STAYS_OPEN, stream.peek(&mut [0])).await {
+            Err(_) => Ok(()),
+            Ok(Ok(0) | Err(_)) => closed(),
+            Ok(Ok(_)) => Ok(()),
+        }
+    })
+    .await
 }
 
 async fn within<F>(limit: Duration, attempt: F) -> Result<(), String>

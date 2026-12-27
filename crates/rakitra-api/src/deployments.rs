@@ -195,13 +195,22 @@ pub enum NewDeploymentRequest {
     /// Fetches the app's Git source when the deployment's turn comes, and
     /// builds it (step 3.5c).
     Git {},
+    /// Pulls a container app's image when the deployment's turn comes, and
+    /// runs exactly what was pulled (ADR 0045).
+    Image {
+        /// The image to run from now on, such as
+        /// `docker.io/library/nginx:1.27`; the one the app names when
+        /// absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+    },
 }
 
 /// The description of an app's id in a path.
 const APP_ID: &str = "The app's id";
 
 /// `POST` on an app's deployments: a JSON body asks for a rollback or a
-/// deployment from Git, a gzip body is an upload.
+/// deployment from Git or of an image, a gzip body is an upload.
 fn create_operation() -> Operation {
     let mut create = with_id(
         with_body(

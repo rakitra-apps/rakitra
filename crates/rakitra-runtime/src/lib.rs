@@ -15,9 +15,14 @@
 
 use std::future::Future;
 
-use rakitra_core::{AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath};
+use rakitra_core::{
+    AppName, AppPort, DeploymentId, ImageDigest, ImageRef, LogCursor, LogLines, ReleaseId,
+    ReleasePath,
+};
 use rakitra_ipc::IpcError;
-use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, LogEntry, SiteKeep, UnitSpec};
+use rakitra_ipc::helper::{
+    BuildSpec, ContainerUnitSpec, FetchSpec, HelperFailure, ImageKeep, LogEntry, SiteKeep, UnitSpec,
+};
 
 mod client;
 mod native;
@@ -113,6 +118,28 @@ pub trait RuntimeDriver: Send + Sync {
     /// Removes an app whose instances are all removed: its data, its env
     /// file and its user.
     fn remove_app(&self, app: &AppName) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Pulls a container app's image from its registry, as the app's user,
+    /// and says which content it got (ADR 0045). Waits for the whole pull:
+    /// up to 10 minutes.
+    fn pull_image(
+        &self,
+        app: &AppName,
+        image: &ImageRef,
+    ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send;
+
+    /// Writes (or rewrites) one container instance, without starting it.
+    fn write_container(
+        &self,
+        spec: &ContainerUnitSpec,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Removes the images a container app has pulled, except `keep`.
+    fn remove_images(
+        &self,
+        app: &AppName,
+        keep: ImageKeep,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 
     /// Builds a release from the source `rakitrad` put in place, as the
     /// app's user. Waits for the whole build: up to 30 minutes.

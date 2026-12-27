@@ -17,17 +17,18 @@ use crate::proxy_routes::RoutesChanged;
 use anyhow::Context as _;
 use rakitra_build::{CopyLimits, Toolchain, Toolchains};
 use rakitra_core::{
-    AppId, AppName, AppPort, DeploymentId, HealthPath, LogCursor, LogLines, ReleaseId, ReleasePath,
+    AppId, AppName, AppPort, DeploymentId, HealthPath, ImageDigest, ImageRef, LogCursor, LogLines,
+    ReleaseId, ReleasePath,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{
     Actor, App, AppCleanup, Database, DbError, Deployment, DeploymentFailure, DeploymentKind,
-    DeploymentState, Failed, InstanceRole, ReleaseRun, ServerRole, SiteLive, StartCommand,
-    StartProgram, WentLive,
+    DeploymentState, Failed, InstanceRole, ServerRole, SiteLive, StartCommand, StartProgram,
+    WentLive,
 };
 use rakitra_ipc::helper::{
-    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, GitAuth, HelperFailure, Program,
-    SiteKeep, UnitSpec,
+    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, ContainerUnitSpec, FetchSpec, GitAuth,
+    HelperFailure, ImageKeep, Program, SiteKeep, UnitSpec,
 };
 use rakitra_runtime::{
     AppLog, InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError,
@@ -35,6 +36,7 @@ use rakitra_runtime::{
 use tokio::sync::{Notify, Semaphore};
 use tracing::{info, warn};
 
+mod container;
 pub(crate) mod env_file;
 pub(crate) mod health;
 pub(crate) mod layout;
@@ -184,6 +186,34 @@ impl Driver {
         }
     }
 
+    async fn pull_image(
+        &self,
+        app: &AppName,
+        image: &ImageRef,
+    ) -> Result<ImageDigest, RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.pull_image(app, image).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.pull_image(app, image).await,
+        }
+    }
+
+    async fn write_container(&self, spec: &ContainerUnitSpec) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.write_container(spec).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.write_container(spec).await,
+        }
+    }
+
+    async fn remove_images(&self, app: &AppName, keep: ImageKeep) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.remove_images(app, keep).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.remove_images(app, keep).await,
+        }
+    }
+
     async fn build(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
         match self {
             Self::Native(driver) => driver.build(spec).await,
@@ -238,12 +268,23 @@ impl Driver {
         }
     }
 
-    /// One health check of the instance on `port` (ADR 0021).
-    async fn check(&self, port: AppPort, path: Option<&HealthPath>) -> Result<(), String> {
+    /// One health check of the instance on `port` (ADR 0021). A port that
+    /// is `published` for a container is accepted on by Podman's forwarder,
+    /// whether or not anything listens behind it.
+    async fn check(
+        &self,
+        port: AppPort,
+        path: Option<&HealthPath>,
+        published: bool,
+    ) -> Result<(), String> {
+        let address = (Ipv4Addr::LOCALHOST, port.get()).into();
         match self {
-            Self::Native(_) => health::check((Ipv4Addr::LOCALHOST, port.get()).into(), path).await,
+            Self::Native(_) if published && path.is_none() => {
+                health::check_published(address).await
+            }
+            Self::Native(_) => health::check(address, path).await,
             #[cfg(test)]
-            Self::Fake(driver) => driver.check(port, path),
+            Self::Fake(driver) => driver.check(port, path, published),
         }
     }
 
@@ -660,7 +701,7 @@ impl Deployer {
         match outcome {
             Ok((app, Live::Program(went))) => {
                 info!(deployment = %deployment.id, port = went.live.port.get(), "switching");
-                self.after_live(&app.name, &went).await;
+                self.after_live(&app, &went).await;
             }
             Ok((app, Live::Site(site))) => {
                 info!(deployment = %deployment.id, "switching to a static site");
@@ -687,10 +728,8 @@ impl Deployer {
                 Ok(()) => self.build_source(&seat, &app, deployment.id).await,
                 Err(failure) => Err(failure),
             },
-            DeploymentKind::Image => Err(build_failed(
-                "pulling the image",
-                &"this version cannot run containers yet",
-            )),
+            // There is no source: the image is the release.
+            DeploymentKind::Image => return self.pull_release(&seat, &app, deployment).await,
             _ => self.build_source(&seat, &app, deployment.id).await,
         };
         self.remove_source(&seat, &app.name, deployment.id).await;
@@ -924,12 +963,6 @@ impl Deployer {
                 Err(error) => Err(start_failed("going live", &error)),
             };
         }
-        let ReleaseRun::Program(command) = &release.run else {
-            return Err(start_failed(
-                "reading the release",
-                &"this version cannot run containers yet",
-            ));
-        };
         let health = self
             .database
             .release_health(release.id)
@@ -949,6 +982,8 @@ impl Deployer {
             .env_values(&self.keyring, app.id)
             .await
             .map_err(|e| start_failed("opening the env vars", &e))?;
+        // The names as they are now too: a container gets each by name.
+        let names = vars.iter().map(|(name, _)| name.clone()).collect();
         seat.stage_env(&app.name, vars)
             .await
             .map_err(|e| start_failed("staging the env file", &format!("{e:#}")))?;
@@ -976,14 +1011,13 @@ impl Deployer {
                 .await
                 .map_err(|e| helper_failed("removing a unit left on the port", &e))?;
         }
-        let spec = unit_spec(&app, next.port, release.id, command);
-        seat.write_instance(&spec)
-            .await
-            .map_err(|e| helper_failed("writing the unit", &e))?;
+        let published = self
+            .write_release_unit(&seat, &app, next.port, &release, names)
+            .await?;
         seat.start(&app.name, next.port)
             .await
             .map_err(|e| helper_failed("starting the instance", &e))?;
-        self.wait_settled(&seat, &app.name, next.port, health.as_ref())
+        self.wait_settled(&seat, &app.name, next.port, health.as_ref(), published)
             .await?;
         let went = self
             .database
@@ -1002,6 +1036,7 @@ impl Deployer {
         app: &AppName,
         port: AppPort,
         health: Option<&HealthPath>,
+        published: bool,
     ) -> Result<(), Failure> {
         let mut last = String::from("not read yet");
         let waited = tokio::time::timeout(self.patience, async {
@@ -1013,7 +1048,7 @@ impl Deployer {
                             if status.restarts == restarts =>
                         {
                             if since.elapsed() >= self.settle {
-                                match seat.check(port, health).await {
+                                match seat.check(port, health, published).await {
                                     Ok(()) => return Ok(()),
                                     Err(error) => last = error,
                                 }
@@ -1054,8 +1089,14 @@ impl Deployer {
     /// What follows the switch (ADR 0021): `current`, the proxy, the
     /// drain, the old instance, pruned releases. Each step that fails is
     /// done again by recovery.
-    async fn after_live(&self, app: &AppName, went: &WentLive) {
-        self.point_current(app, went.live.release_id).await;
+    async fn after_live(&self, app: &App, went: &WentLive) {
+        // A container runs its image: there is no release directory.
+        let container = app.runtime.container().is_some();
+        if !container {
+            self.point_current(&app.name, went.live.release_id).await;
+        }
+        let found = app;
+        let app = &app.name;
         self.follow_switch(went.replaced.is_some()).await;
         if let Some(old) = &went.replaced {
             self.remove_instance(app, old.port).await;
@@ -1063,6 +1104,7 @@ impl Deployer {
         self.remove_releases(app, went.pruned.clone()).await;
         // Retention prunes sites and programs alike.
         self.remove_sites(&went.pruned).await;
+        self.prune_images(found).await;
         self.finish(went.deployment.id).await;
     }
 
@@ -1152,6 +1194,7 @@ impl Deployer {
         let pruned: Vec<ReleaseId> = failed.pruned.into_iter().collect();
         self.remove_releases(&app.name, pruned.clone()).await;
         self.remove_sites(&pruned).await;
+        self.prune_images(&app).await;
     }
 
     /// Removes the next instance of a deployment whose failure could not be
@@ -1348,18 +1391,18 @@ impl Deployer {
 
     /// Asks the helper with `ask`, asking again while it is busy, for as
     /// long as `patience`: as long as the work it is busy with may take.
-    async fn when_free<F, A>(
+    async fn when_free<T, F, A>(
         &self,
         app: &AppName,
         patience: Duration,
         ask: F,
-    ) -> Result<(), RuntimeError>
+    ) -> Result<T, RuntimeError>
     where
         F: Fn() -> A,
-        A: Future<Output = Result<(), RuntimeError>>,
+        A: Future<Output = Result<T, RuntimeError>>,
     {
         let asked = tokio::time::Instant::now();
-        let busy = |answer: &Result<(), RuntimeError>| {
+        let busy = |answer: &Result<T, RuntimeError>| {
             matches!(answer, Err(RuntimeError::Refused(HelperFailure::InUse)))
         };
         let mut answer = ask().await;
@@ -1501,8 +1544,10 @@ impl Deployer {
                 continue;
             };
             match known.live {
-                Some(live) => self.point_current(&name, live).await,
-                None => self.remove_current(&name).await,
+                Some(live) if known.app.runtime.container().is_none() => {
+                    self.point_current(&name, live).await;
+                }
+                _ => self.remove_current(&name).await,
             }
             self.recover_sources(&name, known.app.id).await;
             match self.stray_releases(&name, known).await {

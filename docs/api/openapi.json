@@ -6831,6 +6831,7 @@
           "panel_is_public",
           "panel_not_ready",
           "container_app",
+          "not_container_app",
           "container_on_worker",
           "payload_too_large",
           "unsupported_media_type",
@@ -7159,7 +7160,7 @@
               },
               {
                 "$ref": "#/components/schemas/NewContainer",
-                "description": "Runs it in a rootless Podman container instead of as a native\nprogram. It cannot be changed later, and such an app cannot be\ndeployed yet."
+                "description": "Runs it in a rootless Podman container instead of as a native\nprogram. It cannot be changed later. Such an app is deployed from\nits image."
               }
             ]
           },
@@ -7245,6 +7246,28 @@
                 "type": "string",
                 "enum": [
                   "git"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Pulls a container app's image when the deployment's turn comes, and\nruns exactly what was pulled (ADR 0045).",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "image": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The image to run from now on, such as\n`docker.io/library/nginx:1.27`; the one the app names when\nabsent."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "image"
                 ]
               }
             }

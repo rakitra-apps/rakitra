@@ -11,14 +11,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rakitra_core::{
-    AppName, AppPort, DeploymentId, EnvVarName, HealthPath, LogCursor, LogLines, ReleaseId,
-    ReleasePath, ServerId, ServerName,
+    AppName, AppPort, DeploymentId, EnvVarName, HealthPath, ImageDigest, ImageRef, LogCursor,
+    LogLines, ReleaseId, ReleasePath, ServerId, ServerName,
 };
 use rakitra_crypto::{WorkerPublicKey, secret_context};
 use rakitra_db::DeploymentFailure;
 use rakitra_ipc::helper::{
-    BUILD_ANSWER_TIMEOUT, BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction,
-    UnitSpec,
+    BUILD_ANSWER_TIMEOUT, BuildSpec, ContainerUnitSpec, FetchSpec, HelperRequest, HelperResponse,
+    ImageKeep, ServiceAction, UnitSpec,
 };
 use rakitra_link::{
     CopyBounds, DiskOutcome, DiskRequest, SealedVar, UPLOAD_CHUNK, encode_chunk, env_parts,
@@ -194,6 +194,42 @@ impl<'a> Seat<'a> {
             .await
     }
 
+    /// Containers run on main only: a container app cannot be created on a
+    /// worker.
+    fn containers_here(&self) -> Result<&Deployer, RuntimeError> {
+        if self.place == Place::Home {
+            return Ok(self.engine);
+        }
+        Err(remote("containers on a worker are not supported yet"))
+    }
+
+    pub(super) async fn pull_image(
+        &self,
+        app: &AppName,
+        image: &ImageRef,
+    ) -> Result<ImageDigest, RuntimeError> {
+        let engine = self.containers_here()?;
+        engine.driver.pull_image(app, image).await
+    }
+
+    pub(super) async fn write_container(
+        &self,
+        spec: &ContainerUnitSpec,
+    ) -> Result<(), RuntimeError> {
+        self.containers_here()?.driver.write_container(spec).await
+    }
+
+    pub(super) async fn remove_images(
+        &self,
+        app: &AppName,
+        keep: ImageKeep,
+    ) -> Result<(), RuntimeError> {
+        self.containers_here()?
+            .driver
+            .remove_images(app, keep)
+            .await
+    }
+
     pub(super) async fn build(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
         if self.place == Place::Home {
             return self.engine.driver.build(spec).await;
@@ -262,9 +298,10 @@ impl<'a> Seat<'a> {
         &self,
         port: AppPort,
         path: Option<&HealthPath>,
+        published: bool,
     ) -> Result<(), String> {
         if self.place == Place::Home {
-            return self.engine.driver.check(port, path).await;
+            return self.engine.driver.check(port, path, published).await;
         }
         let request = DiskRequest::Probe {
             port: port.get(),
@@ -882,7 +919,9 @@ mod tests {
                 .await,
             seat.remove_app_dirs(&app()).await,
             seat.remove_env(&app()).await,
-            seat.check(port(), None).await.map_err(anyhow::Error::msg),
+            seat.check(port(), None, false)
+                .await
+                .map_err(anyhow::Error::msg),
         ]
     }
 
@@ -1276,6 +1315,6 @@ mod tests {
         let log = driver.logs(&app(), None, LogLines::DEFAULT).await;
         assert!(matches!(log, Err(RuntimeError::Helper(_))), "{log:?}");
         // Nothing listens on the port.
-        assert!(driver.check(port(), None).await.is_err());
+        assert!(driver.check(port(), None, false).await.is_err());
     }
 }

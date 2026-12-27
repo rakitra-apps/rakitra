@@ -88,6 +88,56 @@ fn deploy_asks_for_a_deployment_from_git_and_says_how_to_follow_it() {
 }
 
 #[test]
+fn deploy_of_a_container_app_asks_for_its_image() {
+    let container = listings().replace(r#""name":"web""#, r#""name":"web","runtime":"podman""#);
+    let cases: [(&[&str], &str, &str); 3] = [
+        (&["deploy", "web"], &container, r#"{"kind":"image"}"#),
+        (
+            &["deploy", "web", "--image", "ghcr.io/me/web:2"],
+            &container,
+            r#"{"kind":"image","image":"ghcr.io/me/web:2"}"#,
+        ),
+        // For a native app too: rakitrad says why that cannot be.
+        (
+            &["deploy", "web", "--image", "ghcr.io/me/web:2"],
+            &listings(),
+            r#"{"kind":"image","image":"ghcr.io/me/web:2"}"#,
+        ),
+    ];
+    for (args, listed, body) in cases {
+        let script = Script::new(&[("200 OK", listed), ("202 Accepted", &queued())]);
+        script.keep(TOKEN);
+
+        let outcome = rakitra(args, &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        assert_eq!(script.seen()[1].body, body, "{args:?}");
+    }
+}
+
+#[test]
+fn deploy_takes_an_image_or_a_source_not_both() {
+    let (dir, context) = nowhere();
+    let path = dir.path().to_str().unwrap();
+
+    for source in ["--archive", "--dir"] {
+        let outcome = rakitra(
+            &["deploy", "web", "--image", "ghcr.io/me/web:2", source, path],
+            &context,
+            None,
+            None,
+        );
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{}", outcome.stderr);
+        assert!(
+            outcome.stderr.contains("cannot be used with"),
+            "{}",
+            outcome.stderr
+        );
+    }
+}
+
+#[test]
 fn deploy_json_prints_the_answer_as_sent() {
     let script = Script::new(&[("200 OK", &listings()), ("202 Accepted", &queued())]);
 

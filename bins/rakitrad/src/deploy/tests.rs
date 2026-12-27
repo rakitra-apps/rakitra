@@ -52,6 +52,8 @@ pub(crate) struct FakeDriver {
     /// Nothing new after the read's cursor once empty.
     logs: Mutex<VecDeque<Result<AppLog, HelperFailure>>>,
     health: Health,
+    /// The digit the digests of the next pulls repeat; `a` while `None`.
+    pulled: Mutex<Option<char>>,
 }
 
 impl FakeDriver {
@@ -69,8 +71,17 @@ impl FakeDriver {
         self.calls.lock().unwrap().clone()
     }
 
-    pub(super) fn check(&self, port: AppPort, path: Option<&HealthPath>) -> Result<(), String> {
-        let path = path.map_or("-", HealthPath::as_str);
+    pub(super) fn check(
+        &self,
+        port: AppPort,
+        path: Option<&HealthPath>,
+        published: bool,
+    ) -> Result<(), String> {
+        let path = match path {
+            Some(path) => path.as_str(),
+            None if published => "published",
+            None => "-",
+        };
         self.health
             .checked
             .lock()
@@ -103,7 +114,55 @@ impl FakeDriver {
     }
 }
 
+/// The digest whose hex digits are all `digit`.
+fn digest_of(digit: char) -> ImageDigest {
+    format!("sha256:{}", digit.to_string().repeat(64))
+        .parse()
+        .unwrap()
+}
+
 impl RuntimeDriver for FakeDriver {
+    fn pull_image(
+        &self,
+        app: &AppName,
+        image: &ImageRef,
+    ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send {
+        let answer = self.record("pull", &format!("{app} {image}"));
+        let digest = digest_of(self.pulled.lock().unwrap().unwrap_or('a'));
+        async move { answer.await.map(|()| digest) }
+    }
+
+    fn write_container(
+        &self,
+        spec: &ContainerUnitSpec,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        let env: Vec<_> = spec
+            .env
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let detail = format!(
+            "{} {} {} {} {} {}",
+            spec.app,
+            spec.port.get(),
+            spec.release,
+            spec.image,
+            spec.container_port,
+            env.join(",")
+        );
+        self.record("container", &detail)
+    }
+
+    fn remove_images(
+        &self,
+        app: &AppName,
+        keep: ImageKeep,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        let kept: Vec<_> = keep.as_slice().iter().map(ToString::to_string).collect();
+        self.record("images", &format!("{app} {}", kept.join(",")))
+    }
+
     fn prepare_app(&self, app: &AppName) -> impl Future<Output = Result<(), RuntimeError>> + Send {
         self.record("prepare", app.as_str())
     }
@@ -2591,4 +2650,157 @@ fn command_of(release: &rakitra_db::Release) -> &StartCommand {
         rakitra_db::ReleaseRun::Program(command) => command,
         rakitra_db::ReleaseRun::Image(image) => panic!("an image, not a program: {image}"),
     }
+}
+
+// --- containers ------------------------------------------------------------
+
+const NGINX: &str = "docker.io/library/nginx:1.27";
+
+impl Fixture {
+    /// An app `box` beside `web`, which runs `NGINX` in a container.
+    async fn container_app(&self) -> App {
+        let new = NewApp {
+            environment_id: self.app.environment_id,
+            server_id: self.app.server_id,
+            name: "box".parse().unwrap(),
+            memory: Some("128M".parse().unwrap()),
+            cpu: None,
+            runtime: rakitra_core::AppRuntime::Container(rakitra_core::Container {
+                engine: rakitra_core::ContainerEngine::Podman,
+                image: NGINX.parse().unwrap(),
+                port: "80".parse().unwrap(),
+                options: rakitra_core::ContainerOptions::default(),
+            }),
+        };
+        self.db().create_app(&owner(), &new).await.unwrap()
+    }
+
+    async fn image_deployment(&self, app: &App, image: Option<&str>) -> Deployment {
+        let image = image.map(|image| image.parse().unwrap());
+        self.db()
+            .queue_image_deployment(&owner(), app.id, image)
+            .await
+            .unwrap()
+    }
+
+    async fn give_env(&self, app: &App, name: &str) {
+        self.db()
+            .set_env_var(
+                &owner(),
+                &self.deployer.keyring,
+                app.id,
+                &name.parse().unwrap(),
+                &secrecy::SecretString::from("value"),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+fn pinned(digit: char) -> String {
+    format!("docker.io/library/nginx@{}", digest_of(digit))
+}
+
+#[tokio::test]
+async fn a_container_app_runs_the_image_it_pulled_without_a_release_directory() {
+    let f = fixture().await;
+    let app = f.container_app().await;
+    f.give_env(&app, "TOKEN").await;
+    let deployment = f.image_deployment(&app, None).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = stored.release_id.unwrap();
+    assert_eq!(
+        f.driver().calls(),
+        [
+            "prepare box".to_owned(),
+            format!("pull box {NGINX}"),
+            "prepare box".to_owned(),
+            "env box".to_owned(),
+            format!("container box 20000 {release} {} 80 TOKEN", pinned('a')),
+            "start box 20000".to_owned(),
+            format!("images box {}", digest_of('a')),
+        ]
+    );
+    // Nothing listens behind the published port unless the app does.
+    assert_eq!(f.driver().checked().last().unwrap(), "20000 published");
+    assert!(fs::read_link(f.dir.path().join("apps/box/current")).is_err());
+}
+
+#[tokio::test]
+async fn a_rollback_of_a_container_app_runs_the_same_image_without_a_pull() {
+    let f = fixture().await;
+    let app = f.container_app().await;
+    let first = f.image_deployment(&app, None).await;
+    f.deployer.drain().await;
+    *f.driver().pulled.lock().unwrap() = Some('b');
+    f.image_deployment(&app, Some("docker.io/library/nginx:1.28"))
+        .await;
+    f.deployer.drain().await;
+    let release = f.stored(&first).await.release_id.unwrap();
+    let before = f.driver().calls().len();
+    let rollback = f
+        .db()
+        .queue_deployment(&owner(), app.id, DeploymentKind::Rollback, Some(release))
+        .await
+        .unwrap();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&rollback).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let calls = f.driver().calls().split_off(before);
+    assert!(
+        !calls.iter().any(|call| call.starts_with("pull ")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("container box ") && call.contains(&pinned('a'))),
+        "{calls:?}"
+    );
+    // Both releases are kept, so both images are.
+    let images = calls.last().unwrap();
+    for digit in ['a', 'b'] {
+        assert!(images.contains(&digest_of(digit).to_string()), "{images}");
+    }
+}
+
+#[tokio::test]
+async fn a_pull_that_fails_fails_the_deployment_before_anything_is_started() {
+    let f = fixture().await;
+    let app = f.container_app().await;
+    f.driver().failing.lock().unwrap().push("pull");
+    let deployment = f.image_deployment(&app, None).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Failed);
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(stored.release_id, None);
+    let calls = f.driver().calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("start ")),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_env_var_that_steers_podman_fails_the_deployment_before_the_pull() {
+    let f = fixture().await;
+    let app = f.container_app().await;
+    f.give_env(&app, "LD_PRELOAD").await;
+    let deployment = f.image_deployment(&app, None).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Failed);
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(f.driver().calls(), Vec::<String>::new());
 }

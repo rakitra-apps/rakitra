@@ -594,7 +594,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_container_app_is_made_with_its_image_and_cannot_be_deployed() {
+    async fn a_container_app_is_made_with_its_image_and_takes_no_source() {
         rakitra_testkit::log::init();
         let f = fixture().await;
         workloads::register_main(&f.app.database).await.unwrap();
@@ -636,6 +636,29 @@ mod tests {
             )
             .await;
         assert_error(&deploy, ErrorCode::ContainerApp);
+        let images = [
+            (json!({"kind": "image", "image": "nginx:1.27"}), 422),
+            (json!({"kind": "image", "image": "ghcr.io/me/web:2"}), 202),
+            (json!({"kind": "image"}), 202),
+        ];
+        for (body, status) in images {
+            let answer = f
+                .send("POST", &at(APP_DEPLOYMENTS_PATH, &app), &auth, Some(&body))
+                .await;
+            assert_eq!(answer.status, status, "{body}: {answer:?}");
+        }
+        let kept = f.send("GET", &at(APP_PATH, &app), &auth, None).await;
+        assert_eq!(kept.json()["container"]["image"], "ghcr.io/me/web:2");
+        let native = create_app(&f, &auth, &production, &json!({"name": "plain"})).await;
+        let refused = f
+            .send(
+                "POST",
+                &at(APP_DEPLOYMENTS_PATH, &id_of(&native)),
+                &auth,
+                Some(&json!({"kind": "image"})),
+            )
+            .await;
+        assert_error(&refused, ErrorCode::NotContainerApp);
 
         let cases = [
             ("nginx:1.27", 80, ErrorCode::ContainerImageInvalid),

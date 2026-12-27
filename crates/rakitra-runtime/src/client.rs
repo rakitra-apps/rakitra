@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use rakitra_core::RequestId;
+use rakitra_core::{ImageDigest, RequestId};
 use rakitra_ipc::helper::{HELPER_FRAME_TIMEOUT, HelperRequest, HelperResponse, helper_limits};
 use rakitra_ipc::{Envelope, IpcError, receive, require_peer_uid, send};
 use tokio::net::UnixStream;
@@ -90,6 +90,18 @@ impl HelperClient {
         let answer_limits = request.answer_limits();
         send(&mut stream, &Envelope::new(id, request), helper_limits()).await?;
         receive(&mut stream, answer_limits).await
+    }
+
+    /// Sends a request for an image and gives its digest.
+    pub(crate) async fn image(&self, request: HelperRequest) -> Result<ImageDigest, RuntimeError> {
+        match self.ask(request).await? {
+            HelperResponse::Image { digest } => Ok(digest),
+            HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
+            HelperResponse::Done
+            | HelperResponse::Pong
+            | HelperResponse::Version { .. }
+            | HelperResponse::Logs { .. } => Err(RuntimeError::UnexpectedAnswer),
+        }
     }
 
     /// Sends a request that changes the system and turns the answer into a

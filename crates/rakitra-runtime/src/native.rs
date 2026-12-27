@@ -1,8 +1,12 @@
 //! The native runtime: apps as systemd services under their own user.
 
-use rakitra_core::{AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath};
+use rakitra_core::{
+    AppName, AppPort, DeploymentId, ImageDigest, ImageRef, LogCursor, LogLines, MemorySize,
+    ReleaseId, ReleasePath,
+};
 use rakitra_ipc::helper::{
-    BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction, SiteKeep, UnitSpec,
+    BuildSpec, ContainerUnitSpec, FetchSpec, HelperRequest, HelperResponse, ImageKeep,
+    ServiceAction, SiteKeep, UnitSpec,
 };
 
 use crate::{AppLog, HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, StatusSource};
@@ -86,6 +90,35 @@ impl RuntimeDriver for NativeDriver {
             .await?;
         self.helper
             .carry_out(HelperRequest::DeleteAppUser { app: app.clone() })
+            .await
+    }
+
+    async fn pull_image(
+        &self,
+        app: &AppName,
+        image: &ImageRef,
+    ) -> Result<ImageDigest, RuntimeError> {
+        self.helper
+            .image(HelperRequest::PullImage {
+                app: app.clone(),
+                image: image.clone(),
+                memory: MemorySize::IMAGE_PULL,
+            })
+            .await
+    }
+
+    async fn write_container(&self, spec: &ContainerUnitSpec) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::WriteContainerUnit { spec: spec.clone() })
+            .await
+    }
+
+    async fn remove_images(&self, app: &AppName, keep: ImageKeep) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::RemoveImages {
+                app: app.clone(),
+                keep,
+            })
             .await
     }
 
@@ -192,6 +225,41 @@ mod tests {
 
     fn driver(helper: &FakeHelper) -> NativeDriver {
         NativeDriver::new(helper.client(), StatusSource::default())
+    }
+
+    #[tokio::test]
+    async fn a_pull_gives_the_digest_the_helper_read() {
+        let digest: ImageDigest = format!("sha256:{}", "a".repeat(64)).parse().unwrap();
+        let image: ImageRef = "docker.io/library/nginx:1.27".parse().unwrap();
+        let helper = FakeHelper::start(vec![
+            HelperResponse::Image {
+                digest: digest.clone(),
+            },
+            HelperResponse::Done,
+            HelperResponse::Failed {
+                reason: HelperFailure::InUse,
+            },
+        ]);
+        let driver = driver(&helper);
+
+        let pulled = driver.pull_image(&app(), &image).await.unwrap();
+        let other = driver.pull_image(&app(), &image).await.unwrap_err();
+        let busy = driver.pull_image(&app(), &image).await.unwrap_err();
+
+        assert_eq!(pulled, digest);
+        assert!(matches!(other, RuntimeError::UnexpectedAnswer), "{other:?}");
+        assert!(
+            matches!(busy, RuntimeError::Refused(HelperFailure::InUse)),
+            "{busy:?}"
+        );
+        assert_eq!(
+            helper.asked().first(),
+            Some(&HelperRequest::PullImage {
+                app: app(),
+                image,
+                memory: MemorySize::IMAGE_PULL,
+            })
+        );
     }
 
     #[tokio::test]
