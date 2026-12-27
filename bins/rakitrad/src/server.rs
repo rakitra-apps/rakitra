@@ -310,7 +310,9 @@ pub(crate) async fn connection(
         // gets the answer. The deadlines bound the wait either way.
         .half_close(true)
         .max_buf_size(MAX_HEAD)
-        .serve_connection(TokioIo::new(stream), with_peer(router, peer, lease.clone()));
+        .serve_connection(TokioIo::new(stream), with_peer(router, peer, lease.clone()))
+        // A terminal switches to a WebSocket; its session has its own limits.
+        .with_upgrades();
     tokio::pin!(served);
     let deadline = lease.expired();
     tokio::pin!(deadline);

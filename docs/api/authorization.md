@@ -17,6 +17,8 @@ Worker join (`POST /v1/agent/join`) does not use a session either. The proof is 
 
 `POST /v1/apps/{id}/connections` needs sudo mode when the body names an address, and `PUT /v1/apps/{id}/strict` when it turns strict mode off ([ADR 0049](../adr/0049-app-connections.md)). This test sends the body `{}`, so both rows are `ok` outside sudo mode.
 
+`GET /v1/servers/{id}/containers/{engine}/{name}/terminal` opens a WebSocket. A browser always sends `Origin` with one, so a cookie request without it is `forbidden`, as the test sends it.
+
 Columns. The test reads the table by its header row, which is currently written in Indonesian, so the headings are listed here with their meaning:
 
 | Column heading | Caller |
@@ -81,6 +83,7 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | GET | `/v1/servers` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/servers/{id}/containers/{engine}/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/servers/{id}/containers/{engine}/{name}/logs` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/containers/{engine}/{name}/terminal` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | forbidden | forbidden |
 | GET | `/v1/servers/{id}/containers/{engine}/{name}/usage` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/servers/{id}/inventory` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/servers/{id}/management` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |

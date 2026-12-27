@@ -27,6 +27,8 @@ use tracing::error;
 use super::{App, answer, failure};
 use crate::access::{Peer, ops};
 
+pub(super) mod terminal;
+
 /// How many log lines are answered when the query does not say.
 const DEFAULT_LOG_LINES: u32 = 100;
 

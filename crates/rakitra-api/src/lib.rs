@@ -88,9 +88,9 @@ pub use server_management::{
     ContainerUsageInfo, CreatedResource, InventoryEntry, InventoryList, ManagementInfo,
     ManagementLevelName, ManagementRequest, NewContainerEnv, NewContainerPort, NewContainerVolume,
     NewServerContainer, NewServerPod, SERVER_CONTAINER_ACTIONS_PATH, SERVER_CONTAINER_LOGS_PATH,
-    SERVER_CONTAINER_PATH, SERVER_CONTAINER_USAGE_PATH, SERVER_CONTAINERS_PATH,
-    SERVER_INVENTORY_PATH, SERVER_MANAGEMENT_PATH, SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH,
-    SERVER_PODS_PATH,
+    SERVER_CONTAINER_PATH, SERVER_CONTAINER_TERMINAL_PATH, SERVER_CONTAINER_USAGE_PATH,
+    SERVER_CONTAINERS_PATH, SERVER_INVENTORY_PATH, SERVER_MANAGEMENT_PATH, SERVER_POD_ACTIONS_PATH,
+    SERVER_POD_PATH, SERVER_PODS_PATH,
 };
 pub use servers::{
     AGENT_JOIN_PATH, JoinRequest, JoinResponse, NewServerRequest, SERVER_PATH, WorkerInvite,
@@ -208,6 +208,7 @@ pub const PATHS: &[&str] = &[
     SERVER_CONTAINER_ACTIONS_PATH,
     SERVER_CONTAINER_USAGE_PATH,
     SERVER_CONTAINER_LOGS_PATH,
+    SERVER_CONTAINER_TERMINAL_PATH,
     SERVER_POD_PATH,
     SERVER_POD_ACTIONS_PATH,
     SERVER_CONTAINERS_PATH,
@@ -2204,6 +2205,7 @@ mod tests {
                 (SERVER_CONTAINER_ACTIONS_PATH.to_owned(), set(&["post"])),
                 (SERVER_CONTAINER_USAGE_PATH.to_owned(), set(&["get"])),
                 (SERVER_CONTAINER_LOGS_PATH.to_owned(), set(&["get"])),
+                (SERVER_CONTAINER_TERMINAL_PATH.to_owned(), set(&["get"])),
                 (SERVER_POD_PATH.to_owned(), set(&["delete"])),
                 (SERVER_POD_ACTIONS_PATH.to_owned(), set(&["post"])),
                 (SERVER_CONTAINERS_PATH.to_owned(), set(&["post"])),

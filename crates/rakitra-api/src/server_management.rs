@@ -34,6 +34,12 @@ pub const SERVER_CONTAINER_USAGE_PATH: &str = "/v1/servers/{id}/containers/{engi
 /// `GET`: the last lines a container printed ([`ContainerLogs`]).
 pub const SERVER_CONTAINER_LOGS_PATH: &str = "/v1/servers/{id}/containers/{engine}/{name}/logs";
 
+/// `GET`: a terminal inside a container, over a WebSocket. Binary messages
+/// are what is typed and printed; a text message `{"rows":24,"cols":80}`
+/// says the window changed.
+pub const SERVER_CONTAINER_TERMINAL_PATH: &str =
+    "/v1/servers/{id}/containers/{engine}/{name}/terminal";
+
 /// `DELETE`: remove a pod of Podman.
 pub const SERVER_POD_PATH: &str = "/v1/servers/{id}/pods/{name}";
 
@@ -634,6 +640,42 @@ fn add_container_paths(paths: PathsBuilder) -> PathsBuilder {
                         ),
                         &[engine, name],
                         &[("lines", false, "How many, 1 to 500; 100 when absent")],
+                    ),
+                )
+                .build(),
+        )
+        .path(
+            SERVER_CONTAINER_TERMINAL_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Get,
+                    parameters(
+                        operation(
+                            "server_container_terminal",
+                            "Opens a terminal inside a running container over a \
+                             WebSocket, from `manage` up. Needs sudo mode",
+                            server_errors(
+                                ResponsesBuilder::new()
+                                    .response(
+                                        "101",
+                                        ResponseBuilder::new()
+                                            .description("Switched to the WebSocket")
+                                            .build(),
+                                    )
+                                    .response(
+                                        "400",
+                                        error("Not a WebSocket, or a query it does not take"),
+                                    )
+                                    .response("401", error(NO_SESSION))
+                                    .response("403", error(CHANGE_FORBIDDEN)),
+                                closed,
+                            ),
+                        ),
+                        &[engine, name],
+                        &[
+                            ("rows", false, "Lines of the window, 1 to 1000"),
+                            ("cols", false, "Columns of the window, 1 to 1000"),
+                        ],
                     ),
                 )
                 .build(),

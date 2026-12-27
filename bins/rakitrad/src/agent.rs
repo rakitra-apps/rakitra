@@ -321,6 +321,10 @@ const PROXY_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// How many of main's calls the agent works on at once.
 const RELAYED_AT_ONCE: usize = 4;
 
+/// How many reads and writes of terminals run together. Apart from the
+/// others, since each open terminal keeps a read waiting.
+const TERMINAL_CALLS_AT_ONCE: usize = 8;
+
 /// Whatever answers main's calls: `rakitra-helper`, or a stand-in in tests.
 pub(crate) trait Helper: Send + Sync + 'static {
     /// Carries out `request`; `None` when the helper cannot be reached.
@@ -485,8 +489,10 @@ where
     // `receive` is not cancel-safe, so one task owns the reading.
     let (inbox, mut messages) = tokio::sync::mpsc::channel(8);
     let reading = tokio::spawn(crate::agent_endpoint::read_messages(reader, inbox));
-    let (answers, mut finished) = tokio::sync::mpsc::channel(RELAYED_AT_ONCE.saturating_mul(2));
+    let at_once = RELAYED_AT_ONCE.saturating_add(TERMINAL_CALLS_AT_ONCE);
+    let (answers, mut finished) = tokio::sync::mpsc::channel(at_once.saturating_mul(2));
     let permits = Arc::new(tokio::sync::Semaphore::new(RELAYED_AT_ONCE));
+    let terminal_permits = Arc::new(tokio::sync::Semaphore::new(TERMINAL_CALLS_AT_ONCE));
     if let Some(due) = &renewing {
         let ask = Message::Renew {
             csr_pem: due.csr_pem.clone(),
@@ -517,7 +523,13 @@ where
             Message::Ping { seq } => Message::Pong { seq },
             Message::Pong { .. } => continue,
             Message::Call { id, request } => {
-                match relay_call(id, request, &permits, &helper, &answers) {
+                let slots = match request {
+                    HelperRequest::ReadTerminal { .. } | HelperRequest::WriteTerminal { .. } => {
+                        &terminal_permits
+                    }
+                    _ => &permits,
+                };
+                match relay_call(id, request, slots, &helper, &answers) {
                     Some(reply) => reply,
                     None => continue,
                 }
