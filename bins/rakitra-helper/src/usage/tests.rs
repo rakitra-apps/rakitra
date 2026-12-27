@@ -96,3 +96,31 @@ fn a_cgroup_that_is_not_a_directory_is_an_error() {
 
     assert_eq!(measured.unwrap_err().reason, HelperFailure::Io);
 }
+
+#[tokio::test]
+async fn an_app_is_measured_where_its_instances_run() {
+    for init in [Init::Systemd, Init::OpenRc] {
+        let mut fixture = Fixture::new();
+        fixture.system.init = init;
+        let web: AppName = "web".parse().unwrap();
+
+        let measured = app(&fixture.system, &web).await.unwrap();
+
+        let HelperResponse::AppUsage { usage: Some(usage) } = measured else {
+            panic!("not measured: {measured:?}");
+        };
+        assert_eq!(usage.instances, 0, "{init:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_on_docker_is_not_measured() {
+    let fixture = Fixture::new();
+    let env = &fixture.system.paths.env;
+    std::fs::create_dir_all(env).unwrap();
+    std::fs::write(env.join("web.docker"), "").unwrap();
+
+    let measured = app(&fixture.system, &"web".parse().unwrap()).await;
+
+    assert_eq!(measured.unwrap(), HelperResponse::AppUsage { usage: None });
+}

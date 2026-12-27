@@ -1393,4 +1393,21 @@ pub(crate) mod tests {
         assert!(result.is_ok());
         assert_eq!(fake.lines(), ["/usr/bin/journalctl --quiet"; 2]);
     }
+
+    #[tokio::test]
+    async fn an_attached_run_that_ended_takes_a_resize_and_a_kill() {
+        let mut child = tokio::process::Command::new("/bin/true").spawn().unwrap();
+        Attached::window_changed(&mut child);
+        child.wait().await.unwrap();
+
+        Attached::window_changed(&mut child);
+        Attached::kill(&mut child);
+    }
+
+    #[test]
+    fn the_environment_of_a_command_is_printed_by_name_only() {
+        let env = CommandEnv(vec![("TOKEN".to_owned(), "hunter2".to_owned().into())]);
+
+        assert_eq!(format!("{env:?}"), "[\"TOKEN\"]");
+    }
 }

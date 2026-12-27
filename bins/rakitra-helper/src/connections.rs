@@ -1483,4 +1483,17 @@ mod tests {
         let applied = apply_at(&fixture, INSPECTED).await;
         assert_eq!(applied.unwrap_err().reason, HelperFailure::Io);
     }
+
+    #[tokio::test]
+    async fn a_saved_state_that_cannot_be_opened_is_an_error() {
+        let fixture = fixture();
+        let dir = &fixture.system.paths.connections;
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::write(dir, "").unwrap();
+
+        let names = variables(&fixture.system, &"web".parse().unwrap()).await;
+
+        assert!(names.is_err());
+    }
 }

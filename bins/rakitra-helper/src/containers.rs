@@ -1576,4 +1576,55 @@ mod tests {
             format!("{},-T,5432,-T,6379", network_flag(Init::OpenRc))
         );
     }
+
+    #[tokio::test]
+    async fn a_docker_host_without_podman_only_removes_from_docker() {
+        let fixture = ready();
+        std::fs::write(&fixture.system.paths.docker, "").unwrap();
+        std::fs::remove_file(&fixture.system.paths.podman).unwrap();
+
+        let answer = fixture
+            .ask(HelperRequest::RemoveImages {
+                app: app(),
+                engine: ContainerEngine::Docker,
+                keep: Vec::new().try_into().unwrap(),
+            })
+            .await;
+
+        assert_eq!(answer, HelperResponse::Done);
+    }
+
+    #[tokio::test]
+    async fn a_keeper_that_cannot_be_removed_fails_the_removal() {
+        let fixture = ready();
+        std::fs::create_dir_all(keeper(&fixture)).unwrap();
+
+        let answer = fixture
+            .ask(HelperRequest::RemoveAppData { app: app() })
+            .await;
+
+        assert_eq!(answer, failed(HelperFailure::Io));
+    }
+
+    #[tokio::test]
+    async fn a_pod_is_written_without_systemd() {
+        let mut fixture = ready();
+        fixture.system.init = Init::OpenRc;
+        std::fs::create_dir_all(&fixture.system.paths.init_d).unwrap();
+        std::fs::create_dir_all(&fixture.system.paths.runlevel).unwrap();
+
+        let answer = fixture
+            .ask(HelperRequest::WriteContainerUnit { spec: pod_spec() })
+            .await;
+
+        assert_eq!(answer, HelperResponse::Done);
+        assert!(
+            fixture
+                .system
+                .paths
+                .init_d
+                .join("rakitra-ctr-web")
+                .is_file()
+        );
+    }
 }
