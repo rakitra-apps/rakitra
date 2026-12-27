@@ -1817,3 +1817,28 @@ async fn an_answer_to_another_question_creates_nothing() {
         assert_error(&pod, ErrorCode::Internal);
     }
 }
+
+#[tokio::test]
+async fn a_change_that_cannot_be_recorded_is_still_answered() {
+    let rig = rig(HelperResponse::Done).await;
+    let restart = json!({"action": "restart"});
+    let image = json!({"image": "docker.io/library/nginx:1"});
+
+    for (tail, body) in [
+        ("services/nginx/actions", &restart),
+        ("images/docker/remove", &image),
+    ] {
+        // Every call in turn, until the request needs none that fails.
+        let database = &rig.f.app.database;
+        for n in 0.. {
+            database.fail_call(n);
+            let answer = rig.call("POST", tail, Some(body)).await;
+            let needed = database.calls_made();
+            database.fail_call(u64::MAX);
+            if needed <= n {
+                assert!(answer.status < 300, "{tail}: {answer:?}");
+                break;
+            }
+        }
+    }
+}

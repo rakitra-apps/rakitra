@@ -1292,7 +1292,8 @@ mod tests {
     /// The apps `web` and `api` on the main server, made by an owner in
     /// sudo mode; the fixture, its bearer header and their ids.
     async fn two_apps() -> (Fixture, [(&'static str, String); 1], String, String) {
-        let f = fixture().await;
+        // An engine is told to apply the rules that changed.
+        let f = crate::api::session::tests::fixture_with(true).await;
         workloads::register_main(&f.app.database).await.unwrap();
         let auth = [bearer(&f.signed_in("bearer").await)];
         let (_, environment) = shop(&f, &auth).await;

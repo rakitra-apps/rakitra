@@ -1514,8 +1514,17 @@ mod tests {
     async fn a_path_that_is_no_route_is_a_page_only_to_a_read_outside_the_api() {
         let f = super::session::tests::fixture().await;
 
-        for line in ["GET /v1", "GET /v1/nothing", "POST /projects"] {
+        for line in [
+            "GET /v1",
+            "GET /v1/nothing",
+            "POST /projects",
+            "GET /_app/gone.js",
+            "HEAD /_app/gone.js",
+        ] {
             assert_eq!(status_of(&f, line, "").await, 404, "{line}");
         }
+        // The index of the web UI, or nothing in a build without one.
+        let status = status_of(&f, "GET /projects", "").await;
+        assert!([200, 404].contains(&status), "{status}");
     }
 }
