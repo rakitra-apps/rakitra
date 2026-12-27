@@ -106,6 +106,7 @@ impl HelperClient {
             | HelperResponse::Inspected { .. }
             | HelperResponse::Usage { .. }
             | HelperResponse::ContainerLog { .. }
+            | HelperResponse::Services { .. }
             | HelperResponse::Created { .. }
             | HelperResponse::ItemsPresent { .. }
             | HelperResponse::Terminal { .. }
@@ -129,6 +130,7 @@ impl HelperClient {
             | HelperResponse::Inspected { .. }
             | HelperResponse::Usage { .. }
             | HelperResponse::ContainerLog { .. }
+            | HelperResponse::Services { .. }
             | HelperResponse::Created { .. }
             | HelperResponse::ItemsPresent { .. }
             | HelperResponse::Terminal { .. }

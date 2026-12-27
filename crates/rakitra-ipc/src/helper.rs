@@ -24,7 +24,7 @@ use crate::{
     ActionTarget, ContainerAction, ContainerDetail, ContainerItem, ContainerLogLine, ContainerSpec,
     ContainerUsage, Engine, ImageSelector, InventoryItem, InventorySource, ItemData, Limits,
     PodSpec, RegistryHost, RegistryPassword, RegistryUser, ResourceKind, ResourceName,
-    TerminalData, TerminalSize,
+    TerminalData, TerminalSize, UnitAction, UnitInfo, UnitName,
 };
 
 pub use crate::build::{
@@ -578,6 +578,35 @@ pub enum HelperRequest {
         /// Its name or ID.
         name: ResourceName,
     },
+    /// Answers with a page of the native services of the server, at `full`
+    /// (ADR 0053).
+    ListServices {
+        /// How many to skip: the `next` of the answer before.
+        offset: u32,
+        /// The most this request may use, whatever the server's level.
+        ceiling: ManagementLevel,
+    },
+    /// Starts, stops, restarts, enables or disables a native service, at
+    /// `full`. What keeps the server reachable is never stopped.
+    ControlService {
+        /// Which.
+        name: UnitName,
+        /// What to do.
+        action: UnitAction,
+        /// The most this request may use, whatever the server's level.
+        ceiling: ManagementLevel,
+    },
+    /// Answers with the last lines of a native service in the journal, at
+    /// `full`, as a [`HelperResponse::ContainerLog`].
+    ServiceLogs {
+        /// Which.
+        name: UnitName,
+        /// How many lines, at most
+        /// [`MAX_CONTAINER_LOG_LINES`](crate::MAX_CONTAINER_LOG_LINES).
+        lines: u32,
+        /// The most this request may use, whatever the server's level.
+        ceiling: ManagementLevel,
+    },
     /// Answers with the last lines a container printed, from `manage` up.
     ContainerLogs {
         /// Whose.
@@ -637,7 +666,8 @@ impl HelperRequest {
             | Self::PushServerImage { .. }
             | Self::PruneServerImages { .. }
             | Self::PruneVolumes { .. }
-            | Self::PruneNetworks { .. } => image_answer_limits(),
+            | Self::PruneNetworks { .. }
+            | Self::ControlService { .. } => image_answer_limits(),
             Self::Ping
             | Self::CreateVolume { .. }
             | Self::RemoveVolume { .. }
@@ -662,6 +692,8 @@ impl HelperRequest {
             | Self::InspectContainer { .. }
             | Self::ContainerUsage { .. }
             | Self::ContainerLogs { .. }
+            | Self::ListServices { .. }
+            | Self::ServiceLogs { .. }
             | Self::OpenTerminal { .. }
             | Self::ReadTerminal { .. }
             | Self::WriteTerminal { .. }
@@ -1218,6 +1250,14 @@ pub enum HelperResponse {
         /// At most [`MAX_INVENTORY_ITEMS`](crate::MAX_INVENTORY_ITEMS)
         /// entries.
         items: Vec<InventoryItem>,
+        /// Where the next page starts, when there is one.
+        #[serde(deserialize_with = "Option::deserialize")]
+        next: Option<u32>,
+    },
+    /// The answer to [`HelperRequest::ListServices`].
+    Services {
+        /// At most [`MAX_INVENTORY_ITEMS`](crate::MAX_INVENTORY_ITEMS).
+        services: Vec<UnitInfo>,
         /// Where the next page starts, when there is one.
         #[serde(deserialize_with = "Option::deserialize")]
         next: Option<u32>,

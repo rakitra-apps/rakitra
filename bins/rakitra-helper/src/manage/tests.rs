@@ -2,6 +2,7 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 
 use rakitra_core::ManagementState;
+use rakitra_ipc::UnitAction;
 use rakitra_ipc::helper::HelperRequest;
 use rakitra_ipc::{ContainerSpec, TerminalData, TerminalSize};
 use serde_json::json;
@@ -617,4 +618,42 @@ async fn only_so_many_terminals_are_open_and_a_lowered_level_ends_one() {
         fixture.ask(HelperRequest::ReadTerminal { session }).await,
         refused(HelperFailure::LevelTooLow)
     );
+}
+
+fn control(name: &str, action: UnitAction, ceiling: ManagementLevel) -> HelperRequest {
+    HelperRequest::ControlService {
+        name: name.parse().unwrap(),
+        action,
+        ceiling,
+    }
+}
+
+#[tokio::test]
+async fn native_services_need_the_full_level() {
+    let fixture = ready("manage\n");
+    let request = control("nginx", UnitAction::Stop, ManagementLevel::Full);
+    assert_eq!(
+        fixture.ask(request).await,
+        HelperResponse::Failed {
+            reason: HelperFailure::LevelTooLow
+        }
+    );
+    assert!(!ran(&fixture, "systemctl"));
+}
+
+#[tokio::test]
+async fn a_service_is_judged_by_what_its_name_stands_for() {
+    let fixture = ready("full\n");
+    fixture.system.runner.print_next(
+        "show",
+        "Id=ssh.service\nNames=ssh.service sshd.service\nLoadState=loaded\n",
+    );
+    let request = control("remote-login", UnitAction::Stop, ManagementLevel::Full);
+    assert_eq!(
+        fixture.ask(request).await,
+        HelperResponse::Failed {
+            reason: HelperFailure::Protected
+        }
+    );
+    assert!(!ran(&fixture, "stop"));
 }

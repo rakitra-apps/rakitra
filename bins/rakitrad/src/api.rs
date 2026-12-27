@@ -104,10 +104,11 @@ use rakitra_api::{
     SERVER_IMAGE_REMOVE_PATH, SERVER_IMAGE_TAG_PATH, SERVER_INVENTORY_PATH, SERVER_MANAGEMENT_PATH,
     SERVER_NETWORK_CREATE_PATH, SERVER_NETWORK_PRUNE_PATH, SERVER_NETWORK_REMOVE_PATH, SERVER_PATH,
     SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH, SERVER_PODS_PATH, SERVER_REGISTRIES_PATH,
-    SERVER_REGISTRY_PATH, SERVER_SECRET_PATH, SERVER_SECRETS_PATH, SERVER_STACKS_PATH,
-    SERVER_VOLUME_CREATE_PATH, SERVER_VOLUME_PRUNE_PATH, SERVER_VOLUME_REMOVE_PATH, SERVERS_PATH,
-    SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH,
-    USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
+    SERVER_REGISTRY_PATH, SERVER_SECRET_PATH, SERVER_SECRETS_PATH, SERVER_SERVICE_ACTIONS_PATH,
+    SERVER_SERVICE_LOGS_PATH, SERVER_SERVICES_PATH, SERVER_STACKS_PATH, SERVER_VOLUME_CREATE_PATH,
+    SERVER_VOLUME_PRUNE_PATH, SERVER_VOLUME_REMOVE_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
+    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
+    VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -381,6 +382,18 @@ fn workload_routes() -> Router<App> {
             post(server_management::create_container),
         )
         .route(SERVER_PODS_PATH, post(server_management::create_pod))
+        .route(
+            SERVER_SERVICES_PATH,
+            get(server_management::services::list_services),
+        )
+        .route(
+            SERVER_SERVICE_ACTIONS_PATH,
+            post(server_management::services::act_on_service),
+        )
+        .route(
+            SERVER_SERVICE_LOGS_PATH,
+            get(server_management::services::service_logs),
+        )
         .route(
             SERVER_STACKS_PATH,
             post(server_management::stacks::create_stack),

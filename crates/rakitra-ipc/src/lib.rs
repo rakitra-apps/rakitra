@@ -38,6 +38,7 @@ pub mod network;
 #[cfg(unix)]
 mod peer;
 pub mod proxy;
+mod services;
 mod terminal;
 
 pub use create::{
@@ -60,6 +61,7 @@ pub use manage::{
 };
 #[cfg(unix)]
 pub use peer::require_peer_uid;
+pub use services::{BadUnitName, MAX_SERVICE_UNIT, UnitAction, UnitInfo, UnitName};
 pub use terminal::{
     BadSize, ChunkTooLong, MAX_TERMINAL_CHUNK, MAX_TERMINAL_SIDE, TerminalData, TerminalSize,
 };

@@ -52,6 +52,15 @@ pub const SERVER_CONTAINERS_PATH: &str = "/v1/servers/{id}/containers";
 /// `POST`: create the services of a Compose file ([`NewServerStack`]).
 pub const SERVER_STACKS_PATH: &str = "/v1/servers/{id}/stacks";
 
+/// `GET`: one page of the native services of a server ([`ServiceList`]).
+pub const SERVER_SERVICES_PATH: &str = "/v1/servers/{id}/services";
+
+/// `POST`: act on a native service ([`ServiceActionRequest`]).
+pub const SERVER_SERVICE_ACTIONS_PATH: &str = "/v1/servers/{id}/services/{name}/actions";
+
+/// `GET`: the last lines of a native service ([`ContainerLogs`]).
+pub const SERVER_SERVICE_LOGS_PATH: &str = "/v1/servers/{id}/services/{name}/logs";
+
 /// `POST`: create a pod of Podman ([`NewServerPod`]).
 pub const SERVER_PODS_PATH: &str = "/v1/servers/{id}/pods";
 
@@ -269,6 +278,54 @@ pub struct NewServerContainer {
     /// The network of the server. Takes the `full` level.
     #[serde(default)]
     pub host_network: bool,
+}
+
+/// What is done to a native service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceActionName {
+    /// Start it now.
+    Start,
+    /// Stop it now.
+    Stop,
+    /// Stop and start it.
+    Restart,
+    /// Start it at boot.
+    Enable,
+    /// Do not start it at boot.
+    Disable,
+}
+
+/// The body that acts on a native service.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceActionRequest {
+    /// The action.
+    pub action: ServiceActionName,
+}
+
+/// One native service of a server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceEntry {
+    /// Its name, without `.service`.
+    pub name: String,
+    /// Its state, such as `active`, `inactive` or `failed`.
+    pub state: String,
+    /// Whether it starts at boot, as the init system words it.
+    pub boot: String,
+    /// Whether Rakitra refuses some or all changes to it.
+    pub protected: bool,
+}
+
+/// A page of the native services of a server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceList {
+    /// The services of this page, by name.
+    pub services: Vec<ServiceEntry>,
+    /// The `offset` of the next page, when there is one.
+    pub next: Option<u32>,
 }
 
 /// The services of a Compose file, to create on a server (ADR 0050).
@@ -1151,6 +1208,83 @@ fn add_container_paths(paths: PathsBuilder) -> PathsBuilder {
                             ),
                         ),
                         &[engine, name],
+                        &[("lines", false, "How many, 1 to 500; 100 when absent")],
+                    ),
+                )
+                .build(),
+        )
+        .path(
+            SERVER_SERVICES_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Get,
+                    parameters(
+                        operation(
+                            "server_services",
+                            "The native services of a server, at `full`",
+                            server_errors(
+                                read("A page of them", "ServiceList").response(
+                                    "400",
+                                    error("The query is not what this endpoint takes"),
+                                ),
+                                closed,
+                            ),
+                        ),
+                        &[],
+                        &[("offset", false, "The `next` of the page before")],
+                    ),
+                )
+                .build(),
+        )
+        .path(
+            SERVER_SERVICE_ACTIONS_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Post,
+                    with_body(
+                        parameters(
+                            operation(
+                                "act_on_server_service",
+                                "Starts, stops, restarts, enables or disables a \
+                                 native service, at `full`. Needs sudo mode",
+                                server_errors(
+                                    Responses::builder()
+                                        .response(
+                                            "204",
+                                            ResponseBuilder::new().description("Done").build(),
+                                        )
+                                        .response("401", error(NO_SESSION))
+                                        .response("403", error(CHANGE_FORBIDDEN)),
+                                    "The level is not `full`, or the service is \
+                                     protected",
+                                ),
+                            ),
+                            &[name],
+                            &[],
+                        ),
+                        "ServiceActionRequest",
+                    ),
+                )
+                .build(),
+        )
+        .path(
+            SERVER_SERVICE_LOGS_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Get,
+                    parameters(
+                        operation(
+                            "server_service_logs",
+                            "The last journal lines of a native service, at `full`",
+                            server_errors(
+                                read("The lines", "ContainerLogs").response(
+                                    "400",
+                                    error("The query is not what this endpoint takes"),
+                                ),
+                                closed,
+                            ),
+                        ),
+                        &[name],
                         &[("lines", false, "How many, 1 to 500; 100 when absent")],
                     ),
                 )

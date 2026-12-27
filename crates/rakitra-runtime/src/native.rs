@@ -226,6 +226,7 @@ impl RuntimeDriver for NativeDriver {
             | HelperResponse::Inspected { .. }
             | HelperResponse::Usage { .. }
             | HelperResponse::ContainerLog { .. }
+            | HelperResponse::Services { .. }
             | HelperResponse::Created { .. }
             | HelperResponse::ItemsPresent { .. }
             | HelperResponse::Terminal { .. }

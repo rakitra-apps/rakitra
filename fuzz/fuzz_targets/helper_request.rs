@@ -48,6 +48,9 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::InspectContainer { .. }
         | HelperRequest::ContainerUsage { .. }
         | HelperRequest::ContainerLogs { .. }
+        | HelperRequest::ListServices { .. }
+        | HelperRequest::ControlService { .. }
+        | HelperRequest::ServiceLogs { .. }
         | HelperRequest::CreateContainer { .. }
         | HelperRequest::CreatePod { .. }
         | HelperRequest::WriteContainerItem { .. }

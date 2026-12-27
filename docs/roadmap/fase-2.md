@@ -84,7 +84,7 @@ The containers, images, volumes and networks of the Docker and Podman of a serve
 - [x] **3.6** ✅ 🔒 Volumes and networks: create, remove and prune. The behaviour of real engines is checked by 3.10.
 - [x] **3.7** ✅ 🔒 Rakitra's own secrets and configs, encrypted, and stacks from Compose files. The behaviour of real engines is checked by 3.10.
 - **3.8** Removed: Docker Swarm ([ADR 0051](../adr/0051-server-management-owner-changes.md)).
-- [ ] **3.9** ⬜ 🔒 📝 Native services of the server: list, start, stop, restart, enable and logs, with `systemd` and OpenRC.
+- [x] **3.9** ✅ 🔒 📝 Native services of the server: list, start, stop, restart, enable and logs, with `systemd` and OpenRC. OpenRC keeps no log per service ([ADR 0053](../adr/0053-native-services.md), proposed). The behaviour of real systems is checked by 3.10.
 - [ ] **3.10** ⬜ 🔒 System test, documentation and `CHANGELOG.md`.
 
 ## M4 · Basic web UI

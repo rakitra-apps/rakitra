@@ -33,6 +33,7 @@ pub(super) mod images;
 pub(super) mod items;
 pub(super) mod kept;
 pub(super) mod resources;
+pub(super) mod services;
 pub(super) mod stacks;
 pub(super) mod terminal;
 

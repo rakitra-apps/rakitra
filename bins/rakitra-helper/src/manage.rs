@@ -9,6 +9,7 @@ mod create;
 mod images;
 mod items;
 mod resources;
+mod services;
 mod terminal;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -629,6 +630,7 @@ pub(crate) use items::{items_present, write_item};
 pub(crate) use resources::{
     create_network, create_volume, prune_networks, prune_volumes, remove_network, remove_volume,
 };
+pub(crate) use services::{control_service, list_services, service_logs};
 pub(crate) use terminal::{Terminals, close as close_terminal, close_all as close_terminals};
 pub(crate) use terminal::{open as open_terminal, read as read_terminal, write as write_terminal};
 

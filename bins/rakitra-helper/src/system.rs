@@ -35,6 +35,10 @@ pub(crate) struct Paths {
     pub(crate) run_specs: PathBuf,
     /// The runlevel `OpenRC` starts instances from at boot.
     pub(crate) runlevel: PathBuf,
+    /// Every runlevel, `/etc/runlevels`.
+    pub(crate) runlevels: PathBuf,
+    /// Where `OpenRC` marks what runs, `/run/openrc`.
+    pub(crate) openrc_state: PathBuf,
     /// The parent of the cgroups `rakitra-run` makes, `/sys/fs/cgroup/rakitra`.
     pub(crate) cgroup: PathBuf,
     /// Where the logs of `OpenRC` apps are written, `/var/log/rakitra`.
@@ -100,6 +104,8 @@ impl Paths {
             init_d: PathBuf::from(openrc::INIT_DIR),
             run_specs: PathBuf::from(openrc::SPEC_DIR),
             runlevel: PathBuf::from(openrc::RUNLEVEL_DIR),
+            runlevels: PathBuf::from("/etc/runlevels"),
+            openrc_state: PathBuf::from("/run/openrc"),
             cgroup: PathBuf::from(openrc::CGROUP_DIR),
             log_dir: PathBuf::from(openrc::LOG_DIR),
             degraded_flag: PathBuf::from(openrc::DEGRADED_FLAG),
@@ -370,6 +376,25 @@ impl<R: Runner> System<R> {
                 internal,
             } => {
                 return manage::create_network(self, *engine, name, *internal)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::ListServices { offset, ceiling } => {
+                return manage::list_services(self, *offset, *ceiling)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::ControlService {
+                name,
+                action,
+                ceiling,
+            } => manage::control_service(self, name, *action, *ceiling).await,
+            HelperRequest::ServiceLogs {
+                name,
+                lines,
+                ceiling,
+            } => {
+                return manage::service_logs(self, name, *lines, *ceiling)
                     .await
                     .unwrap_or_else(|failure| failed(&failure));
             }
@@ -667,6 +692,8 @@ pub(crate) mod tests {
                 init_d: root.join("init.d"),
                 run_specs: root.join("etc-rakitra/run"),
                 runlevel: root.join("runlevels-default"),
+                runlevels: root.join("runlevels"),
+                openrc_state: root.join("openrc-state"),
                 cgroup: root.join("cgroup/rakitra"),
                 log_dir: root.join("var-log-rakitra"),
                 degraded_flag: root.join("etc-rakitra/run.allow-degraded"),
@@ -819,6 +846,8 @@ pub(crate) mod tests {
                 init_d: PathBuf::from("/etc/init.d"),
                 run_specs: PathBuf::from("/etc/rakitra/run"),
                 runlevel: PathBuf::from("/etc/runlevels/default"),
+                runlevels: PathBuf::from("/etc/runlevels"),
+                openrc_state: PathBuf::from("/run/openrc"),
                 cgroup: PathBuf::from("/sys/fs/cgroup/rakitra"),
                 log_dir: PathBuf::from("/var/log/rakitra"),
                 degraded_flag: PathBuf::from("/etc/rakitra/run.allow-degraded"),
