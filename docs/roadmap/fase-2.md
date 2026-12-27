@@ -22,7 +22,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 | Milestone | Contents | Steps | Status |
 |---|---|---|---|
 | M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
-| M2 | Connections between apps: declared connections, strict rules per app | 5 | ⬜ 0/5 |
+| M2 | Connections between apps: declared connections, strict rules per app | 5 | 🔄 1/5 |
 | M3 | Docker, Podman and server management | 10 | ⬜ 0/10 |
 | M4 | Basic web UI | 9 | ⬜ 0/9 |
 | M5 | Terminal UI | 4 | ⬜ 0/4 |
@@ -61,7 +61,7 @@ Rules for which app may reach which, for native, Podman and Docker apps. Added b
 - Likely mechanism, to be proven in 2.1: `nftables` rules that match the `rk-<app>` user of native and rootless Podman traffic, and the network of the app for Docker.
 - Limits: connections are between apps on the same server (between servers needs the mesh of Phase 4), and the services inside one Compose app still share its pod.
 
-- [ ] **2.1** ⬜ 🔒 📝 Spike on the tier 1 distributions and an ADR: the connection model (source, target, port), how an app finds the target's address, both instances of a zero downtime deployment, what a strict app may reach besides its connections (internet, private and link local addresses, local databases), enforcement for each runtime, and workers.
+- [x] **2.1** ✅ 🔒 📝 Spike and [ADR 0049](../adr/0049-app-connections.md): `nftables` rules per `rk-<app>` user, a stable connection port for each declared connection, and a forwarder per connection for Docker. Measured on Debian 13, Ubuntu 22.04 and Alpine.
 - [ ] **2.2** ⬜ 🔒 Migration, IPC, API and CLI: declare and remove connections, turn strict rules on for an app, audit log.
 - [ ] **2.3** ⬜ 🔒 Helper: connections and strict rules for native and Podman apps, with `systemd` and OpenRC, on the main server and on workers. The rules are there before the app starts and survive a reboot, and a strict app does not start without them.
 - [ ] **2.4** ⬜ 🔒 The same for Docker apps.
