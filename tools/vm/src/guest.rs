@@ -493,7 +493,7 @@ impl<'r> Vm<'r> {
         };
         let qemu_log = vm.command.1.clone();
         vm.wait_for_ssh(&qemu_log)?;
-        vm.check_with(&["cloud-init", "status", "--wait"], vm.timeouts.ready)?;
+        vm.check_within(&["cloud-init", "status", "--wait"], vm.timeouts.ready)?;
         Ok(vm)
     }
 
@@ -570,10 +570,14 @@ impl<'r> Vm<'r> {
     ///
     /// [`VmError::Remote`] when it fails, or as [`Vm::exec`].
     pub fn check(&mut self, args: &[&str]) -> Result<String, VmError> {
-        self.check_with(args, self.timeouts.command)
+        self.check_within(args, self.timeouts.command)
     }
 
-    fn check_with(&mut self, args: &[&str], timeout: Duration) -> Result<String, VmError> {
+    pub(crate) fn check_within(
+        &mut self,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<String, VmError> {
         let output = self.exec_with(args, None, timeout)?;
         if output.success() {
             return Ok(output.stdout_text());
@@ -659,7 +663,7 @@ impl<'r> Vm<'r> {
         let (command, log) = self.command.clone();
         self.qemu = self.runner.start(&command, &log)?;
         self.wait_for_ssh(&log)?;
-        self.check_with(&["cloud-init", "status", "--wait"], self.timeouts.ready)?;
+        self.check_within(&["cloud-init", "status", "--wait"], self.timeouts.ready)?;
         Ok(())
     }
 

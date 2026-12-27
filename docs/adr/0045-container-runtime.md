@@ -161,6 +161,21 @@ The unit name cannot collide with an instance unit: instance units always contai
 - **Database**, migration 0026: a release holds either a program or a pinned image, a deployment can have the kind `image`, and an app stores the writable root option and the added capabilities.
 - **API and CLI**: a deployment of a container app has the kind `image` with an optional `image`, which is also saved to the app (`rakitra deploy --image`).
 
+### Measured with the implementation
+
+The `containers` system test on Debian 13 (Podman 5.4.2, 1 vCPU, 512 MiB) with three idle container apps, `MemoryCurrent` of each unit, 2026-12-27:
+
+| Unit | Memory |
+|---|---|
+| Instance of an app (three of them) | 3.7 to 4.0 MiB |
+| Keeper of the first app | 1.7 MiB |
+| Keeper of each further app | 0.6 MiB |
+| `rakitrad` | 4.2 MiB |
+| `rakitra-helper` | 0.9 MiB |
+| `rakitra-proxy` | 0.9 MiB |
+
+The whole server used 133 MiB of 464 MiB. The app in the test is a small static web server, so these numbers are the cost of the container around it, not of a real app. The same run covered the sandbox of the pull unit, reading the journal of a container, and the health check through Podman's port forwarder.
+
 ### Not in step 1.3
 
 Private registries, containers on workers and on Alpine, Dockerfile builds, Compose, and persistent volumes (step 1.5): whatever a container writes is gone after a redeployment. Step 1.3 fails with a clear message when Podman is not installed; the installer adds it in step 1.7.

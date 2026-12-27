@@ -6,6 +6,11 @@
 //!   [`BODY`], followed by a `VERSION` line when given. `serve-public` does
 //!   the same on every address, for the platforms the benchmark compares with
 //!   (roadmap 10.8), whose proxy sits in another container.
+//!   On every address it also answers `GET /reach/IP:PORT` with whether it can
+//!   open a TCP connection there, for the `containers` scenario.
+//! - `rakitra-vm-app registry ADDR DIR` serves the images in `DIR` as a
+//!   read-only registry: `DIR/TAG` is an OCI image layout, pulled as
+//!   `ADDR/NAME:TAG` under any name.
 //! - `rakitra-vm-app get ADDR HOST [PATH [ENCODING]]` sends `GET PATH` (`/`
 //!   by default) with `Host: HOST` to `ADDR`, and `Accept-Encoding: ENCODING`
 //!   when given, and prints the status code on the first line, then the body.
@@ -19,6 +24,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -79,6 +85,13 @@ pub enum Mode {
         /// Listen on every address instead.
         public: bool,
     },
+    /// Serve the images in a directory as a read-only registry.
+    Registry {
+        /// Where to listen.
+        addr: SocketAddr,
+        /// The directory with one OCI image layout per tag.
+        dir: String,
+    },
     /// Request `host` while `command` switches it to another version.
     Watch {
         /// Where to connect.
@@ -135,6 +148,15 @@ pub fn mode(args: &[String], port: Option<&str>) -> Result<Mode, String> {
                 public: serve == "serve-public",
             })
         }
+        [registry, addr, dir] if registry == "registry" && dir.starts_with('/') => {
+            let addr = addr
+                .parse()
+                .map_err(|_| format!("{addr:?} is not an address such as 127.0.0.1:5000"))?;
+            Ok(Mode::Registry {
+                addr,
+                dir: dir.clone(),
+            })
+        }
         [get, addr, host, rest @ ..] if get == "get" && rest.len() <= 2 => {
             let (addr, host) = target(addr, host)?;
             let path = rest.first().map_or("/", String::as_str);
@@ -174,7 +196,7 @@ pub fn mode(args: &[String], port: Option<&str>) -> Result<Mode, String> {
 
 /// The usage line.
 const USAGE: &str = "usage: rakitra-vm-app serve [VERSION] | get ADDR HOST [PATH [ENCODING]] \
-                     | watch ADDR HOST FROM TO -- COMMAND... | probe DATA_DIR OTHER_FILE";
+                     | watch ADDR HOST FROM TO -- COMMAND... | registry ADDR DIR | probe DATA_DIR OTHER_FILE";
 
 /// Whether `text` fits in a request line or a header.
 fn plain(text: &str) -> bool {
@@ -268,18 +290,28 @@ fn content_length(head: &[u8]) -> u64 {
         .unwrap_or(0)
 }
 
-/// Answers one request on `stream` with `200` and `body`, after reading the
-/// body it was sent: closing with it unread would reset the connection.
-///
-/// # Errors
-///
-/// When the request cannot be read or the answer written.
-pub fn answer(stream: &mut (impl Read + Write), body: &str) -> io::Result<()> {
+/// The request target of a request head, or an empty string.
+fn request_target(head: &[u8]) -> String {
+    String::from_utf8_lossy(head)
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Reads one request from `stream`, its body included: closing with it
+/// unread would reset the connection. Returns the method and target.
+fn request(stream: &mut impl Read) -> io::Result<(bool, String)> {
     let head = read_head(stream)?;
     io::copy(
         &mut Read::by_ref(stream).take(content_length(&head)),
         &mut io::sink(),
     )?;
+    Ok((head.starts_with(b"HEAD "), request_target(&head)))
+}
+
+/// Writes a `200` answer with `body`.
+fn respond(stream: &mut impl Write, body: &str) -> io::Result<()> {
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -288,16 +320,142 @@ pub fn answer(stream: &mut (impl Read + Write), body: &str) -> io::Result<()> {
     stream.flush()
 }
 
+/// Answers one request on `stream` with `200` and `body`.
+///
+/// # Errors
+///
+/// When the request cannot be read or the answer written.
+pub fn answer(stream: &mut (impl Read + Write), body: &str) -> io::Result<()> {
+    request(stream)?;
+    respond(stream, body)
+}
+
+/// What `GET /reach/IP:PORT` answers; `None` for any other target.
+fn reach(target: &str) -> Option<String> {
+    let addr: SocketAddr = target.strip_prefix("/reach/")?.parse().ok()?;
+    let open = TcpStream::connect_timeout(&addr, IO_TIMEOUT).is_ok();
+    Some(format!("{}\n", if open { "open" } else { "closed" }))
+}
+
 /// Answers every connection to `listener`, one at a time, for ever. A
-/// connection that fails is dropped; the next one is served.
-pub fn serve(listener: &TcpListener, body: &str) -> ! {
+/// connection that fails is dropped; the next one is served. With
+/// `reaches`, `GET /reach/IP:PORT` is answered too.
+pub fn serve(listener: &TcpListener, body: &str, reaches: bool) -> ! {
     loop {
         if let Ok((mut stream, _)) = listener.accept() {
             // A client that stalls or goes away only loses its own answer.
             let _ = stream
                 .set_read_timeout(Some(IO_TIMEOUT))
                 .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
-                .and_then(|()| answer(&mut stream, body));
+                .and_then(|()| request(&mut stream))
+                .and_then(|(_, target)| {
+                    let reached = reaches.then(|| reach(&target)).flatten();
+                    respond(&mut stream, reached.as_deref().unwrap_or(body))
+                });
+        }
+    }
+}
+
+/// The media type of the manifests in an OCI image layout.
+const MANIFEST_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
+
+/// Whether `text` is the tag of an image layout: a plain file name.
+fn is_tag(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with('.')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// The hex part of a `sha256:` digest.
+fn digest_hex(text: &str) -> Option<&str> {
+    let hex = text.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
+}
+
+/// The digest of the manifest of the image layout in `layout`.
+fn manifest_digest(layout: &Path) -> Option<String> {
+    let index: String = std::fs::read_to_string(layout.join("index.json"))
+        .ok()?
+        .split_whitespace()
+        .collect();
+    let digest = index.split_once("\"digest\":\"")?.1.split_once('"')?.0;
+    digest_hex(digest).map(|_| digest.to_owned())
+}
+
+/// The blob `digest` of any image layout in `dir`.
+fn blob(dir: &Path, digest: &str) -> Option<Vec<u8>> {
+    let hex = digest_hex(digest)?;
+    std::fs::read_dir(dir).ok()?.find_map(|entry| {
+        let path = entry.ok()?.path().join("blobs/sha256").join(hex);
+        std::fs::read(path).ok()
+    })
+}
+
+/// What the registry has at `target`: content type, digest and content.
+/// `None` is `404`.
+#[must_use]
+pub fn registry_object(dir: &Path, target: &str) -> Option<(&'static str, String, Vec<u8>)> {
+    let rest = target.strip_prefix("/v2/")?;
+    if rest.is_empty() {
+        return Some(("application/json", String::new(), b"{}".to_vec()));
+    }
+    if let Some((_, reference)) = rest.rsplit_once("/manifests/") {
+        let digest = if is_tag(reference) {
+            manifest_digest(&dir.join(reference))?
+        } else {
+            reference.to_owned()
+        };
+        let content = blob(dir, &digest)?;
+        return Some((MANIFEST_TYPE, digest, content));
+    }
+    let (_, digest) = rest.rsplit_once("/blobs/")?;
+    let content = blob(dir, digest)?;
+    Some(("application/octet-stream", digest.to_owned(), content))
+}
+
+/// Answers one request of a registry client from the layouts in `dir`.
+///
+/// # Errors
+///
+/// When the request cannot be read or the answer written.
+pub fn registry_answer(stream: &mut (impl Read + Write), dir: &Path) -> io::Result<()> {
+    let (head_only, target) = request(stream)?;
+    let Some((kind, digest, content)) = registry_object(dir, &target) else {
+        stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
+        return stream.flush();
+    };
+    let digest = if digest.is_empty() {
+        String::new()
+    } else {
+        format!("Docker-Content-Digest: {digest}\r\n")
+    };
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{digest}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        content.len()
+    )?;
+    if !head_only {
+        stream.write_all(&content)?;
+    }
+    stream.flush()
+}
+
+/// Serves the layouts in `dir` for ever, one thread per connection: a
+/// client that pulls layers holds several at once.
+fn serve_registry(listener: &TcpListener, dir: &str) -> ! {
+    loop {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let dir = dir.to_owned();
+            thread::spawn(move || {
+                let _ = stream
+                    .set_read_timeout(Some(IO_TIMEOUT))
+                    .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
+                    .and_then(|()| registry_answer(&mut stream, Path::new(&dir)));
+            });
         }
     }
 }
@@ -402,10 +560,18 @@ pub fn main_with_args(args: &[String], port: Option<&str>, out: &mut dyn Write) 
         }) => {
             let host = if public { "0.0.0.0" } else { "127.0.0.1" };
             match TcpListener::bind((host, port)) {
-                Ok(listener) => serve(&listener, &body(version.as_deref())),
+                Ok(listener) => {
+                    // What the scenario looks for in the app's logs.
+                    let _ = writeln!(io::stderr(), "listening on {host}:{port}");
+                    serve(&listener, &body(version.as_deref()), public)
+                }
                 Err(error) => Err(format!("cannot listen on {host}:{port}: {error}")),
             }
         }
+        Ok(Mode::Registry { addr, dir }) => match TcpListener::bind(addr) {
+            Ok(listener) => serve_registry(&listener, &dir),
+            Err(error) => Err(format!("cannot listen on {addr}: {error}")),
+        },
         Ok(Mode::Get {
             addr,
             host,
@@ -487,7 +653,7 @@ mod tests {
     fn app() -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        thread::spawn(move || serve(&listener, BODY));
+        thread::spawn(move || serve(&listener, BODY, true));
         addr
     }
 
@@ -1032,5 +1198,74 @@ mod tests {
         let addr = app().to_string();
         let code = main_with_args(&args(&["get", &addr, "web.test"]), None, &mut Broken);
         assert_eq!(code, ExitCode::FAILURE);
+    }
+
+    /// An image layout with one tag, as `podman save --format oci-dir`
+    /// writes it, cut to what the registry reads.
+    fn layout() -> (rakitra_testkit::PrivateDir, String) {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let blobs = dir.path().join("v1/blobs/sha256");
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(blobs.join("a".repeat(64)), "{\"layers\":[]}").unwrap();
+        std::fs::write(
+            dir.path().join("v1/index.json"),
+            format!("{{\"manifests\": [{{\"digest\": \"{digest}\"}}]}}"),
+        )
+        .unwrap();
+        (dir, digest)
+    }
+
+    #[test]
+    fn the_registry_serves_a_manifest_by_tag_and_by_digest() {
+        let (dir, digest) = layout();
+        for target in [
+            "/v2/app/manifests/v1".to_owned(),
+            format!("/v2/app/manifests/{digest}"),
+            format!("/v2/app/blobs/{digest}"),
+        ] {
+            let (_, found, content) = registry_object(dir.path(), &target).unwrap();
+            assert_eq!(found, digest, "{target}");
+            assert_eq!(content, b"{\"layers\":[]}", "{target}");
+        }
+        assert!(registry_object(dir.path(), "/v2/").is_some());
+    }
+
+    #[test]
+    fn the_registry_has_nothing_else() {
+        let (dir, _) = layout();
+        for target in [
+            "/",
+            "/v2/app/manifests/v2",
+            "/v2/app/manifests/..",
+            "/v2/app/blobs/sha256:../../v1/index.json",
+            "/v2/app/blobs/sha256:00",
+            "/v2/app/tags/list",
+        ] {
+            assert!(registry_object(dir.path(), target).is_none(), "{target}");
+        }
+    }
+
+    #[test]
+    fn a_missing_manifest_is_answered_404_and_head_has_no_body() {
+        let (dir, digest) = layout();
+        let ask = |request: String| {
+            let mut stream = duplex(request.as_bytes());
+            registry_answer(&mut stream, dir.path()).unwrap();
+            String::from_utf8(stream.output).unwrap()
+        };
+        let head = ask(format!("HEAD /v2/app/blobs/{digest} HTTP/1.1\r\n\r\n"));
+        assert!(head.ends_with("\r\n\r\n"), "{head}");
+        assert!(ask("GET /v2/no HTTP/1.1\r\n\r\n".to_owned()).starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn only_a_public_server_says_what_it_can_reach() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = listener.local_addr().unwrap();
+        assert_eq!(reach(&format!("/reach/{open}")).unwrap(), "open\n");
+        assert_eq!(reach("/reach/127.0.0.1:1").unwrap(), "closed\n");
+        assert_eq!(reach("/"), None);
+        assert_eq!(reach("/reach/nowhere"), None);
     }
 }

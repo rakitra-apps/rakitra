@@ -44,7 +44,7 @@ mod app {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let new = body(Some("v2"));
-        thread::spawn(move || serve(&listener, &new));
+        thread::spawn(move || serve(&listener, &new, false));
 
         let output = Command::new(APP)
             .args([

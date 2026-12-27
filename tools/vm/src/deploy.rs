@@ -307,7 +307,7 @@ pub(crate) struct Daemon {
     pub(crate) socket: &'static str,
 }
 
-const HELPER: Daemon = Daemon {
+pub(crate) const HELPER: Daemon = Daemon {
     binary: "rakitra-helper",
     unit: "rakitra-test-helper",
     user: None,
@@ -426,15 +426,16 @@ fn visit_path(
 /// Waits until `host` answers `path` with `expected` (status code, then
 /// body). The table reaches the proxy in the background, after the CLI
 /// returns.
-fn expect_page(
+pub(crate) fn expect_page(
     vm: &mut Vm<'_>,
+    host: &str,
     path: &str,
     encoding: Option<&str>,
     expected: &str,
 ) -> Result<(), DeployError> {
     let mut found = String::new();
     for _ in 0..vm.wait_attempts() {
-        found = visit_path(vm, SITE_DOMAIN, path, encoding)?;
+        found = visit_path(vm, host, path, encoding)?;
         if found == expected {
             return Ok(());
         }
@@ -449,9 +450,10 @@ fn expect_page(
 
 /// Runs `action` while requests to [`DOMAIN`] go on, from version `from`
 /// to version `to`; the report line.
-fn switch(
+pub(crate) fn switch(
     vm: &mut Vm<'_>,
     what: &'static str,
+    (name, domain): (&str, &str),
     (from, to): (&str, &str),
     action: &[&str],
 ) -> Result<String, DeployError> {
@@ -461,7 +463,7 @@ fn switch(
         app.as_str(),
         "watch",
         PROXY_LISTEN,
-        DOMAIN,
+        domain,
         from,
         to,
         "--",
@@ -477,7 +479,7 @@ fn switch(
             found: printed,
         });
     }
-    Ok(format!("{what} of {APP}: {}", printed.trim_end()))
+    Ok(format!("{what} of {name}: {}", printed.trim_end()))
 }
 
 /// Deploys the static site and checks what the proxy serves from it.
@@ -503,11 +505,24 @@ fn static_site(vm: &mut Vm<'_>, local: &Path, cli: &str) -> Result<Vec<String>, 
             .find(|(file, _)| *file == name)
             .map_or("", |(_, content)| *content)
     };
-    expect_page(vm, "/", None, &format!("200\n{}", file("index.html")))?;
-    let mut report = vec![format!("{SITE_DOMAIN}: the index page served from files")];
-    expect_page(vm, "/app.css", None, &format!("200\n{}", file("app.css")))?;
     expect_page(
         vm,
+        SITE_DOMAIN,
+        "/",
+        None,
+        &format!("200\n{}", file("index.html")),
+    )?;
+    let mut report = vec![format!("{SITE_DOMAIN}: the index page served from files")];
+    expect_page(
+        vm,
+        SITE_DOMAIN,
+        "/app.css",
+        None,
+        &format!("200\n{}", file("app.css")),
+    )?;
+    expect_page(
+        vm,
+        SITE_DOMAIN,
         "/app.css",
         Some("gzip"),
         &format!("200\n{}", file("app.css.gz")),
@@ -515,7 +530,13 @@ fn static_site(vm: &mut Vm<'_>, local: &Path, cli: &str) -> Result<Vec<String>, 
     report.push(format!(
         "{SITE_DOMAIN}: app.css plain, and app.css.gz for a browser that takes gzip"
     ));
-    expect_page(vm, "/missing", None, &format!("404\n{}", file("404.html")))?;
+    expect_page(
+        vm,
+        SITE_DOMAIN,
+        "/missing",
+        None,
+        &format!("404\n{}", file("404.html")),
+    )?;
     report.push(format!("{SITE_DOMAIN}: 404 with the site's own 404.html"));
     // Paths that climb out of the site: the proxy answers a refusal or a
     // 404, and never a file of the VM.
@@ -657,10 +678,17 @@ pub fn run(vm: &mut Vm<'_>, binaries: Binaries<'_>) -> Result<Vec<String>, Deplo
             report.push(switch(
                 vm,
                 "redeploy",
+                (APP, DOMAIN),
                 ("-", "v2"),
                 &["deploy", APP, "--dir", SOURCE_DIR],
             )?);
-            report.push(switch(vm, "rollback", ("v2", "-"), &["rollback", APP])?);
+            report.push(switch(
+                vm,
+                "rollback",
+                (APP, DOMAIN),
+                ("v2", "-"),
+                &["rollback", APP],
+            )?);
             report.extend(static_site(vm, files.path(), &cli)?);
             return Ok(report);
         }
