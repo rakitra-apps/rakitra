@@ -2,11 +2,15 @@ use rakitra_core::ContainerEngine;
 use rakitra_ipc::helper::{HelperRequest, HelperResponse, ImageBuild};
 
 use super::*;
-use crate::system::tests::{Fixture, app, user_line};
+use crate::system::tests::{Fixture, app, tolerated, user_line};
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+/// The deployment of the walk, the same in every fixture.
+const ID: &str = "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d";
+
 /// A server with Podman `version`, the app's user and a source.
+
 fn ready(version: &str) -> (Fixture, DeploymentId) {
     let fixture = Fixture::new();
     std::fs::write(&fixture.system.paths.podman, "").unwrap();
@@ -288,4 +292,42 @@ fn the_size_of_a_tree_follows_no_link() {
     assert!(used(dir.path(), u64::MAX) < 1 << 20);
     assert_eq!(used(elsewhere.path(), 1), u64::MAX);
     assert_eq!(used(&dir.path().join("missing"), 1), 0);
+}
+
+#[tokio::test]
+async fn a_build_survives_only_the_failures_that_answer_a_question() {
+    let built = |engine, init| {
+        move || {
+            let (mut fixture, _) = ready("5.4.2");
+            std::fs::write(&fixture.system.paths.docker, "").unwrap();
+            std::fs::create_dir_all(&fixture.system.paths.env).unwrap();
+            std::fs::create_dir_all(&fixture.system.paths.init_d).unwrap();
+            std::fs::create_dir_all(&fixture.system.paths.runlevel).unwrap();
+            std::fs::create_dir_all(fixture.system.paths.apps.join("web/sources").join(ID))
+                .unwrap();
+            fixture.system.init = init;
+            (fixture, engine)
+        }
+    };
+    // Docker apps need systemd.
+    for (engine, init) in [
+        (ContainerEngine::Podman, Init::Systemd),
+        (ContainerEngine::Podman, Init::OpenRc),
+        (ContainerEngine::Docker, Init::Systemd),
+    ] {
+        let prepare = built(engine, init);
+        let survived = tolerated(
+            || prepare().0,
+            || HelperRequest::BuildImage {
+                app: app(),
+                engine,
+                deployment: ID.parse().unwrap(),
+                build: plain(),
+            },
+        )
+        .await;
+        // Podman keeping its copy of an image Docker has only warns.
+        let expected = usize::from(engine == ContainerEngine::Docker);
+        assert_eq!(survived.len(), expected, "{engine:?} {init:?} {survived:?}");
+    }
 }

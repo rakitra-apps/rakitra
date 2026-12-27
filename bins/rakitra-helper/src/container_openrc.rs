@@ -442,4 +442,45 @@ mod tests {
 
         assert_eq!(survived, Vec::<String>::new());
     }
+
+    #[tokio::test]
+    async fn a_release_without_systemd_survives_no_failed_command() {
+        let engine = ContainerEngine::Podman;
+        let stored = || {
+            let fixture = ready();
+            let base = Places::of(&fixture.system, &app()).base;
+            std::fs::create_dir_all(base.join("storage")).unwrap();
+            fixture.runner().print_next(
+                "images",
+                format!("{} {DIGEST} docker.io/library/nginx\n", "c".repeat(64)),
+            );
+            fixture
+        };
+
+        let cases = [
+            (
+                "pull",
+                tolerated(ready, || HelperRequest::PullImage {
+                    app: app(),
+                    engine,
+                    image: "docker.io/library/nginx:1.27".parse().unwrap(),
+                    memory: "384M".parse().unwrap(),
+                })
+                .await,
+            ),
+            (
+                "remove images",
+                tolerated(stored, || HelperRequest::RemoveImages {
+                    app: app(),
+                    engine,
+                    keep: Vec::new().try_into().unwrap(),
+                })
+                .await,
+            ),
+        ];
+
+        for (case, survived) in cases {
+            assert_eq!(survived, Vec::<String>::new(), "{case}");
+        }
+    }
 }
