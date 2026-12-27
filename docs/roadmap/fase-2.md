@@ -1,10 +1,10 @@
 # Phase 2: work plan and checklist
 
-The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-containers-databases-full-authentication-basic-web-ui). This document is updated every time a step is merged into `develop`, so the current status can always be read here.
+The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-containers-server-management-basic-web-ui). This document is updated every time a step is merged into `develop`, so the current status can always be read here.
 
 **Approval:** the owner approved this plan and its [order](#owner-decisions) on 2026-12-27. Steps marked 📝 still need their own ADR.
 
-**Final goal:** on a 1 vCPU / 512 MB VPS, within the RAM budgets, an owner can run native and container apps with a managed database that is backed up to S3 compatible storage, give other people access by role, and do all of it from the CLI, the terminal UI and the web UI. Release `v0.3.0`.
+**Final goal:** on a 1 vCPU / 512 MB VPS, within the RAM budgets, an owner can run native and container apps, limit which of them may reach each other, manage the Docker, Podman and native services of the server, and do all of it from the CLI, the terminal UI and the web UI. Release `v0.3.0`.
 
 ## How to read this
 
@@ -15,17 +15,17 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
   - 📦 adds a dependency: needs owner approval.
 - Status: ✅ done (with PR number), 🔄 in progress, ⬜ not started, ⏸️ waiting for an owner decision.
 - Tests are written with each step and run at the end of the phase ([order of work](../dev/code-review.md#order-of-work)).
-- A feature is finished when the CLI, the terminal UI and the web UI all have it ([interfaces](../06-interfaces.md)). In this plan the API and CLI come with the feature (M1, M2, M3), and the two user interfaces follow in M4 and M5.
+- A feature is finished when the CLI, the terminal UI and the web UI all have it ([interfaces](../06-interfaces.md)). In this plan the API and CLI come with the feature (M1 to M3), and the two user interfaces follow in M4 and M5.
 
 ## Progress summary
 
 | Milestone | Contents | Steps | Status |
 |---|---|---|---|
 | M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
-| M2 | Full authentication: RBAC, API tokens, passkeys | 4 | ⬜ 0/4 |
-| M3 | Managed databases and S3 backups | 7 | ⬜ 0/7 |
-| M4 | Basic web UI | 8 | ⬜ 0/8 |
-| M5 | Terminal UI | 3 | ⬜ 0/3 |
+| M2 | Connections between apps: declared connections, strict rules per app | 5 | ⬜ 0/5 |
+| M3 | Docker, Podman and server management | 10 | ⬜ 0/10 |
+| M4 | Basic web UI | 9 | ⬜ 0/9 |
+| M5 | Terminal UI | 4 | ⬜ 0/4 |
 | M6 | Final testing, documentation, release | 5 | ⬜ 0/5 |
 
 ## M1 · Containers
@@ -51,22 +51,40 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
   - [x] **1.7b** ✅ 🔒 Container apps on workers ([amendment 1.7b](../adr/0045-container-runtime.md#amendment-17b)). Protocol version 10. Tests are written, not run; a system test with a worker is still to be written.
   - [x] **1.7c** ✅ 🔒 Container mode on Alpine (OpenRC), and `--containers` there ([amendment 1.7c](../adr/0045-container-runtime.md#amendment-17c)). Tests are written, not run; the launcher and helper code has not run on an Alpine server.
 
-## M2 · Full authentication
+## M2 · Connections between apps
 
-- [ ] **2.1** ⬜ 🔒 📝 RBAC: the roles `owner`, `admin`, `developer` and `viewer`, scoped per project or environment, through the existing check points ([authorization](../04-security.md#authorization)). Includes the migration, member management in the CLI, and the new columns of the [authorization matrix](../api/authorization.md).
-- [ ] **2.2** ⬜ 🔒 📝 API tokens: scoped per project, read or write, with an expiry, stored as hashes. API and CLI.
-- [ ] **2.3** ⬜ 🔒 📝 📦 Passkeys (`webauthn-rs`), as the primary or the second factor. The server side is built here; the browser side arrives with the login page (4.3).
-- [ ] **2.4** ⬜ 🔒 A second factor (TOTP or passkey) is required for `owner` and `admin` while the panel is public ([panel modes](../04-security.md#panel-modes-public-and-private)).
+Rules for which app may reach which, for native, Podman and Docker apps. Added by the owner on 2026-12-27, after an incident on another platform (Docker Swarm) where one compromised container spread to every other one over an open internal network.
 
-## M3 · Managed databases and backups
+- **Strict rules are off by default** and turned on per app (K28). An app without them behaves as it does today.
+- An app with strict rules reaches another app only through a connection declared for that pair. A shared server, project or network grants nothing.
+- Starting point: a native app can reach the port of any other app on `127.0.0.1`. A container app cannot reach the host's loopback, so it needs a declared connection to reach another app at all. Nothing that is closed today is opened without one.
+- Likely mechanism, to be proven in 2.1: `nftables` rules that match the `rk-<app>` user of native and rootless Podman traffic, and the network of the app for Docker.
+- Limits: connections are between apps on the same server (between servers needs the mesh of Phase 4), and the services inside one Compose app still share its pod.
 
-- [ ] **3.1** ⬜ 🔒 📝 Design: engines, native packages or containers, credentials, network access, resource limits, workers, and the `databases` and `backups` tables.
-- [ ] **3.2** ⬜ 🔒 PostgreSQL, native and in a container, attached to an app through an encrypted env var.
-- [ ] **3.3** ⬜ 🔒 MariaDB or MySQL, and Valkey or Redis.
-- [ ] **3.4** ⬜ 🔒 MongoDB (containers only).
-- [ ] **3.5** ⬜ 🔒 📝 📦 Scheduled database backups to S3 compatible storage, encrypted before upload, with retention.
-- [ ] **3.6** ⬜ 🔒 Restore, tested by restoring into an empty database.
-- [ ] **3.7** ⬜ 🔒 📝 Scheduled backup of Rakitra's own database ([backup](../08-data.md#backup)) and export of the audit log ([ADR 0007](../adr/0007-audit-retention.md)).
+- [ ] **2.1** ⬜ 🔒 📝 Spike on the tier 1 distributions and an ADR: the connection model (source, target, port), how an app finds the target's address, both instances of a zero downtime deployment, what a strict app may reach besides its connections (internet, private and link local addresses, local databases), enforcement for each runtime, and workers.
+- [ ] **2.2** ⬜ 🔒 Migration, IPC, API and CLI: declare and remove connections, turn strict rules on for an app, audit log.
+- [ ] **2.3** ⬜ 🔒 Helper: connections and strict rules for native and Podman apps, with `systemd` and OpenRC, on the main server and on workers. The rules are there before the app starts and survive a reboot, and a strict app does not start without them.
+- [ ] **2.4** ⬜ 🔒 The same for Docker apps.
+- [ ] **2.5** ⬜ 🔒 System test (a strict app cannot reach an app it has no connection to, for each runtime), documentation and `CHANGELOG.md`.
+
+## M3 · Docker, Podman and server management
+
+Everything the Docker and Podman of a server offer, managed from Rakitra, so that an owner sets up a server with one tool (K29). API and CLI come here, the web UI and terminal UI in M4 and M5.
+
+- Resources Rakitra did not create are listed and managed too.
+- **This is root equivalent.** Full control of Docker can read and write any file of the server, so a stolen panel session gives the whole server. 3.1 decides the protections: owner only, a second factor, re-authentication, audit log, and typed operations in the helper with no raw access to the socket.
+- Podman has no Swarm, and keeps a separate set of resources per user. Docker configs and secrets exist only in Swarm mode.
+
+- [ ] **3.1** ⬜ 🔒 📝 Design and ADR: [ADR 0048](../adr/0048-server-management-security.md) (security, accepted 2026-12-27), then which operations, resources of root and other users, workers, RAM budgets. Spike on the tier 1 distributions. Replaces parts of [ADR 0047](../adr/0047-docker.md) and K25.
+- [ ] **3.2** ⬜ 🔒 Inventory of containers, pods, images, volumes, networks and disk use, on the main server and on workers.
+- [ ] **3.3** ⬜ 🔒 Containers and pods: create, start, stop, restart, remove, inspect, stats and logs.
+- [ ] **3.4** ⬜ 🔒 A terminal inside a container.
+- [ ] **3.5** ⬜ 🔒 Images and registries: pull, build, tag, push, remove, registry login, prune.
+- [ ] **3.6** ⬜ 🔒 Volumes and networks.
+- [ ] **3.7** ⬜ 🔒 Secrets and configs, and stacks from Compose files.
+- [ ] **3.8** ⬜ 🔒 📝 Docker Swarm: init, join, leave, nodes, services, stacks and overlay networks. Its ADR decides how it lives next to Rakitra's own workers and how far the rules of M2 can cover it; this is not verified yet.
+- [ ] **3.9** ⬜ 🔒 📝 Native services of the server: list, start, stop, restart, enable and logs, with `systemd` and OpenRC.
+- [ ] **3.10** ⬜ 🔒 System test, documentation and `CHANGELOG.md`.
 
 ## M4 · Basic web UI
 
@@ -74,12 +92,13 @@ The design is in [07-web-ui-design](../07-web-ui-design.md). The logo files it l
 
 - [ ] **4.1** ⬜ 🔒 📝 📦 SvelteKit with `adapter-static` in `web/`, assets embedded in `rakitrad` with a strict CSP, a TypeScript client generated from OpenAPI, the translation catalogue, and the web lint and axe gates. Checks the `rakitrad` binary size and RAM budgets.
 - [ ] **4.2** ⬜ 🔒 API the pages need and that does not exist yet: app status with CPU and RAM, server overview, and live build logs of a deployment.
-- [ ] **4.3** ⬜ 🔒 Shell (sidebar, pickers, command palette), login with TOTP and passkey, account, active sessions.
+- [ ] **4.3** ⬜ 🔒 Shell (sidebar, pickers, command palette), login with TOTP, account, active sessions.
 - [ ] **4.4** ⬜ Server overview, projects and apps.
 - [ ] **4.5** ⬜ Deployments with live build logs, rollback, and app logs.
-- [ ] **4.6** ⬜ 🔒 Domains and TLS, DNS providers, env vars and secrets, Git sources.
-- [ ] **4.7** ⬜ 🔒 Servers, users and access, API tokens, audit log, settings (panel access), and the "Source" link (AGPL section 13).
-- [ ] **4.8** ⬜ Databases and backups.
+- [ ] **4.6** ⬜ 🔒 Domains and TLS, DNS providers, env vars and secrets, Git sources, connections between apps.
+- [ ] **4.7** ⬜ 🔒 Servers, audit log, settings (panel access), and the "Source" link (AGPL section 13).
+- [ ] **4.8** ⬜ 🔒 Docker and Podman: containers, pods, images, volumes, networks, secrets, configs and stacks.
+- [ ] **4.9** ⬜ 🔒 Container terminal, Swarm and native services.
 
 VPN devices belong to Phase 3.
 
@@ -89,14 +108,15 @@ VPN devices belong to Phase 3.
 
 - [ ] **5.1** ⬜ 📦 The app list with status, CPU and RAM.
 - [ ] **5.2** ⬜ Streaming logs, deploy and rollback.
-- [ ] **5.3** ⬜ 🔒 Domains, env vars, panel mode and databases.
+- [ ] **5.3** ⬜ 🔒 Domains, env vars, connections between apps and panel mode.
+- [ ] **5.4** ⬜ 🔒 Docker and Podman resources, Swarm and native services.
 
 ## M6 · Final testing, documentation and release
 
 - [ ] **6.1** ⬜ All tests and local gates: fmt, clippy, tests, coverage, `cargo deny`, web lint, system tests on every image, h2spec and fuzzing. Mutation testing runs when the owner asks.
 - [ ] **6.2** ⬜ 🔒 Self review, `/code-review` and `/security-review` of the whole phase diff.
 - [ ] **6.3** ⬜ Acceptance test of the final goal on a 1 vCPU / 512 MB VM, with memory measurements against the budgets.
-- [ ] **6.4** ⬜ User documentation: containers, databases, backup and restore, roles, web UI and terminal UI.
+- [ ] **6.4** ⬜ User documentation: containers, connections, server management, web UI and terminal UI.
 - [ ] **6.5** ⬜ Release `v0.3.0`.
 
 ## Owner decisions
@@ -111,7 +131,7 @@ Approved on 2026-12-27.
 | K4 | Image builds | Always with rootless Podman or Buildah, also on a server that runs apps with Docker |
 | K5 | Order of the container work | Podman, then Dockerfile, then Compose, then Docker |
 | K6 | Phase 1 | Complete with no open debt. The unfinished items are [removed from scope](fase-1.md), not carried into Phase 2 |
-| K7 | Order after M1 | Authentication, databases, web UI, terminal UI, so that the web pages are built once |
+| K7 | Order after M1 | Connections between apps, server management, web UI, terminal UI (changed by K29) |
 | K8 | Releases | `v0.3.0` at the end of the phase, with a `v0.3.0-alpha.N` after M1 so containers can be tried earlier |
 | K9 | Containers ([ADR 0045](../adr/0045-container-runtime.md)) | The strongest unit sandbox each distribution accepts; `slirp4netns` where it exists, `pasta` otherwise; no capabilities and a read-only root by default |
 | K10 | `rakitra.toml` for containers (step 1.2) | Its container keys arrive with Dockerfile builds in 1.4, because an app from a registry image has no source |
@@ -132,3 +152,5 @@ Approved on 2026-12-27.
 | K25 | Docker (step 1.6) | Containers run as the IDs of `rk-<app>`, with `--cap-drop=all` and a network per app, without an opt out. Images and Dockerfiles only. Rakitra neither installs nor configures Docker |
 | K26 | Workers, Alpine, installer (step 1.7) | Workers build and run with the same helper; Alpine gets a container mode without `no_new_privs`; the installer adds the Podman packages with `--containers` |
 | K27 | Spikes | Measurements in VMs before the formats of 1.4 to 1.7 are fixed are allowed; they are not test runs |
+| K28 | Connections between apps (new M2) | Rules for native, Podman and Docker apps. Strict rules are optional per app and off by default |
+| K29 | Full Docker, Podman and server management | Added to Phase 2. Full authentication, managed databases and backups move to [Phase 3](fase-3.md) |

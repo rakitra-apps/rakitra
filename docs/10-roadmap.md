@@ -35,31 +35,38 @@ Order of work inside the phase: single server on Debian and Ubuntu, then proxy a
 
 Steps and progress: [roadmap/fase-1.md](roadmap/fase-1.md).
 
-## Phase 2: Containers, databases, full authentication, basic web UI
+## Phase 2: Containers, server management, basic web UI
 
 **Status:** in progress. Containers come first (owner decision, 2026-12-27). Steps and progress: [roadmap/fase-2.md](roadmap/fase-2.md).
 
-- Basic web UI (SvelteKit `adapter-static` in `web/`, assets embedded in `rakitrad` with a strict CSP, TypeScript client from OpenAPI, web lint gate and axe): login with TOTP, server overview, apps, deployments (live build logs), domains and TLS, env and secrets, servers, DNS, audit log, settings (panel access), active sessions, and a "Source" link (AGPL section 13)
 - Podman and Docker drivers, Dockerfile, Compose
-- Managed databases with S3 backups
-- Passkeys, API tokens, RBAC
+- Connections between apps: declared app to app connections for native, Podman and Docker apps, with strict rules per app (optional, off by default)
+- Management of everything in Docker (including Swarm) and Podman, and of the native services of a server
+- Basic web UI (SvelteKit `adapter-static` in `web/`, assets embedded in `rakitrad` with a strict CSP, TypeScript client from OpenAPI, web lint gate and axe): login with TOTP, server overview, apps, deployments (live build logs), domains and TLS, env and secrets, servers, DNS, Docker and Podman resources, audit log, settings (panel access), active sessions, and a "Source" link (AGPL section 13)
 - Terminal UI
 
-## Phase 3: Remote access and SSO
+## Phase 3: Full authentication and databases
+
+Moved out of Phase 2 on 2026-12-27. Steps: [roadmap/fase-3.md](roadmap/fase-3.md). ADRs written before that date use the older phase numbers (their Phase 3 and later are now one higher).
+
+- Passkeys, API tokens, RBAC
+- Managed databases with S3 backups
+
+## Phase 4: Remote access and SSO
 
 - WireGuard server and `rakitra-vpn` (Linux and macOS)
 - OIDC and GitHub SSO, device flow for the command line
 - Forward auth in the proxy, scanner guard
 - Tier 2 distributions (RHEL family, Fedora)
 
-## Phase 4: Scale and ecosystem
+## Phase 5: Scale and ecosystem
 
 - WireGuard mesh between servers, moving apps between servers
 - One-click app templates, preview deployments per pull request
 - Notifications (email, Telegram, Discord, webhook), monitoring and alerts
 - Windows VPN client
 
-## Phase 5: Landing page and documentation site
+## Phase 6: Landing page and documentation site
 
 A public site at **rakitra.app**, built with the same stack (SvelteKit `adapter-static`) in `site/`, and deployed with Rakitra itself as a static site.
 

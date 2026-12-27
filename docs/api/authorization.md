@@ -28,7 +28,7 @@ Columns. The test reads the table by its header row, which is currently written 
 | `cookie` | the owner with a session cookie and CSRF token, in sudo mode |
 | `cookie tanpa CSRF` | the owner with a session cookie and no CSRF token, in sudo mode |
 
-Columns for other roles (`viewer`, `developer`, `admin`) and for other projects arrive with RBAC in Phase 2.
+Columns for other roles (`viewer`, `developer`, `admin`) and for other projects arrive with RBAC in Phase 3.
 
 | Method | Path | tanpa sesi | sesi kedaluwarsa | sesi dicabut | root tanpa sesi | bearer | bearer tanpa sudo | cookie | cookie tanpa CSRF |
 |---|---|---|---|---|---|---|---|---|---|

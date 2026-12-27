@@ -150,7 +150,7 @@ rakitra/
 │   └── rakitra-vpn/
 ├── fuzz/                     # cargo-fuzz targets
 ├── web/                      # SvelteKit (adapter-static): the panel
-├── site/                     # SvelteKit: landing page and docs (Phase 5)
+├── site/                     # SvelteKit: landing page and docs (Phase 6)
 ├── installer/install.sh
 ├── packaging/                # systemd units, OpenRC scripts, deb/rpm/apk (nfpm)
 ├── docs/

@@ -60,4 +60,4 @@ Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md)): rootless Podman
 | Binary | Platforms |
 |---|---|
 | `rakitra` (CLI and TUI) | Linux, macOS, Windows |
-| `rakitra-vpn` | Linux and macOS (Phase 3), Windows (Phase 4) |
+| `rakitra-vpn` | Linux and macOS (Phase 4), Windows (Phase 5) |

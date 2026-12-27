@@ -71,3 +71,4 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0045](0045-container-runtime.md) | Container runtime: rootless Podman, Dockerfile, Compose and Docker | Accepted |
 | [0046](0046-compose.md) | Compose apps: one pod per instance | Accepted |
 | [0047](0047-docker.md) | Docker apps: the helper runs the `docker` command | Accepted |
+| [0048](0048-server-management-security.md) | Security of Docker, Podman and server management | Accepted |

@@ -165,7 +165,7 @@ For code in other crates that uses the database, `Database::fail_call(n)` (featu
 Its rows come from OpenAPI: every operation and every kind of caller, with the expected result. The table of expected results is in [docs/api/authorization.md](../api/authorization.md), committed and reviewed. The `api::matrix` test in `rakitrad` sends every cell and compares the answer with the table. A new operation without a row, or a row for an operation that no longer exists, fails CI. The failure message contains the rows as actually answered, so a new row is copied and then checked before committing.
 
 - Current columns: no session, expired session, revoked session, root without a session, bearer in and outside sudo mode, and cookie with and without CSRF token.
-- Columns for `viewer`, `developer`, `admin` and other projects arrive with RBAC in Phase 2.
+- Columns for `viewer`, `developer`, `admin` and other projects arrive with RBAC in Phase 3.
 - A cell is `ok` when the caller passes the session and permission check, whatever the answer after that (usually `404` or `400`, because the id is new). Otherwise the cell holds the 401 or 403 error code.
 
 ### Web UI

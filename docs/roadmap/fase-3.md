@@ -1,0 +1,22 @@
+# Phase 3: work plan and checklist
+
+The detailed steps for [Phase 3 of the roadmap](../10-roadmap.md#phase-3-full-authentication-and-databases). Moved out of [Phase 2](fase-2.md) on 2026-12-27. Release `v0.4.0`. Markers and status are those of the [Phase 2 plan](fase-2.md#how-to-read-this). This plan needs the owner's approval before the phase starts.
+
+## M1 · Full authentication
+
+- [ ] **1.1** ⬜ 🔒 📝 RBAC: the roles `owner`, `admin`, `developer` and `viewer`, scoped per project or environment, through the existing check points ([authorization](../04-security.md#authorization)). Includes the migration, member management in the CLI, and the new columns of the [authorization matrix](../api/authorization.md).
+- [ ] **1.2** ⬜ 🔒 📝 API tokens: scoped per project, read or write, with an expiry, stored as hashes. API and CLI.
+- [ ] **1.3** ⬜ 🔒 📝 📦 Passkeys (`webauthn-rs`), as the primary or the second factor. The server side is built here; the browser side arrives with the web pages of 1.4.
+- [ ] **1.4** ⬜ 🔒 A second factor (TOTP or passkey) is required for `owner` and `admin` while the panel is public ([panel modes](../04-security.md#panel-modes-public-and-private)).
+- [ ] **1.5** ⬜ 🔒 Web UI and terminal UI: users and access, API tokens, passkeys.
+
+## M2 · Managed databases and backups
+
+- [ ] **2.1** ⬜ 🔒 📝 Design: engines, native packages or containers, credentials, network access, resource limits, workers, and the `databases` and `backups` tables.
+- [ ] **2.2** ⬜ 🔒 PostgreSQL, native and in a container, attached to an app through an encrypted env var.
+- [ ] **2.3** ⬜ 🔒 MariaDB or MySQL, and Valkey or Redis.
+- [ ] **2.4** ⬜ 🔒 MongoDB (containers only).
+- [ ] **2.5** ⬜ 🔒 📝 📦 Scheduled database backups to S3 compatible storage, encrypted before upload, with retention.
+- [ ] **2.6** ⬜ 🔒 Restore, tested by restoring into an empty database.
+- [ ] **2.7** ⬜ 🔒 📝 Scheduled backup of Rakitra's own database ([backup](../08-data.md#backup)) and export of the audit log ([ADR 0007](../adr/0007-audit-retention.md)).
+- [ ] **2.8** ⬜ 🔒 Databases and backups in the web UI and terminal UI.

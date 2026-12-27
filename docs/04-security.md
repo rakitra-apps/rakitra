@@ -157,7 +157,7 @@ Only for logged-in users. Root without a session gets `401`, because these are n
 
 ## Authorization
 
-Roles: `owner`, `admin`, `developer`, `viewer`, scoped per project or environment. The MVP has only `owner`, who may do everything; full RBAC arrives in Phase 2 through the same check points.
+Roles: `owner`, `admin`, `developer`, `viewer`, scoped per project or environment. The MVP has only `owner`, who may do everything; full RBAC arrives in Phase 3 through the same check points.
 
 Authorization happens in the service layer (`rakitrad::access`), not only in HTTP handlers, so the local command line over the socket follows the same rules ([ADR 0009](adr/0009-api-authentication.md)). The module exists since 2.4, and endpoints that use it arrived step by step from 2.5a.
 
@@ -167,6 +167,10 @@ Authorization happens in the service layer (`rakitrad::access`), not only in HTT
 - Root without a session may use only the emergency path: create the first owner (only while no user exists, checked in the same transaction), list users, reset a password, reset TOTP and recovery codes, revoke all sessions of a user, and change the panel mode. Every other operation answers "log in first". Password and second factor resets revoke all that user's sessions in the same transaction. Everything is audited with actor `root` and source `socket:uid=0`. This path is never reachable through the proxy, because the uid exists only on the socket.
 - Sensitive operations need sudo mode: deleting a project, viewing secrets, managing servers, managing users, changing own credentials, resetting another user's password or second factor, revoking a user's sessions and changing the panel mode. Without it the answer is "re-authenticate first". Permissions for these operations act through the caller's session (`Actor::in_sudo`): every change they write is checked again inside the transaction with a clock read there. A request that waited until sudo mode ended, or whose session was revoked meanwhile, gets `403 reauth_required` and changes nothing.
 - A role this build does not know may do nothing. Every state-changing action is recorded in the **audit log** (who, what, when, from where: IP, VPN, SSH or local socket). The database refuses changes and overwrites of audit entries. It also refuses to delete entries younger than 90 days or entries that are not the oldest, so history can only be cut from the start. Deletion is done by `rakitrad` retention, which records each deletion as an `audit.purge` entry ([ADR 0007](adr/0007-audit-retention.md), [08-data](08-data.md#audit-log-retention-migration-0003)).
+
+## Server management
+
+Planned for Phase 2 ([ADR 0048](adr/0048-server-management-security.md)). Managing Docker, Podman and native services is off by default. Each server has a level that only root on that server can raise and that the helper enforces. At the `full` level, a stolen owner session or code execution in `rakitrad` is root on that server.
 
 ## Secrets
 
@@ -276,7 +280,7 @@ Also available in the terminal UI and web UI (Settings, Panel access).
 
 Details are in [ADR 0022](adr/0022-panel-mode.md). In private mode, webhooks from the internet do not arrive, because the whole panel domain does not answer.
 
-**Availability by phase:** in the MVP, private mode uses an SSH tunnel. Access through WireGuard (`rakitra-vpn`) is added in Phase 3.
+**Availability by phase:** in the MVP, private mode uses an SSH tunnel. Access through WireGuard (`rakitra-vpn`) is added in Phase 4.
 
 ## Vulnerability reporting
 
