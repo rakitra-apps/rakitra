@@ -21,7 +21,7 @@ pub(crate) struct Migration {
 
 /// The schema version of a database migrated by this build: the version of
 /// the last migration embedded in it (a test keeps the two equal).
-pub const SCHEMA_VERSION: u32 = 26;
+pub const SCHEMA_VERSION: u32 = 28;
 
 /// Every migration, in order. A released one never changes.
 pub(crate) const MIGRATIONS: &[Migration] = &[
