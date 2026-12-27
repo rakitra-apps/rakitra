@@ -2173,6 +2173,7 @@ async fn a_helper_busy_for_longer_than_any_build_fails_the_deployment() {
 
 mod git;
 pub(crate) mod upload;
+mod worker;
 
 pub(crate) use upload::app_go;
 
