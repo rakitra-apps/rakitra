@@ -1568,6 +1568,24 @@ pub(crate) mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_older_key_that_seals_secrets_and_configs_may_not_be_missing() {
+        let parent = private();
+        let database = Database::open(&parent.path().join("data")).unwrap();
+        let kinds = [(SERVER_ITEMS, vec![(KeyId::new(1).unwrap(), 2)])];
+
+        let refused = check_missing(&database, &keyring(&[2]), parent.path(), &kinds)
+            .await
+            .unwrap_err();
+        database.close().await.unwrap();
+
+        let text = refused.to_string();
+        assert!(
+            text.starts_with("secrets are sealed with key 1 (2 secrets and configs), not in "),
+            "{text}"
+        );
+    }
+
     /// Spends every recovery code of user `ops`.
     async fn spend_recovery_codes(database: &Database) {
         let actor = rakitra_db::Actor::new("owner", "socket").unwrap();

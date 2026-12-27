@@ -1427,6 +1427,8 @@ async fn what_the_keeper_is_told_decides_what_it_does() {
         ("gone", "done", "done", true, (1, 0)),
         ("gone", "done", "done", false, (1, 1)),
         ("gone", "done", "failed", false, (1, 1)),
+        // A container that does not restart by itself is not started.
+        ("gone", "done", "never", false, (1, 0)),
     ] {
         let script: Script = Box::new(move |request| {
             Some(match request {
@@ -1449,6 +1451,7 @@ async fn what_the_keeper_is_told_decides_what_it_does() {
         for name in ["web", "zz"] {
             let record = ContainerItemsRecord {
                 stopped,
+                restarts: start != "never",
                 ..kept_record(&rig.main, "docker", name)
             };
             rig.f

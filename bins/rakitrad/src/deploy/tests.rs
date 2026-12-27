@@ -3071,6 +3071,31 @@ async fn the_rules_are_sent_when_they_change() {
     assert!(last.app(&fixture.app.name).unwrap().strict);
 }
 
+/// An app whose traffic is restricted never starts without its rules; any
+/// other goes on and gets them later.
+#[tokio::test]
+async fn only_an_app_with_rules_needs_them_applied_to_start() {
+    for strict in [true, false] {
+        let f = fixture().await;
+        let app = f.container_app().await;
+        f.db().set_strict(&owner(), app.id, strict).await.unwrap();
+        // The rules of an unrestricted app change too, so they are sent.
+        f.db().set_strict(&owner(), f.app.id, true).await.unwrap();
+        f.driver().failing.lock().unwrap().push("apply_connections");
+        let deployment = f.image_deployment(&app, None).await;
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        let expected = if strict {
+            DeploymentState::Failed
+        } else {
+            DeploymentState::Live
+        };
+        assert_eq!(stored.state, expected, "{strict}: {stored:?}");
+    }
+}
+
 /// Every step the helper can refuse ends a container deployment as failed,
 /// with the kind of failure it is.
 #[tokio::test]
