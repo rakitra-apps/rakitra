@@ -28,14 +28,22 @@ test('the sign-in form has no accessibility violation', async ({ page }) => {
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 });
 
+// SvelteKit writes a `style` attribute on its route announcer. The policy refuses
+// it and `app.css` gives the element the same styles, so this one report is known.
+const announcerStyle = 'sha256-S8qMpvofolR8Mpjy4kQvEm7m1q8clzU4dfDH0AmvZjo=';
+
 test('the content security policy blocks nothing the page needs', async ({ page }) => {
   const blocked: string[] = [];
   page.on('console', (message) => {
-    if (message.text().includes('Content Security Policy')) blocked.push(message.text());
+    const text = message.text();
+    if (text.includes('Content Security Policy') && !text.includes(announcerStyle)) {
+      blocked.push(text);
+    }
   });
   await serve(page);
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible();
+  await expect(page.locator('#svelte-announcer')).toHaveCSS('clip-path', 'inset(50%)');
   expect(blocked).toEqual([]);
 });
 

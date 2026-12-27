@@ -14,7 +14,7 @@ describe('Resource', () => {
     expect(done).toHaveBeenCalledWith('made');
     expect(read).toHaveBeenCalledTimes(2);
 
-    const refused = { error: { code: 'conflict', message: 'taken' } };
+    const refused = { error: { error: { code: 'conflict', message: 'taken' } } };
     expect(await resource.change(async () => refused)).toBe(false);
     expect(resource.error).toBe('taken');
     expect(resource.busy).toBe(false);
