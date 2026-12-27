@@ -54,7 +54,7 @@ An app without strict rules behaves as it does today. A container app with conne
 It is sent when a connection or the flag changes, before an instance starts, when traffic switches to another instance (before the old one stops), when an app is removed and when `rakitrad` starts.
 
 - **Native and Podman**: `output` rules that match the user ID.
-- **Docker**: `input` and `forward` rules on the app's bridge. A connection to an app or to a loopback address listens on the bridge's gateway through a socket and `systemd-socket-proxyd` as `rk-<source>`; only that bridge may use it.
+- **Docker**: `input` and `forward` rules on the app's bridge. A connection to an app or to a loopback address listens on the bridge's gateway through a socket and `systemd-socket-proxyd` as `rk-<source>` (`rakitra-connect-<source>-<port>`); only that bridge may use it. A strict Docker app has an empty chain, which its unit checks before it starts.
 - **Fail closed**: `rakitra-connections` loads the saved table at boot before any app. The unit of a source or a strict app checks that its chain exists before it starts, so it does not start without its rules.
 - A connection port with no live target is refused, so another app cannot listen on it and pose as the target.
 - **Workers**: main sends the same request over the worker channel. A target must be on the source's server.

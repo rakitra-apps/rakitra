@@ -19,6 +19,7 @@ use rakitra_core::AppName;
 use rakitra_ipc::helper::{HelperFailure, MAX_ENV_FILE_LEN};
 
 use crate::build;
+use crate::connections;
 use crate::manager::ServiceManager as _;
 use crate::runner::Runner;
 use crate::system::{
@@ -116,6 +117,8 @@ pub(crate) async fn remove_app_data<R: Runner>(
     build::stop_builds(system, &slot).await?;
     // The keeper of a container app holds its namespaces and mounts.
     containers::remove_keeper(system, app).await?;
+    // A forwarder of a Docker app's connection runs as its user.
+    connections::remove_sockets(system, app).await?;
     // What Docker keeps of the app is outside its directories.
     docker::remove_app(system, app).await?;
     let data = system.paths.app_data.join(app.as_str());

@@ -14,6 +14,7 @@
 
 use std::fmt::Write as _;
 use std::io::ErrorKind;
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -24,11 +25,12 @@ use rakitra_ipc::helper::{
 use tracing::warn;
 
 use crate::app_dirs::Ids;
+use crate::connections;
 use crate::containers::{self, Podman};
 use crate::manager::Init;
 use crate::runner::{DOCKER, Runner, SystemCommand};
 use crate::system::{Failure, System, blocking, write_atomic};
-use crate::unit::{APP_LOG_FIELD, ENV_DIR, exec_word, reload};
+use crate::unit::{APP_LOG_FIELD, CONNECT_DIR, ENV_DIR, exec_word, reload};
 
 /// The options every `docker` gets: the local daemon, and no settings of
 /// root's, which the sandbox of a unit hides anyway.
@@ -348,6 +350,75 @@ pub(crate) async fn remove_images<R: Runner>(
     prune(system, app, keep).await
 }
 
+/// The bridge of one app's network on this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Bridge {
+    /// Its interface.
+    pub(crate) interface: String,
+    /// The host's address on it.
+    pub(crate) gateway: Ipv4Addr,
+}
+
+/// Makes the network of `app` unless it has it.
+async fn ensure_network<R: Runner>(system: &System<R>, app: &AppName) -> Result<(), Failure> {
+    mark(system, app).await?;
+    if !network(system, app).await? {
+        let name = network_name(app);
+        let label = format!("--label=io.rakitra.app={app}");
+        run(
+            system,
+            &["network", "create", &label, &name],
+            "docker network create",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The bridge Docker names after the network's ID, and its IPv4 gateway,
+/// from a line of `<id> <gateway>...`. Both go into the firewall rules, so
+/// only what parses as such does.
+fn parse_bridge(line: &str) -> Option<Bridge> {
+    let mut words = line.split_whitespace();
+    let id = words.next()?.get(..12)?;
+    if !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let gateway = words.find_map(|word| {
+        let address = word.split_once('/').map_or(word, |(address, _)| address);
+        address.parse().ok()
+    })?;
+    Some(Bridge {
+        interface: format!("br-{id}"),
+        gateway,
+    })
+}
+
+/// The bridge of `app`'s network, which is made when missing.
+pub(crate) async fn bridge<R: Runner>(
+    system: &System<R>,
+    app: &AppName,
+) -> Result<Bridge, Failure> {
+    require_docker(system)?;
+    ensure_network(system, app).await?;
+    let name = network_name(app);
+    let lines = read(
+        system,
+        &[
+            "network",
+            "inspect",
+            "--format={{.Id}}{{range .IPAM.Config}} {{.Gateway}}{{end}}",
+            &name,
+        ],
+        "docker network inspect",
+    )
+    .await?;
+    lines
+        .iter()
+        .find_map(|line| parse_bridge(line))
+        .ok_or_else(unreadable)
+}
+
 /// Whether the app has its network.
 async fn network<R: Runner>(system: &System<R>, app: &AppName) -> Result<bool, Failure> {
     let filter = format!("--filter=name=^{}$", network_name(app));
@@ -392,7 +463,12 @@ fn container_name(spec: &ContainerUnitSpec) -> String {
 }
 
 /// The `docker run` arguments of one instance of `image`.
-fn run_args(spec: &ContainerUnitSpec, image: &PinnedImage, user: Ids) -> Vec<String> {
+fn run_args(
+    spec: &ContainerUnitSpec,
+    image: &PinnedImage,
+    user: Ids,
+    variables: &[String],
+) -> Vec<String> {
     let mut args = vec![
         "run".to_owned(),
         "--rm".to_owned(),
@@ -427,12 +503,18 @@ fn run_args(spec: &ContainerUnitSpec, image: &PinnedImage, user: Ids) -> Vec<Str
             .iter()
             .map(|name| format!("--env={name}")),
     );
+    args.extend(variables.iter().map(|name| format!("--env={name}")));
     args.push(reference(&spec.app, image));
     args
 }
 
 /// The text of the unit of one instance.
-fn render_instance(spec: &ContainerUnitSpec, image: &PinnedImage, user: Ids) -> String {
+fn render_instance(
+    spec: &ContainerUnitSpec,
+    image: &PinnedImage,
+    user: Ids,
+    variables: &[String],
+) -> String {
     let app = &spec.app;
     let port = spec.port;
     let name = container_name(spec);
@@ -449,7 +531,7 @@ fn render_instance(spec: &ContainerUnitSpec, image: &PinnedImage, user: Ids) -> 
     let words = |words: &[&str]| line(words.iter().map(|word| (*word).to_owned()).collect());
     let remove = words(&["rm", "--force", &name]);
     let stop = words(&["stop", "--time=10", &name]);
-    let start = line(run_args(spec, image, user));
+    let start = line(run_args(spec, image, user, variables));
     format!(
         "# Written by rakitra-helper. Changes here are overwritten.\n\
          [Unit]\n\
@@ -460,6 +542,7 @@ fn render_instance(spec: &ContainerUnitSpec, image: &PinnedImage, user: Ids) -> 
          [Service]\n\
          Type=simple\n\
          EnvironmentFile={ENV_DIR}/{app}.env\n\
+         EnvironmentFile=-{CONNECT_DIR}/{app}.env\n\
          ExecStartPre=-{remove}\n\
          ExecStart={start}\n\
          ExecStop={stop}\n\
@@ -498,20 +581,11 @@ pub(crate) async fn write_unit<R: Runner>(
             "Docker apps cannot relax the container's defaults",
         ));
     }
-    mark(system, app).await?;
-    if !network(system, app).await? {
-        let name = network_name(app);
-        let label = format!("--label=io.rakitra.app={app}");
-        run(
-            system,
-            &["network", "create", &label, &name],
-            "docker network create",
-        )
-        .await?;
-    }
+    ensure_network(system, app).await?;
+    let variables = connections::variables(system, app).await?;
     let dir = system.paths.units.clone();
     let name = unit_name(app, spec.port);
-    let text = render_instance(spec, image, user);
+    let text = render_instance(spec, image, user, &variables);
     blocking(move || write_atomic(&dir, &name, text.as_bytes(), 0o644)).await?;
     reload(system).await
 }

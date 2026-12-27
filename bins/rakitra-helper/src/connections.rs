@@ -17,10 +17,11 @@ use rakitra_core::{AppName, ContainerEngine};
 use rakitra_ipc::helper::HelperFailure;
 use rakitra_ipc::network::{Network, NetworkApp, NetworkConnection, NetworkTarget};
 
+use crate::docker::{self, Bridge};
 use crate::manager::Init;
 use crate::openrc::make_private_dir;
 use crate::runner::{NFT, Runner, SystemCommand};
-use crate::system::{Failure, System, blocking, remove_if_present, write_atomic};
+use crate::system::{Failure, System, blocking, remove_if_present, user_name, write_atomic};
 use crate::{unit, users};
 
 /// The rules loaded at boot, in the helper's directory.
@@ -40,6 +41,12 @@ pub(crate) const MARKS_DIR_NAME: &str = "connections.d";
 
 /// The drop-in of the instances of one app.
 const DROP_IN: &str = "rakitra-connections.conf";
+
+/// The names of the units that forward a Docker app's connections.
+const SOCKET_PREFIX: &str = "rakitra-connect-";
+
+/// What forwards the connections of a socket, shipped with systemd.
+const SOCKET_PROXYD: &str = "/lib/systemd/systemd-socket-proxyd";
 
 /// The most of the saved state that is read: more than a request can hold.
 const MAX_STATE_LEN: u64 = 1024 * 1024;
@@ -106,12 +113,13 @@ fn set<T: std::fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
 }
 
 /// The app has its own chain in the table: it is strict, or it is a Podman
-/// app with a connection, whose container is shown the host's loopback.
+/// app with a connection, whose container is shown the host's loopback. A
+/// Docker app's chain is empty: it shows that the table has the app's rules.
 fn has_chain(app: &NetworkApp) -> bool {
     match app.engine {
         None => app.strict,
         Some(ContainerEngine::Podman) => app.strict || !app.connections.is_empty(),
-        Some(ContainerEngine::Docker) => false,
+        Some(ContainerEngine::Docker) => app.strict,
     }
 }
 
@@ -123,7 +131,7 @@ fn sources(network: &Network, uids: &Uids, target: &AppName) -> BTreeSet<u32> {
         let declares = app.connections.iter().any(|connection| {
             matches!(&connection.target, NetworkTarget::App { app, .. } if app == target)
         });
-        if declares && app.engine != Some(ContainerEngine::Docker) {
+        if declares {
             allowed.extend(uids.apps.get(&app.app));
         }
     }
@@ -163,14 +171,87 @@ fn app_chain(app: &NetworkApp, uid: u32) -> String {
     chain
 }
 
+/// What goes into the chains that see the bridges of Docker apps.
+#[derive(Debug, Default)]
+struct BridgeRules {
+    /// Keeps each gateway's connection ports to its own bridge.
+    gateways: String,
+    /// What a strict app's container may open on the host.
+    input: String,
+    /// What may not be forwarded into a strict app's bridge.
+    inbound: String,
+    /// What a strict app's container may reach through the host.
+    forward: String,
+    /// Who on the host may open a connection to a strict app's container.
+    output: String,
+}
+
+/// The ports of the connections a Docker app reaches through its gateway.
+fn gateway_ports(app: &NetworkApp) -> Vec<u16> {
+    app.connections
+        .iter()
+        .filter(|connection| !matches!(destination(&connection.target), Destination::Private(..)))
+        .map(|connection| connection.port.get())
+        .collect()
+}
+
+impl BridgeRules {
+    fn add(&mut self, app: &NetworkApp, bridge: &Bridge, system: &BTreeSet<u32>) {
+        let (name, gateway) = (&bridge.interface, bridge.gateway);
+        let ports = gateway_ports(app);
+        if !ports.is_empty() {
+            let _ = writeln!(
+                self.gateways,
+                "\t\tip daddr {gateway} tcp dport {} iifname != \"{name}\" reject",
+                set(&ports)
+            );
+        }
+        if !app.strict {
+            return;
+        }
+        let from = format!("\t\tiifname \"{name}\"");
+        let dns = "meta l4proto { tcp, udp } th dport 53 accept";
+        let _ = writeln!(self.input, "{from} ct direction reply accept");
+        let _ = writeln!(self.input, "{from} {dns}");
+        if !ports.is_empty() {
+            let _ = writeln!(
+                self.input,
+                "{from} ip daddr {gateway} tcp dport {} accept",
+                set(&ports)
+            );
+        }
+        let _ = writeln!(self.input, "{from} reject");
+        let _ = writeln!(
+            self.inbound,
+            "\t\toifname \"{name}\" iifname != \"{name}\" ct direction original reject"
+        );
+        let _ = writeln!(self.forward, "{from} ct direction reply accept");
+        let _ = writeln!(self.forward, "{from} oifname \"{name}\" accept");
+        for connection in &app.connections {
+            if let Destination::Private(ip, port) = destination(&connection.target) {
+                let _ = writeln!(self.forward, "{from} ip daddr {ip} tcp dport {port} accept");
+            }
+        }
+        let _ = writeln!(self.forward, "{from} {dns}");
+        let _ = writeln!(self.forward, "{from} ip daddr {{ {LOCAL_V4} }} reject");
+        let _ = writeln!(self.forward, "{from} ip6 daddr {{ {LOCAL_V6} }} reject");
+        let _ = writeln!(
+            self.output,
+            "\t\toifname \"{name}\" ct direction original meta skuid != {} reject",
+            set(system)
+        );
+    }
+}
+
 /// The whole table, which replaces the one loaded before in one step.
-fn render(network: &Network, uids: &Uids) -> String {
+fn render(network: &Network, uids: &Uids, bridges: &BTreeMap<AppName, Bridge>) -> String {
     let mut dnat = String::new();
     let mut guarded = BTreeSet::new();
     let mut strict = String::new();
     let mut down = String::new();
     let mut jumps = String::new();
     let mut chains = String::new();
+    let mut docker = BridgeRules::default();
     for app in network.apps() {
         if app.strict && !app.ports.is_empty() {
             guarded.extend(app.ports.iter().map(|port| port.get()));
@@ -186,10 +267,8 @@ fn render(network: &Network, uids: &Uids) -> String {
         let Some(&uid) = uids.apps.get(&app.app) else {
             continue;
         };
-        // A Docker app is handled on its bridge, not by its user (2.4).
-        if app.engine == Some(ContainerEngine::Docker) {
-            continue;
-        }
+        // The forwarders of a Docker app run as its user, so these lead
+        // them to their targets too.
         for connection in &app.connections {
             let port = connection.port.get();
             let from = format!("meta skuid {uid} ip daddr 127.0.0.1 tcp dport {port}");
@@ -206,7 +285,14 @@ fn render(network: &Network, uids: &Uids) -> String {
                 Destination::Private(..) => {}
             }
         }
-        if has_chain(app) {
+        if app.engine == Some(ContainerEngine::Docker) {
+            if let Some(bridge) = bridges.get(&app.app) {
+                docker.add(app, bridge, &uids.system);
+                if has_chain(app) {
+                    let _ = writeln!(chains, "\tchain app_{uid} {{\n\t}}");
+                }
+            }
+        } else if has_chain(app) {
             let _ = writeln!(jumps, "\t\tmeta skuid {uid} jump app_{uid}");
             chains.push_str(&app_chain(app, uid));
         }
@@ -215,6 +301,22 @@ fn render(network: &Network, uids: &Uids) -> String {
         String::new()
     } else {
         format!("\t\tiifname != \"lo\" tcp dport {} reject\n", set(guarded))
+    };
+    let BridgeRules {
+        gateways,
+        input,
+        inbound,
+        forward,
+        output,
+    } = docker;
+    let forwarding = if forward.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\tchain docker_forward {{\n\
+             \t\ttype filter hook forward priority -10; policy accept;\n\
+             {inbound}{forward}\t}}\n"
+        )
     };
     format!(
         "\
@@ -227,10 +329,10 @@ table inet rakitra_apps {{
 {dnat}\t}}
 {chains}\tchain input_guard {{
 \t\ttype filter hook input priority 0; policy accept;
-{guard}\t}}
-\tchain filter_out {{
+{guard}{gateways}{input}\t}}
+{forwarding}\tchain filter_out {{
 \t\ttype filter hook output priority 0; policy accept;
-{strict}{down}{jumps}\t}}
+{output}{strict}{down}{jumps}\t}}
 }}
 "
     )
@@ -246,8 +348,11 @@ pub(crate) fn variable(connection: &NetworkConnection) -> String {
 }
 
 /// The env file of one app's connections.
-fn env_text(app: &NetworkApp, init: Init) -> String {
+fn env_text(app: &NetworkApp, init: Init, bridge: Option<&Bridge>) -> String {
     let host = match (app.engine, init) {
+        (Some(ContainerEngine::Docker), _) => {
+            bridge.map_or(Ipv4Addr::LOCALHOST, |bridge| bridge.gateway)
+        }
         (Some(ContainerEngine::Podman), Init::Systemd) => SLIRP_HOST,
         _ => Ipv4Addr::LOCALHOST,
     };
@@ -265,9 +370,10 @@ fn env_text(app: &NetworkApp, init: Init) -> String {
 /// The apps that get variables and are held back until their rules are
 /// loaded.
 fn held(network: &Network) -> impl Iterator<Item = &NetworkApp> {
-    network.apps().iter().filter(|app| {
-        app.engine != Some(ContainerEngine::Docker) && (app.strict || !app.connections.is_empty())
-    })
+    network
+        .apps()
+        .iter()
+        .filter(|app| app.strict || !app.connections.is_empty())
 }
 
 /// The chain an app's instances wait for.
@@ -283,18 +389,193 @@ fn drop_in_dir(app: &AppName) -> String {
     format!("rakitra-{app}--.service.d")
 }
 
-fn drop_in(chain: &str) -> String {
+fn drop_in(chain: &str, sockets: &[String]) -> String {
+    // Wants, not Requires: removing a connection stops its socket, which
+    // must not stop the app.
+    let wants = if sockets.is_empty() {
+        String::new()
+    } else {
+        let sockets = sockets.join(" ");
+        format!("Wants={sockets}\nAfter={sockets}\n")
+    };
     format!(
         "\
 # Written by rakitra-helper (ADR 0049). Changes are overwritten.
 [Unit]
 Requires=rakitra-connections.service
 After=rakitra-connections.service
-
+{wants}
 [Service]
 ExecStartPre=+{NFT} list chain inet rakitra_apps {chain}
 "
     )
+}
+
+/// The socket and service units that forward one connection of the Docker
+/// app `app`, by name. The forwarder connects to the port on loopback as the
+/// app's user, so the rules that lead and close that user lead and close it.
+fn forwarder(app: &AppName, port: u16, gateway: Ipv4Addr) -> [(String, String); 2] {
+    let unit = format!("{SOCKET_PREFIX}{app}-{port}");
+    let header = "# Written by rakitra-helper (ADR 0049). Changes are overwritten.";
+    let socket = format!(
+        "\
+{header}
+[Unit]
+Description=Rakitra connection of {app} on port {port}
+Requires=rakitra-connections.service
+After=rakitra-connections.service
+
+[Socket]
+ListenStream={gateway}:{port}
+FreeBind=yes
+"
+    );
+    let service = format!(
+        "\
+{header}
+[Unit]
+Description=Rakitra forwarder of {app} on port {port}
+Requires={unit}.socket
+After={unit}.socket
+
+[Service]
+User={user}
+ExecStart={SOCKET_PROXYD} --exit-idle-time=5min 127.0.0.1:{port}
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+",
+        user = user_name(app),
+    );
+    [
+        (format!("{unit}.socket"), socket),
+        (format!("{unit}.service"), service),
+    ]
+}
+
+/// Whether `unit` is a forwarder of `app`, or of any app when `None`.
+fn is_forwarder(unit: &str, app: Option<&AppName>) -> bool {
+    let Some(rest) = unit.strip_prefix(SOCKET_PREFIX).and_then(|rest| {
+        rest.strip_suffix(".socket")
+            .or_else(|| rest.strip_suffix(".service"))
+    }) else {
+        return false;
+    };
+    let Some((owner, port)) = rest.rsplit_once('-') else {
+        return false;
+    };
+    port.len() == 5
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+        && app.is_none_or(|app| owner == app.as_str())
+}
+
+/// The forwarders in the unit directory, of `app` or of every app.
+fn forwarders(units: &Path, app: Option<&AppName>) -> Result<Vec<String>, Failure> {
+    let entries = std::fs::read_dir(units).map_err(Failure::io_with("listing", units))?;
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(Failure::io_with("listing", units))?;
+        if let Some(name) = entry.file_name().to_str()
+            && is_forwarder(name, app)
+        {
+            found.push(name.to_owned());
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+async fn systemctl_units<R: Runner>(
+    system: &System<R>,
+    verb: &str,
+    units: &[String],
+) -> Result<(), Failure> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    let args = std::iter::once(verb).chain(units.iter().map(String::as_str));
+    system
+        .runner
+        .run(&unit::systemctl(args))
+        .await
+        .map_err(|error| Failure::run(&format!("systemctl {verb}"), &error))
+}
+
+/// Makes the forwarder units `wanted` (by name) the only ones, and tells
+/// whether systemd has to read the units again, and which sockets that ran
+/// with another address to start once it has.
+async fn write_forwarders<R: Runner>(
+    system: &System<R>,
+    wanted: BTreeMap<String, String>,
+) -> Result<(bool, Vec<String>), Failure> {
+    let units = system.paths.units.clone();
+    let (dir, texts) = (units.clone(), wanted.clone());
+    let (stale, changed) = blocking(move || {
+        let found = forwarders(&dir, None)?;
+        let mut stale = Vec::new();
+        let mut changed = Vec::new();
+        for name in found {
+            match texts.get(&name) {
+                None => stale.push(name),
+                Some(text) => {
+                    let path = dir.join(&name);
+                    let old = std::fs::read(&path)
+                        .map_err(|error| Failure::io("reading", &path, &error))?;
+                    if old != text.as_bytes() {
+                        changed.push(name);
+                    }
+                }
+            }
+        }
+        Ok((stale, changed))
+    })
+    .await?;
+    let stop: Vec<String> = stale.iter().chain(&changed).cloned().collect();
+    systemctl_units(system, "stop", &stop).await?;
+    let restart = changed
+        .into_iter()
+        .filter(|name| name.ends_with(".socket"))
+        .collect();
+    let reload = blocking(move || {
+        let mut reload = !stale.is_empty();
+        for name in &stale {
+            remove_if_present(&units.join(name))?;
+        }
+        for (name, text) in &wanted {
+            reload |= write_if_changed(&units, name, text, 0o644)?;
+        }
+        Ok(reload)
+    })
+    .await?;
+    Ok((reload, restart))
+}
+
+/// Stops and removes the forwarders of `app`, which run as its user.
+pub(crate) async fn remove_sockets<R: Runner>(
+    system: &System<R>,
+    app: &AppName,
+) -> Result<(), Failure> {
+    if system.init != Init::Systemd {
+        return Ok(());
+    }
+    let units = system.paths.units.clone();
+    let (dir, owner) = (units.clone(), app.clone());
+    let found = blocking(move || forwarders(&dir, Some(&owner))).await?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    systemctl_units(system, "stop", &found).await?;
+    blocking(move || {
+        for name in &found {
+            remove_if_present(&units.join(name))?;
+        }
+        Ok(())
+    })
+    .await?;
+    unit::reload(system).await
 }
 
 /// Writes `dir/name` when it does not already hold `text`, and tells whether
@@ -376,7 +657,14 @@ async fn uids<R: Runner>(system: &System<R>, network: &Network) -> Result<Uids, 
 /// Loads the rules of `network` and keeps them for the next boot.
 pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> Result<(), Failure> {
     let uids = uids(system, network).await?;
-    let rules = render(network, &uids);
+    let mut bridges = BTreeMap::new();
+    for app in held(network) {
+        // An app without a user has never been deployed.
+        if app.engine == Some(ContainerEngine::Docker) && uids.apps.contains_key(&app.app) {
+            bridges.insert(app.app.clone(), docker::bridge(system, &app.app).await?);
+        }
+    }
+    let rules = render(network, &uids, &bridges);
     let dir = system.paths.connections.clone();
     let staged = dir.join(RULES_NEW);
     let (to, text) = (dir.clone(), rules.clone());
@@ -394,14 +682,31 @@ pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> R
         .map_err(|error| Failure::new(HelperFailure::Io, format!("encoding the state: {error}")))?;
     let env: BTreeMap<String, String> = held(network)
         .filter(|app| !app.connections.is_empty())
-        .map(|app| (format!("{}.env", app.app), env_text(app, system.init)))
+        .filter(|app| app.engine != Some(ContainerEngine::Docker) || bridges.contains_key(&app.app))
+        .map(|app| {
+            let text = env_text(app, system.init, bridges.get(&app.app));
+            (format!("{}.env", app.app), text)
+        })
         .collect();
     let marks: BTreeMap<String, String> = held(network)
         .map(|app| (app.app.to_string(), chain_name(app, &uids)))
         .collect();
-    let drop_ins: BTreeMap<String, String> = held(network)
-        .map(|app| (drop_in_dir(&app.app), drop_in(&chain_name(app, &uids))))
-        .collect();
+    let mut drop_ins = BTreeMap::new();
+    let mut forwarding = BTreeMap::new();
+    for app in held(network) {
+        let mut sockets = Vec::new();
+        if let Some(bridge) = bridges.get(&app.app) {
+            for port in gateway_ports(app) {
+                let [socket, service] = forwarder(&app.app, port, bridge.gateway);
+                sockets.push(socket.0.clone());
+                forwarding.extend([socket, service]);
+            }
+        }
+        drop_ins.insert(
+            drop_in_dir(&app.app),
+            drop_in(&chain_name(app, &uids), &sockets),
+        );
+    }
     let init = system.init;
     let units = system.paths.units.clone();
     let reload = blocking(move || {
@@ -428,24 +733,27 @@ pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> R
         }
     })
     .await?;
-    if reload {
+    let (forwarders_changed, restart) = match init {
+        Init::Systemd => write_forwarders(system, forwarding).await?,
+        Init::OpenRc => (false, Vec::new()),
+    };
+    if reload || forwarders_changed {
         unit::reload(system).await?;
     }
-    Ok(())
+    systemctl_units(system, "start", &restart).await
 }
 
-/// Whether the saved state gives the Podman app `app` a connection that goes
-/// through the host's loopback, and the ports of those connections.
-pub(crate) async fn loopback_ports<R: Runner>(
+/// The saved state's entry for `app`.
+async fn saved<R: Runner>(
     system: &System<R>,
     app: &AppName,
-) -> Result<Vec<u16>, Failure> {
+) -> Result<Option<NetworkApp>, Failure> {
     let path = system.paths.connections.join(STATE);
     let app = app.clone();
     blocking(move || {
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(Failure::io("reading", &path, &error)),
         };
         let mut text = String::new();
@@ -458,17 +766,30 @@ pub(crate) async fn loopback_ports<R: Runner>(
                 format!("{} is not readable: {error}", path.display()),
             )
         })?;
-        Ok(network.app(&app).map_or_else(Vec::new, |app| {
-            app.connections
-                .iter()
-                .filter(|connection| {
-                    !matches!(destination(&connection.target), Destination::Private(..))
-                })
-                .map(|connection| connection.port.get())
-                .collect()
-        }))
+        Ok(network.app(&app).cloned())
     })
     .await
+}
+
+/// The names of the variables the saved state gives `app`.
+pub(crate) async fn variables<R: Runner>(
+    system: &System<R>,
+    app: &AppName,
+) -> Result<Vec<String>, Failure> {
+    Ok(saved(system, app).await?.map_or_else(Vec::new, |app| {
+        app.connections.iter().map(variable).collect()
+    }))
+}
+
+/// Whether the saved state gives the Podman app `app` a connection that goes
+/// through the host's loopback, and the ports of those connections.
+pub(crate) async fn loopback_ports<R: Runner>(
+    system: &System<R>,
+    app: &AppName,
+) -> Result<Vec<u16>, Failure> {
+    Ok(saved(system, app)
+        .await?
+        .map_or_else(Vec::new, |app| gateway_ports(&app)))
 }
 
 #[cfg(test)]
@@ -478,7 +799,6 @@ mod tests {
 
     use super::*;
     use crate::system::tests::Fixture;
-    use crate::system::user_name;
 
     fn name(text: &str) -> AppName {
         text.parse().unwrap()
@@ -538,7 +858,7 @@ mod tests {
         )])
         .unwrap();
 
-        let rules = render(&network, &known(&[("web", 1001)]));
+        let rules = render(&network, &known(&[("web", 1001)]), &BTreeMap::new());
 
         for line in [
             "meta skuid 1001 ip daddr 127.0.0.1 tcp dport 30000 redirect to :20002",
@@ -574,6 +894,7 @@ mod tests {
         let rules = render(
             &network,
             &known(&[("web", 1001), ("api", 1002), ("other", 1003)]),
+            &BTreeMap::new(),
         );
 
         for line in [
@@ -601,7 +922,7 @@ mod tests {
         web.engine = Some(ContainerEngine::Podman);
         let network = Network::try_from(vec![web.clone()]).unwrap();
 
-        let rules = render(&network, &known(&[("web", 1001)]));
+        let rules = render(&network, &known(&[("web", 1001)]), &BTreeMap::new());
 
         assert!(rules.contains("chain app_1001"), "{rules}");
         assert!(
@@ -610,11 +931,11 @@ mod tests {
         );
         assert!(!rules.contains("169.254.0.0/16"), "{rules}");
         assert_eq!(
-            env_text(&web, Init::Systemd),
+            env_text(&web, Init::Systemd, None),
             "RAKITRA_CONNECT_DB=\"10.0.2.2:30000\"\n"
         );
         assert_eq!(
-            env_text(&web, Init::OpenRc),
+            env_text(&web, Init::OpenRc, None),
             "RAKITRA_CONNECT_DB=\"127.0.0.1:30000\"\n"
         );
     }
@@ -629,42 +950,135 @@ mod tests {
         );
 
         assert_eq!(
-            env_text(&web, Init::Systemd),
+            env_text(&web, Init::Systemd, None),
             "RAKITRA_CONNECT_SEARCH_V2=\"192.168.1.9:9200\"\n"
         );
     }
 
+    fn docker_app(strict: bool, connections: Vec<NetworkConnection>) -> NetworkApp {
+        let mut web = app("web", 20000, strict, connections);
+        web.engine = Some(ContainerEngine::Docker);
+        web
+    }
+
+    fn bridges() -> BTreeMap<AppName, Bridge> {
+        BTreeMap::from([(
+            name("web"),
+            Bridge {
+                interface: "br-0123456789ab".to_owned(),
+                gateway: Ipv4Addr::new(172, 18, 0, 1),
+            },
+        )])
+    }
+
     #[test]
-    fn a_docker_app_and_an_app_without_a_user_get_no_rules_of_their_own() {
-        let mut docker = app(
-            "web",
-            20000,
-            true,
-            vec![to_address("db", 30000, "127.0.0.1:5432")],
+    fn a_docker_app_reaches_its_connections_through_its_gateway() {
+        let web = docker_app(
+            false,
+            vec![
+                to_address("db", 30000, "127.0.0.1:5432"),
+                to_address("search", 30001, "10.0.0.5:9200"),
+            ],
         );
-        docker.engine = Some(ContainerEngine::Docker);
+        let network = Network::try_from(vec![web.clone()]).unwrap();
+
+        let rules = render(&network, &known(&[("web", 1001)]), &bridges());
+
+        for line in [
+            "meta skuid 1001 ip daddr 127.0.0.1 tcp dport 30000 redirect to :5432",
+            "ip daddr 172.18.0.1 tcp dport { 30000 } iifname != \"br-0123456789ab\" reject",
+        ] {
+            assert!(rules.contains(line), "{line}\n{rules}");
+        }
+        assert!(!rules.contains("docker_forward"), "{rules}");
+        assert!(!rules.contains("app_1001"), "{rules}");
+        assert_eq!(
+            env_text(&web, Init::Systemd, bridges().get(&web.app)),
+            "RAKITRA_CONNECT_DB=\"172.18.0.1:30000\"\n\
+             RAKITRA_CONNECT_SEARCH=\"10.0.0.5:9200\"\n"
+        );
+    }
+
+    #[test]
+    fn a_strict_docker_app_is_closed_on_its_bridge() {
+        let web = docker_app(true, vec![to_address("search", 30001, "10.0.0.5:9200")]);
+        let network = Network::try_from(vec![web]).unwrap();
+
+        let rules = render(&network, &known(&[("web", 1001)]), &bridges());
+
+        for line in [
+            "iifname \"br-0123456789ab\" reject",
+            "oifname \"br-0123456789ab\" iifname != \"br-0123456789ab\" ct direction original reject",
+            "iifname \"br-0123456789ab\" ip daddr 10.0.0.5 tcp dport 9200 accept",
+            "iifname \"br-0123456789ab\" ip daddr { 10.0.0.0/8",
+            "oifname \"br-0123456789ab\" ct direction original meta skuid != { 0, 990, 991 } reject",
+            "chain app_1001",
+        ] {
+            assert!(rules.contains(line), "{line}\n{rules}");
+        }
+        // Nothing of the app's is opened on the host.
+        assert!(!rules.contains("ip daddr 172.18.0.1"), "{rules}");
+    }
+
+    #[test]
+    fn a_docker_app_without_a_bridge_and_an_app_without_a_user_get_no_bridge_rules() {
+        let web = docker_app(true, Vec::new());
         let gone = app(
             "gone",
             20002,
             false,
             vec![to_address("db", 30001, "127.0.0.1:5432")],
         );
-        let network = Network::try_from(vec![docker, gone]).unwrap();
+        let network = Network::try_from(vec![web, gone]).unwrap();
 
-        let rules = render(&network, &known(&[("web", 1001)]));
+        let rules = render(&network, &known(&[]), &BTreeMap::new());
 
-        assert!(!rules.contains("meta skuid 1001"), "{rules}");
+        assert!(!rules.contains("br-"), "{rules}");
         assert!(!rules.contains("30001"), "{rules}");
         // Other local users still cannot reach the strict container.
         assert!(
-            rules.contains("meta skuid != { 0, 990, 991, 1001 } reject"),
+            rules.contains("meta skuid != { 0, 990, 991 } reject"),
             "{rules}"
         );
     }
 
     #[test]
+    fn a_forwarder_runs_as_the_apps_user_on_its_gateway_only() {
+        let [(socket, listens), (service, runs)] =
+            forwarder(&name("web"), 30000, Ipv4Addr::new(172, 18, 0, 1));
+
+        assert_eq!(socket, "rakitra-connect-web-30000.socket");
+        assert_eq!(service, "rakitra-connect-web-30000.service");
+        assert!(
+            listens.contains("\nListenStream=172.18.0.1:30000\n"),
+            "{listens}"
+        );
+        assert!(
+            runs.contains(&format!("\nUser={}\n", user_name(&name("web")))),
+            "{runs}"
+        );
+        assert!(runs.contains(" 127.0.0.1:30000\n"), "{runs}");
+    }
+
+    #[test]
+    fn a_forwarder_belongs_to_one_app_by_its_whole_name() {
+        let web = name("web");
+
+        assert!(is_forwarder("rakitra-connect-web-30000.socket", Some(&web)));
+        assert!(is_forwarder("rakitra-connect-web-30000.service", None));
+        for other in [
+            "rakitra-connect-web-api-30000.socket",
+            "rakitra-connect-webx-30000.socket",
+            "rakitra-connections.service",
+            "rakitra-connect-web-30000.timer",
+        ] {
+            assert!(!is_forwarder(other, Some(&web)), "{other}");
+        }
+    }
+
+    #[test]
     fn an_empty_network_replaces_the_table_with_one_that_does_nothing() {
-        let rules = render(&Network::default(), &known(&[]));
+        let rules = render(&Network::default(), &known(&[]), &BTreeMap::new());
 
         assert!(rules.contains("delete table inet rakitra_apps"), "{rules}");
         assert!(!rules.contains("reject"), "{rules}");

@@ -300,3 +300,30 @@ async fn a_removed_app_loses_its_tags_network_and_marker() {
     );
     assert!(!is_marked(&fixture.system, &app()));
 }
+
+#[test]
+fn a_bridge_is_named_after_the_networks_id() {
+    let line = format!("{HEX} 172.18.0.1/16");
+
+    assert_eq!(
+        parse_bridge(&line),
+        Some(Bridge {
+            interface: "br-0123456789ab".to_owned(),
+            gateway: Ipv4Addr::new(172, 18, 0, 1),
+        })
+    );
+}
+
+#[test]
+fn a_bridge_needs_a_hexadecimal_id_and_an_ipv4_gateway() {
+    for line in [
+        "",
+        "0123 172.18.0.1",
+        "0123456789a\" 172.18.0.1",
+        "0123456789ab",
+        "0123456789ab fd00::1",
+        "0123456789ab accept",
+    ] {
+        assert_eq!(parse_bridge(line), None, "{line}");
+    }
+}
