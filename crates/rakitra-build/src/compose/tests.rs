@@ -198,3 +198,76 @@ fn a_build_stays_inside_the_source() {
         Err(ComposeError::Refused { .. })
     ));
 }
+
+#[test]
+fn a_value_of_the_wrong_shape_is_refused_wherever_it_stands() {
+    for line in [
+        "build: ~",
+        "build: {context: [a]}",
+        "build: {dockerfile: [a]}",
+        "build: {args: {A: b}}",
+        "build: {dockerfile: \"a//b\"}",
+        "command: [[a]]",
+        "command: [\"a\\0b\"]",
+        "environment: {\"1 A\": b}",
+        "environment: {A: [b]}",
+        "environment: {A: \"b\\nc\"}",
+        "environment: A=b",
+        "environment: [[a]]",
+        "volumes: data",
+        "volumes: [[data]]",
+        "volumes: [\"data:/data:rx\"]",
+        "volumes: [\"data:/data:ro:z\"]",
+        "volumes: [\"A B:/data\"]",
+        "volumes: [\"data:relative\"]",
+        "depends_on: [[a]]",
+        "depends_on: [\"Not A Name\"]",
+    ] {
+        let file = format!("{}volumes:\n  data:\n", with(line));
+        refuses(&file);
+    }
+}
+
+#[test]
+fn a_file_of_the_wrong_shape_is_refused() {
+    refuses("services: []\n");
+    refuses("services:\n  a: redis\n");
+    refuses("services:\n  \"Not A Name\":\n    image: docker.io/library/redis\n");
+    refuses("services:\n  a:\n    image: redis\n");
+    refuses("services:\n  a:\n    image: [a]\n");
+    refuses("services:\n  a: {}\n");
+    refuses("volumes: []\n");
+    refuses("volumes: {\"A B\": }\n");
+    refuses("name: shop\n");
+}
+
+#[test]
+fn a_syntax_error_inside_any_collection_is_reported() {
+    for file in [
+        "services: [a, \"b]\n",
+        "services: {a: \"b}\n",
+        "services: {\"a: b}\n",
+        "\"services\n",
+        "services: {}\n\"\n",
+        "--- \"\n",
+    ] {
+        assert!(
+            matches!(
+                read(file),
+                Err(ComposeError::Syntax { .. } | ComposeError::Refused { .. })
+            ),
+            "{file:?}"
+        );
+    }
+}
+
+#[test]
+fn a_file_that_is_not_utf8_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("compose.yaml"), [0xff, 0xfe]).unwrap();
+
+    assert!(matches!(
+        compose(dir.path()),
+        Err(ComposeError::Refused { line: 1, .. })
+    ));
+}

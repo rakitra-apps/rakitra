@@ -286,4 +286,56 @@ mod tests {
                         secrets:\n  pw:\n    file: ./pw\n";
         assert!(stack(not_ours).is_err());
     }
+
+    #[test]
+    fn every_restart_and_form_of_a_port_is_read() {
+        for (text, restart) in [
+            ("no", StackRestart::No),
+            ("on-failure", StackRestart::OnFailure),
+            ("always", StackRestart::Always),
+        ] {
+            let services = stack(&format!(
+                "services:\n  a:\n    image: docker.io/library/redis:7\n    \
+                 restart: \"{text}\"\n    ports: [\"[::1]:80:80/tcp\"]\n    \
+                 configs: [c]\nconfigs:\n  c:\n"
+            ))
+            .unwrap();
+            let service = services.first().unwrap();
+
+            assert_eq!(service.restart, restart);
+            assert_eq!(service.configs, ["c"]);
+            assert!(!service.ports.first().unwrap().udp);
+        }
+    }
+
+    #[test]
+    fn a_stack_of_the_wrong_shape_is_refused() {
+        let with = |line: &str| {
+            format!("services:\n  a:\n    image: docker.io/library/redis:7\n    {line}\n")
+        };
+        for line in [
+            "ports: \"80:80\"",
+            "ports: [[a]]",
+            "ports: [\"80:x\"]",
+            "restart: [no]",
+            "secrets: pw",
+            "secrets: [[pw]]",
+            "configs: c",
+        ] {
+            assert!(stack(&with(line)).is_err(), "{line}");
+        }
+        for text in [
+            "[a]\n",
+            "name: x\n",
+            "services: []\n",
+            "services:\n  a: x\n",
+            "services: {}\nnetworks: {}\n",
+            "services: {}\nvolumes: []\n",
+            "services: {}\nsecrets: []\n",
+            "services: {}\nsecrets: {pw: {external: false}}\n",
+            "services: \"\n",
+        ] {
+            assert!(stack(text).is_err(), "{text:?}");
+        }
+    }
 }
