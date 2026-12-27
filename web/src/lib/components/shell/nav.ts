@@ -5,6 +5,7 @@ export const pages: { href: string; label: MessageKey; mark: string }[] = [
   { href: '/', label: 'nav.overview', mark: '◉' },
   { href: '/projects', label: 'projects.title', mark: '▤' },
   { href: '/dns-providers', label: 'dns.title', mark: '◇' },
+  { href: '/containers', label: 'docker.title', mark: '▦' },
   { href: '/servers', label: 'servers.title', mark: '▣' },
   { href: '/audit', label: 'audit.title', mark: '≡' },
   { href: '/settings', label: 'settings.title', mark: '⚙' },
