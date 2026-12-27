@@ -122,7 +122,9 @@ pub use acme::{
     MAX_ATTEMPT_ERROR_LEN, MAX_ATTEMPT_FAILURES,
 };
 pub use acme_consent::{AcmeCa, AcmeConsent};
-pub use app_connections::{AppConnection, AppNetwork, ConnectionTarget, NewTarget};
+pub use app_connections::{
+    AppConnection, AppNetwork, ConnectionTarget, NetworkedApp, NewTarget, ServerNetwork,
+};
 pub use certificates::{
     MAX_CERTIFICATE_CHAIN_LEN, NewCertificate, StoredCertificate, StoredCertificateKey,
 };

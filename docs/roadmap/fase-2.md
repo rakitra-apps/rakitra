@@ -22,7 +22,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 | Milestone | Contents | Steps | Status |
 |---|---|---|---|
 | M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
-| M2 | Connections between apps: declared connections, strict rules per app | 5 | 🔄 2/5 |
+| M2 | Connections between apps: declared connections, strict rules per app | 5 | 🔄 3/5 |
 | M3 | Docker, Podman and server management | 10 | ⬜ 0/10 |
 | M4 | Basic web UI | 9 | ⬜ 0/9 |
 | M5 | Terminal UI | 4 | ⬜ 0/4 |
@@ -63,7 +63,7 @@ Rules for which app may reach which, for native, Podman and Docker apps. Added b
 
 - [x] **2.1** ✅ 🔒 📝 Spike and [ADR 0049](../adr/0049-app-connections.md): `nftables` rules per `rk-<app>` user, a stable connection port for each declared connection, and a forwarder per connection for Docker. Measured on Debian 13, Ubuntu 22.04 and Alpine.
 - [x] **2.2** ✅ 🔒 Migration, API and CLI: declare and remove connections, turn strict rules on for an app, audit log.
-- [ ] **2.3** ⬜ 🔒 IPC and helper: connections and strict rules for native and Podman apps, with `systemd` and OpenRC, on the main server and on workers. The rules are there before the app starts and survive a reboot, and a strict app does not start without them.
+- [x] **2.3** ✅ 🔒 IPC and helper: connections and strict rules for native and Podman apps, with `systemd` and OpenRC, on the main server and on workers. The rules are there before the app starts and survive a reboot, and a strict app does not start without them. Protocol versions: IPC 14, worker link 11. Instance units written before this version get the start check when they are next written (the next deployment). Tests are written, not run; the rules run in the system test of 2.5.
 - [ ] **2.4** ⬜ 🔒 The same for Docker apps.
 - [ ] **2.5** ⬜ 🔒 System test (a strict app cannot reach an app it has no connection to, for each runtime), documentation and `CHANGELOG.md`.
 

@@ -49,7 +49,7 @@ An app without strict rules behaves as it does today. A container app with conne
 
 ### Enforcement
 
-`rakitrad` sends the helper the complete desired state of a server in one request, `apply_connections`: for each app that is strict, a source or a target, its name, the flag, its instance ports and its connections. The helper renders one table, `inet rakitra_apps`, saves it in `/etc/rakitra/connections.nft` and loads it in one transaction. The helper resolves users to IDs itself. Sending it again is harmless.
+`rakitrad` sends the helper the complete desired state of a server in one request, `apply_connections`: for each app that is strict or has connections, its name, the flag, its instance ports and its connections. A target app appears as the port of its live instance. The helper renders one table, `inet rakitra_apps`, saves it in `/etc/rakitra/connections.nft` and loads it in one transaction. The helper resolves users to IDs itself. Sending it again is harmless.
 
 It is sent when a connection or the flag changes, before an instance starts, when traffic switches to another instance (before the old one stops), when an app is removed and when `rakitrad` starts.
 
@@ -57,9 +57,11 @@ It is sent when a connection or the flag changes, before an instance starts, whe
 - **Docker**: `input` and `forward` rules on the app's bridge. A connection to an app or to a loopback address listens on the bridge's gateway through a socket and `systemd-socket-proxyd` as `rk-<source>`; only that bridge may use it.
 - **Fail closed**: `rakitra-connections` loads the saved table at boot before any app. The unit of a source or a strict app checks that its chain exists before it starts, so it does not start without its rules.
 - A connection port with no live target is refused, so another app cannot listen on it and pose as the target.
-- **Workers** get the same request in their desired state. A target must be on the source's server.
+- **Workers**: main sends the same request over the worker channel. A target must be on the source's server.
 
 Every change is written to the audit log. Declaring a connection needs write access to the source app and to the target app. A connection to an address also needs sudo mode (a recent re-authentication), because it can open a service of the server to a container, and so does turning strict mode off.
+
+The helper also writes each source's variables to `/etc/rakitra/connect/<app>.env`, which units read (`rakitra-run` on OpenRC). With `systemd` the unit of a source or a strict app gets a drop-in that requires `rakitra-connections.service` and lists its chain before it starts; OpenRC scripts check a mark in `/etc/rakitra/connections.d`. A private address is given to the app as it is. A source on a rootless Podman app reaches a loopback connection through `10.0.2.2` (`systemd`) or `127.0.0.1` (OpenRC).
 
 ## Options considered
 

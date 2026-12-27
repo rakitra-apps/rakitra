@@ -1,8 +1,11 @@
 //! Connections from one app to another or to an address, and the strict
 //! flag (ADR 0049).
 
+use std::collections::BTreeMap;
+
 use rakitra_core::{
-    AppId, AppName, ConnectionAddress, ConnectionName, ConnectionPort, MAX_CONNECTIONS_PER_APP,
+    AppId, AppName, AppPort, ConnectionAddress, ConnectionName, ConnectionPort,
+    MAX_CONNECTIONS_PER_APP, ServerId,
 };
 use rusqlite::{Connection, params};
 
@@ -10,7 +13,7 @@ use crate::database::now_unix_ms;
 use crate::model::Actor;
 use crate::repository::{change, find, refuse_if, rows};
 use crate::workload::{self, App, parse, target};
-use crate::{Database, DbError, sql};
+use crate::{Database, DbError, InstanceRole, deploys, sql};
 
 /// What a connection points at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +60,28 @@ pub struct AppNetwork {
     pub strict: bool,
     /// Its connections, by name.
     pub connections: Vec<AppConnection>,
+}
+
+/// An app that needs network rules, with what they are made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkedApp {
+    /// The app.
+    pub app: App,
+    /// Whether it is strict.
+    pub strict: bool,
+    /// The ports of its instances.
+    pub ports: Vec<AppPort>,
+    /// Its connections, by name.
+    pub connections: Vec<AppConnection>,
+}
+
+/// The network rules of one server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerNetwork {
+    /// The apps that are strict or have connections, by name.
+    pub apps: Vec<NetworkedApp>,
+    /// The port of the live instance of each app that has one.
+    pub live: BTreeMap<AppId, AppPort>,
 }
 
 /// The columns of `APP_CONNECTIONS`.
@@ -111,6 +136,42 @@ fn network(conn: &Connection, id: &str) -> Result<AppNetwork, DbError> {
         strict,
         connections,
     })
+}
+
+fn of_server(conn: &Connection, id: ServerId) -> Result<ServerNetwork, DbError> {
+    let apps = rows(
+        conn,
+        sql::SERVER_NETWORK_APPS,
+        [id.to_string()],
+        workload::app,
+    )?;
+    let instances = rows(conn, sql::INSTANCES, [], deploys::instance)?;
+    let live = instances
+        .iter()
+        .filter(|instance| instance.role == InstanceRole::Live)
+        .map(|instance| (instance.app_id, instance.port))
+        .collect();
+    let apps = apps
+        .into_iter()
+        .map(|app| {
+            let AppNetwork {
+                strict,
+                connections,
+            } = network(conn, &app.id.to_string())?;
+            let ports = instances
+                .iter()
+                .filter(|instance| instance.app_id == app.id)
+                .map(|instance| instance.port)
+                .collect();
+            Ok(NetworkedApp {
+                app,
+                strict,
+                ports,
+                connections,
+            })
+        })
+        .collect::<Result<_, DbError>>()?;
+    Ok(ServerNetwork { apps, live })
 }
 
 fn app(conn: &Connection, id: AppId) -> Result<App, DbError> {
@@ -206,6 +267,20 @@ impl Database {
             let snapshot = conn.unchecked_transaction()?;
             app(&snapshot, id)?;
             network(&snapshot, &id.to_string())
+        })
+        .await
+    }
+
+    /// What the network rules of the server `id` are made from, in one
+    /// snapshot.
+    ///
+    /// # Errors
+    ///
+    /// The errors of reading.
+    pub async fn server_network(&self, id: ServerId) -> Result<ServerNetwork, DbError> {
+        self.read(move |conn| {
+            let snapshot = conn.unchecked_transaction()?;
+            of_server(&snapshot, id)
         })
         .await
     }

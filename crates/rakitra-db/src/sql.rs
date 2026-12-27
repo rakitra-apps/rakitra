@@ -161,6 +161,12 @@ pub(crate) const APP_NAME_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM apps WHERE
 
 pub(crate) const APP_STRICT: &str = "SELECT strict FROM apps WHERE id = ?1";
 
+/// The apps of the server `?1` that need network rules.
+pub(crate) const SERVER_NETWORK_APPS: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities, compose FROM apps \
+     WHERE server_id = ?1 AND (strict OR EXISTS (SELECT 1 FROM connections WHERE source_app_id = apps.id)) \
+     ORDER BY name";
+
 pub(crate) const SET_APP_STRICT: &str = "UPDATE apps SET strict = ?2 WHERE id = ?1";
 
 pub(crate) const APP_CONNECTIONS: &str = "SELECT c.source_app_id, c.name, c.target_app_id, a.name, \
@@ -951,6 +957,7 @@ pub(crate) const WRITES: &[&str] = &[
     APP,
     APP_NAME_TAKEN,
     APP_STRICT,
+    SERVER_NETWORK_APPS,
     SET_APP_STRICT,
     APP_CONNECTIONS,
     CONNECTION_NAME_TAKEN,
@@ -1162,6 +1169,7 @@ pub(crate) const READS: &[&str] = &[
     DEPLOYMENT,
     DEPLOYMENTS,
     DEPLOYMENTS_IN,
+    SERVER_NETWORK_APPS,
     INSTANCES,
 ];
 

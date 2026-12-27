@@ -37,6 +37,7 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::PublishSite { .. }
         | HelperRequest::RemoveSite { .. }
         | HelperRequest::PruneSites { .. }
+        | HelperRequest::ApplyConnections { .. }
         | HelperRequest::ApplyFirewall { .. }
         | HelperRequest::ConfirmFirewall
         | HelperRequest::Harden { .. } => {}

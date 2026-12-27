@@ -19,6 +19,9 @@ pub const TOOLCHAINS_DIR: &str = "/srv/rakitra/toolchains";
 /// Where env files are installed: `<ENV_DIR>/<app>.env`.
 pub const ENV_DIR: &str = "/etc/rakitra/env";
 
+/// Where the variables of each app's connections are (ADR 0049).
+pub const CONNECT_DIR: &str = "/etc/rakitra/connect";
+
 /// An app's persistent data, one directory per app.
 pub const DATA_DIR: &str = "/var/lib/rakitra-apps";
 

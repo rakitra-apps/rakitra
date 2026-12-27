@@ -58,6 +58,19 @@ impl fmt::Display for ConnectionPort {
     }
 }
 
+impl serde::Serialize for ConnectionPort {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ConnectionPort {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let port = u16::deserialize(deserializer)?;
+        Self::try_from(port).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Why a string is not an address an app may connect to.
 ///
 /// The messages never repeat the rejected input.
@@ -131,6 +144,20 @@ impl FromStr for ConnectionAddress {
         let port = decimal(port).map_err(|_| malformed)?;
         let port = u16::try_from(port).map_err(|_| malformed)?;
         Self::try_from(SocketAddrV4::new(ip, port))
+    }
+}
+
+impl serde::Serialize for ConnectionAddress {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ConnectionAddress {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
     }
 }
 

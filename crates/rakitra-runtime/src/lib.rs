@@ -24,6 +24,7 @@ use rakitra_ipc::helper::{
     BuildSpec, ContainerUnitSpec, FetchSpec, HelperFailure, ImageBuild, ImageKeep, LogEntry,
     SiteKeep, UnitSpec,
 };
+use rakitra_ipc::network::Network;
 
 mod client;
 mod native;
@@ -186,6 +187,13 @@ pub trait RuntimeDriver: Send + Sync {
     /// Removes every static release the helper holds that is not in
     /// `keep`, and what a copy cut short left.
     fn prune_sites(&self, keep: SiteKeep) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Puts in place the rules of the connections between this server's
+    /// apps, replacing the ones before (ADR 0049).
+    fn apply_connections(
+        &self,
+        network: Network,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 
     /// What an instance is doing.
     fn status(

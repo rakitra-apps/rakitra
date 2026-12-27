@@ -16,6 +16,7 @@ use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
 use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
+use crate::connections;
 use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
 use crate::runner::{DOCKER, PODMAN, RunError, Runner};
@@ -73,6 +74,9 @@ pub(crate) struct Paths {
     pub(crate) group: PathBuf,
     /// The files of the host hardening (ADR 0024).
     pub(crate) host: HostPaths,
+    /// Where the rules of connections between apps and their state are,
+    /// `/etc/rakitra`.
+    pub(crate) connections: PathBuf,
     /// The `podman` program, looked for before a container app is set up.
     pub(crate) podman: PathBuf,
     /// The `docker` program, looked for before a Docker app is set up.
@@ -105,6 +109,7 @@ impl Paths {
             sites: PathBuf::from(site::SITES_DIR),
             group: PathBuf::from("/etc/group"),
             host: HostPaths::system(),
+            connections: PathBuf::from("/etc/rakitra"),
             podman: PathBuf::from(PODMAN),
             docker: PathBuf::from(DOCKER),
             container_run: Path::new("/run").join(containers::RUN_DIR),
@@ -255,6 +260,7 @@ impl<R: Runner> System<R> {
             } => site::publish(self, app, deployment, release, dir.as_ref()).await,
             HelperRequest::RemoveSite { release } => site::remove(self, release).await,
             HelperRequest::PruneSites { keep } => site::prune(self, keep).await,
+            HelperRequest::ApplyConnections { network } => connections::apply(self, network).await,
             HelperRequest::ApplyFirewall { ssh_port } => {
                 hardening::apply_firewall(self, *ssh_port).await
             }
@@ -478,6 +484,7 @@ pub(crate) mod tests {
                 git_auth: root.join("run-helper/git"),
                 sites: root.join("sites"),
                 group: root.join("group"),
+                connections: root.join("etc-rakitra"),
                 podman: root.join("podman"),
                 docker: root.join("docker"),
                 container_run: root.join("run-containers"),
@@ -629,6 +636,7 @@ pub(crate) mod tests {
                 docker: PathBuf::from("/usr/bin/docker"),
                 container_run: PathBuf::from("/run/rakitra-containers"),
                 host: HostPaths::system(),
+                connections: PathBuf::from("/etc/rakitra"),
             }
         );
     }

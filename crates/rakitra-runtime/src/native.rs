@@ -9,6 +9,8 @@ use rakitra_ipc::helper::{
     ServiceAction, SiteKeep, UnitSpec,
 };
 
+use rakitra_ipc::network::Network;
+
 use crate::{AppLog, HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, StatusSource};
 
 /// Runs apps as services of systemd or `OpenRC` through `rakitra-helper`
@@ -185,6 +187,12 @@ impl RuntimeDriver for NativeDriver {
     async fn prune_sites(&self, keep: SiteKeep) -> Result<(), RuntimeError> {
         self.helper
             .carry_out(HelperRequest::PruneSites { keep })
+            .await
+    }
+
+    async fn apply_connections(&self, network: Network) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::ApplyConnections { network })
             .await
     }
 

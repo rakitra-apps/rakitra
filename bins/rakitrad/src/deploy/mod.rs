@@ -18,7 +18,7 @@ use anyhow::Context as _;
 use rakitra_build::{CopyLimits, Toolchain, Toolchains};
 use rakitra_core::{
     AppId, AppName, AppPort, ContainerEngine, DeploymentId, HealthPath, ImageDigest, ImageRef,
-    LogCursor, LogLines, ReleaseId, ReleasePath,
+    LogCursor, LogLines, ReleaseId, ReleasePath, ServerId,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{
@@ -30,6 +30,7 @@ use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, ContainerUnitSpec, FetchSpec, GitAuth,
     HelperFailure, ImageBuild, ImageKeep, Program, SiteKeep, UnitSpec,
 };
+use rakitra_ipc::network::Network;
 use rakitra_runtime::{
     AppLog, InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError,
 };
@@ -40,6 +41,7 @@ mod container;
 pub(crate) mod env_file;
 pub(crate) mod health;
 pub(crate) mod layout;
+mod network;
 pub(crate) mod plan;
 mod seat;
 pub(crate) mod upload;
@@ -288,6 +290,14 @@ impl Driver {
         }
     }
 
+    async fn apply_connections(&self, network: Network) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.apply_connections(network).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.apply_connections(network).await,
+        }
+    }
+
     async fn status(&self, app: &AppName, port: AppPort) -> Result<InstanceStatus, RuntimeError> {
         match self {
             Self::Native(driver) => driver.status(app, port).await,
@@ -396,6 +406,13 @@ impl Deploys {
         self.wake.notify_one();
     }
 
+    /// Has the engine apply the connection rules again.
+    pub(crate) fn network_changed(&self) {
+        if let Some(engine) = &self.engine {
+            engine.network_wake.notify_one();
+        }
+    }
+
     /// Reads at most `max` entries of `app`'s log after `after`, or its
     /// last ones, through the engine's runtime. `None` when there is no
     /// engine, and so no runtime to read from.
@@ -451,6 +468,12 @@ pub(crate) struct Deployer {
     /// restart of main drops every channel, and the workers take a while to
     /// come back.
     grace_ends: tokio::time::Instant,
+    /// Told when the connection rules of a server may have changed.
+    network_wake: Notify,
+    /// Lets one send of rules run at a time.
+    network_turn: Semaphore,
+    /// The rules each server was last sent.
+    networks_sent: std::sync::Mutex<BTreeMap<ServerId, Network>>,
 }
 
 /// Runs `work` on the layout on the blocking pool.
@@ -490,6 +513,9 @@ impl Deployer {
             routes: None,
             fleet: None,
             grace_ends: tokio::time::Instant::now(),
+            network_wake: Notify::new(),
+            network_turn: Semaphore::new(1),
+            networks_sent: std::sync::Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -535,7 +561,12 @@ impl Deployer {
 
     /// The engine's hands where `app` lives.
     async fn seat_of(&self, app: &App) -> Result<seat::Seat<'_>, DbError> {
-        let place = match self.database.server(app.server_id).await? {
+        self.seat_on(app.server_id).await
+    }
+
+    /// The engine's hands on the server `id`.
+    async fn seat_on(&self, id: ServerId) -> Result<seat::Seat<'_>, DbError> {
+        let place = match self.database.server(id).await? {
             Some(server) if server.role == ServerRole::Worker => seat::Place::Worker {
                 id: server.id,
                 name: server.name,
@@ -595,6 +626,10 @@ impl Deployer {
     /// rather than before the API opens, because it may wait on the helper;
     /// nothing is deployed before it is done.
     pub(crate) async fn work(self: Arc<Self>) {
+        tokio::join!(self.run_deployments(), self.keep_networks());
+    }
+
+    async fn run_deployments(&self) {
         self.recover().await;
         loop {
             // Deployments first: a cleanup stuck on the helper must not
@@ -631,6 +666,9 @@ impl Deployer {
             }
         };
         let mut all = true;
+        if !cleanups.is_empty() {
+            self.network_wake.notify_one();
+        }
         for cleanup in cleanups {
             let name = cleanup.name.clone();
             all &= self.forget(cleanup).await
@@ -1050,6 +1088,25 @@ impl Deployer {
                 .await
                 .map_err(|e| helper_failed("removing a unit left on the port", &e))?;
         }
+        // The rules come before the unit: an app that has some never
+        // starts without them.
+        let guarded = self
+            .database
+            .app_network(app.id)
+            .await
+            .map(|rules| rules.strict || !rules.connections.is_empty())
+            .map_err(|e| start_failed("reading the app's connections", &e))?;
+        match self.sync_network(app.server_id).await {
+            Err(error) if guarded => {
+                return Err(helper_failed(
+                    "applying the connections",
+                    &format!("{error:#}"),
+                ));
+            }
+            outcome => {
+                log_failure("applying the connections", outcome);
+            }
+        }
         let published = self
             .write_release_unit(&seat, &app, next.port, &release, names)
             .await?;
@@ -1075,6 +1132,12 @@ impl Deployer {
             .go_live(&self.actor, deployment.id)
             .await
             .map_err(|e| start_failed("going live", &e))?;
+        // Apps that connect to this one follow it to its new port before
+        // the old instance stops.
+        log_failure(
+            "applying the connections",
+            self.sync_network(app.server_id).await,
+        );
         Ok((app, Live::Program(went)))
     }
 
@@ -1247,6 +1310,7 @@ impl Deployer {
         self.remove_releases(&app.name, pruned.clone()).await;
         self.remove_sites(&pruned).await;
         self.prune_images(&app).await;
+        self.network_wake.notify_one();
     }
 
     /// Removes the next instance of a deployment whose failure could not be

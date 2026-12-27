@@ -133,12 +133,13 @@ if [ "$init" = systemd ]; then
         packaging/sysusers.d/rakitra.conf packaging/tmpfiles.d/rakitra.conf \
         packaging/systemd/rakitra-helper.service packaging/systemd/rakitra-proxy.service \
         packaging/systemd/rakitrad.service packaging/systemd/rakitra-agent.service \
-        packaging/systemd/rakitra-firewall.service; do
+        packaging/systemd/rakitra-firewall.service \
+        packaging/systemd/rakitra-connections.service; do
         [ -f "$release/$file" ] || die "$release/$file is missing: not an unpacked release"
     done
 else
     [ -f "$release/rakitra-run" ] || die "$release/rakitra-run is missing: not an unpacked release"
-    for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
+    for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall rakitra-connections; do
         [ -f "$release/packaging/openrc/$name" ] || die "$release/packaging/openrc/$name is missing: not an unpacked release"
     done
 fi
@@ -379,7 +380,7 @@ fi
 if [ "$init" = openrc ]; then
     scripts=$root/etc/init.d
     mkdir -p -- "$scripts"
-    for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
+    for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall rakitra-connections; do
         sed \
             -e "s|@RAKITRAD_UID@|$rakitrad_uid|g" \
             -e "s|@RAKITRAD_GID@|$rakitrad_gid|g" \
@@ -390,7 +391,7 @@ if [ "$init" = openrc ]; then
         mv -f -- "$scripts/$name.new" "$scripts/$name"
     done
 fi
-for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
+for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall rakitra-connections; do
     [ "$init" = systemd ] || break
     mkdir -p -- "$units"
     sed \
@@ -414,6 +415,8 @@ if [ -z "$root" ] && [ "$init" = openrc ]; then
         if [ -f /etc/rakitra/firewall.nft ]; then
             rc-update add rakitra-firewall default >/dev/null
         fi
+        # It does nothing until the helper has saved rules.
+        rc-update add rakitra-connections default >/dev/null
         rc-update add rakitra-helper default >/dev/null
         rc-update add rakitra-proxy default >/dev/null
         # Stopping the helper stops the services that need it, and waits for
@@ -443,6 +446,10 @@ if [ -z "$root" ] && [ "$init" = openrc ]; then
     fi
 elif [ -z "$root" ]; then
     systemctl daemon-reload
+    if [ "$start" = yes ]; then
+        # It does nothing until the helper has saved rules.
+        systemctl enable rakitra-connections.service
+    fi
     if [ "$start" = yes ] && [ "$role" = worker ]; then
         # The agent starts once `rakitra join` has written `main`.
         systemctl enable rakitra-helper.service rakitra-proxy.service rakitra-agent.service

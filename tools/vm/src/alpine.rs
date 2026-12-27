@@ -34,6 +34,7 @@ pub const PACKAGING_FILES: &[&str] = &[
     "openrc/rakitrad",
     "openrc/rakitra-agent",
     "openrc/rakitra-firewall",
+    "openrc/rakitra-connections",
 ];
 
 /// The services of a main server, in the order they start.

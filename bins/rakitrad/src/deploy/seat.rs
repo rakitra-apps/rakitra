@@ -21,6 +21,7 @@ use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, ContainerUnitSpec, FetchSpec, HelperRequest, HelperResponse,
     IMAGE_ANSWER_TIMEOUT, ImageBuild, ImageKeep, ServiceAction, UnitSpec,
 };
+use rakitra_ipc::network::Network;
 use rakitra_link::{
     CopyBounds, DiskOutcome, DiskRequest, SealedVar, UPLOAD_CHUNK, encode_chunk, env_parts,
 };
@@ -112,6 +113,15 @@ impl<'a> Seat<'a> {
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
             _ => Err(RuntimeError::UnexpectedAnswer),
         }
+    }
+
+    /// Puts this server's connection rules in place.
+    pub(super) async fn apply_connections(&self, network: Network) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.apply_connections(network).await;
+        }
+        self.carry_out(HelperRequest::ApplyConnections { network }, QUICK)
+            .await
     }
 
     /// Has the worker's helper pull or build an image.

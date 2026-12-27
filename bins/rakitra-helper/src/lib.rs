@@ -21,6 +21,7 @@ use tracing::{error, info, warn};
 
 mod app_dirs;
 mod build;
+mod connections;
 mod container_openrc;
 mod containers;
 mod docker;

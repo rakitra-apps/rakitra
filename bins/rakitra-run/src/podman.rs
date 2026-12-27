@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::envfile::{self, Var};
 use crate::passwd::Account;
-use crate::plan::{CGROUP_ROOT, ENV_DIR, user_name};
+use crate::plan::{CGROUP_ROOT, CONNECT_DIR, ENV_DIR, user_name};
 use crate::{cgroup, identity};
 
 /// The one program a spec runs.
@@ -231,7 +231,12 @@ fn forward_logs(path: &Path, log: File) -> Result<(), PodmanError> {
 pub(crate) fn run(spec: &PodmanSpec, account: &Account, stop: bool) -> Result<(), crate::RunError> {
     let runtime = runtime_dir(spec);
     let vars = if spec.env_file && !stop {
-        envfile::load(&Path::new(ENV_DIR).join(format!("{}.env", spec.app)))?
+        let mut vars = envfile::load(&Path::new(ENV_DIR).join(format!("{}.env", spec.app)))?;
+        vars.extend(envfile::load_connections(
+            Path::new(CONNECT_DIR),
+            spec.app.as_str(),
+        )?);
+        vars
     } else {
         Vec::new()
     };

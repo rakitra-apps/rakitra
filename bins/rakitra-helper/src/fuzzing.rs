@@ -29,6 +29,7 @@ pub fn render_container_unit(spec: &ContainerUnitSpec, version: u32) -> String {
     let places = Places {
         base: paths.app_data.join(spec.app.as_str()).join("containers"),
         run: paths.container_run.join(spec.app.as_str()),
+        host_ports: Vec::new(),
     };
     crate::containers::render_instance(spec, &places, version)
 }

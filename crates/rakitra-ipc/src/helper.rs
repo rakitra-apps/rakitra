@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use std::collections::BTreeSet;
 
+use crate::network::Network;
 use rakitra_core::{
     AppName, AppPort, Capability, CommandArg, ContainerEngine, ContainerPort, CpuQuota,
     DeploymentId, EnvVarName, ImageDigest, ImageRef, LogCursor, LogLines, MemorySize, PinnedImage,
@@ -268,6 +269,12 @@ pub enum HelperRequest {
         /// What the unit runs.
         spec: ContainerUnitSpec,
     },
+    /// Puts in place the connections and strict rules of the apps of this
+    /// server, replacing those of before (ADR 0049).
+    ApplyConnections {
+        /// Every app with rules.
+        network: Network,
+    },
     /// Writes the systemd unit of one instance of an app and reloads systemd.
     WriteUnit {
         /// What the unit runs.
@@ -396,7 +403,8 @@ impl HelperRequest {
             | Self::ReadLogs { .. }
             | Self::RemoveSite { .. }
             | Self::WriteContainerUnit { .. }
-            | Self::PruneSites { .. } => helper_answer_limits(),
+            | Self::PruneSites { .. }
+            | Self::ApplyConnections { .. } => helper_answer_limits(),
         }
     }
 }

@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use super::*;
 use crate::proxy_routes::RoutesChanged;
 use rakitra_build::Curl;
+use rakitra_ipc::network::Network;
 
 /// What health checks find and what they were asked.
 #[derive(Debug, Default)]
@@ -48,6 +49,9 @@ pub(crate) struct FakeDriver {
     env_staging: std::path::PathBuf,
     /// The env files installed, in turn.
     installed_env: Mutex<Vec<String>>,
+    /// The connection rules applied, in turn: apart from `calls`, which
+    /// they would otherwise run through.
+    networks: Mutex<Vec<Network>>,
     /// What reads of the log find, in turn: a failure is the helper's.
     /// Nothing new after the read's cursor once empty.
     logs: Mutex<VecDeque<Result<AppLog, HelperFailure>>>,
@@ -130,6 +134,24 @@ fn of_engine(engine: ContainerEngine) -> &'static str {
 }
 
 impl RuntimeDriver for FakeDriver {
+    fn apply_connections(
+        &self,
+        network: Network,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        let mut failing = self.failing.lock().unwrap();
+        let failed = failing.iter().position(|call| *call == "apply_connections");
+        ready(match failed {
+            Some(at) => {
+                failing.remove(at);
+                Err(RuntimeError::UnexpectedAnswer)
+            }
+            None => {
+                self.networks.lock().unwrap().push(network);
+                Ok(())
+            }
+        })
+    }
+
     fn pull_image(
         &self,
         app: &AppName,
@@ -3013,4 +3035,31 @@ async fn an_env_var_that_steers_podman_fails_the_deployment_before_the_pull() {
     assert_eq!(stored.state, DeploymentState::Failed);
     assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
     assert_eq!(f.driver().calls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_rules_are_sent_when_they_change() {
+    let fixture = fixture().await;
+    let server = fixture.app.server_id;
+    fixture.deployer.sync_network(server).await.unwrap();
+    fixture.deployer.sync_network(server).await.unwrap();
+    assert_eq!(fixture.driver().networks.lock().unwrap().len(), 1);
+
+    let database = &fixture.deployer.database;
+    database
+        .set_strict(&owner(), fixture.app.id, true)
+        .await
+        .unwrap();
+    fixture
+        .driver()
+        .failing
+        .lock()
+        .unwrap()
+        .push("apply_connections");
+    fixture.deployer.sync_network(server).await.unwrap_err();
+    // A send that failed is tried again.
+    fixture.deployer.sync_network(server).await.unwrap();
+    let networks = fixture.driver().networks.lock().unwrap();
+    let last = networks.last().unwrap();
+    assert!(last.app(&fixture.app.name).unwrap().strict);
 }

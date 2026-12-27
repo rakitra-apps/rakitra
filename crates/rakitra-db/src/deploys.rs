@@ -443,7 +443,9 @@ fn instance_port(port: i64) -> Result<AppPort, DbError> {
         .ok_or(corrupt("instance port"))
 }
 
-fn instance((port, app_id, release_id, role, created): InstanceRow) -> Result<Instance, DbError> {
+pub(crate) fn instance(
+    (port, app_id, release_id, role, created): InstanceRow,
+) -> Result<Instance, DbError> {
     let port = instance_port(port)?;
     let role = match role.as_str() {
         "live" => InstanceRole::Live,

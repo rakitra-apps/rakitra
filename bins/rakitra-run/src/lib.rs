@@ -240,7 +240,11 @@ fn run(options: &Options) -> Result<(), RunError> {
     if options.check {
         return Ok(());
     }
-    let env = envfile::load(&plan.env_file)?;
+    let mut env = envfile::load(&plan.env_file)?;
+    env.extend(envfile::load_connections(
+        std::path::Path::new(plan::CONNECT_DIR),
+        spec.app.as_str(),
+    )?);
     launch(options, &plan, &account, &env)
 }
 

@@ -33,10 +33,11 @@ use rakitra_ipc::helper::{
 
 use crate::app_dirs::{self, Ids};
 use crate::build::{self, Slot};
+use crate::connections;
 use crate::manager::Init;
 use crate::runner::{Line, OutputLimits, PODMAN, Runner, SYSTEMCTL, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name, write_atomic};
-use crate::unit::{APP_LOG_FIELD, ENV_DIR, exec_word, reload, systemctl};
+use crate::unit::{APP_LOG_FIELD, CONNECT_DIR, ENV_DIR, exec_word, reload, systemctl};
 use crate::{container_openrc, docker, subids, users};
 
 /// The directory under `/run` that holds the runtime state of every
@@ -103,6 +104,9 @@ pub(crate) struct Places {
     pub(crate) base: PathBuf,
     /// Its runtime state, made and removed by systemd.
     pub(crate) run: PathBuf,
+    /// The connection ports on the host's loopback the container is shown
+    /// (ADR 0049); empty for an app without such a connection.
+    pub(crate) host_ports: Vec<u16>,
 }
 
 impl Places {
@@ -110,6 +114,7 @@ impl Places {
         Self {
             base: system.paths.app_data.join(app.as_str()).join(STORAGE_DIR),
             run: system.paths.container_run.join(app.as_str()),
+            host_ports: Vec::new(),
         }
     }
 
@@ -323,6 +328,9 @@ pub(crate) fn confinement(spec: &ContainerUnitSpec) -> Vec<String> {
     args
 }
 
+/// Passes the variables of the app's connections into its containers.
+const CONNECT_ENV: &str = "--env=RAKITRA_CONNECT_*";
+
 /// The network of a container without a way to the host's loopback:
 /// `slirp4netns` with systemd, `pasta` with `OpenRC`, where Alpine has no
 /// `slirp4netns`.
@@ -334,10 +342,24 @@ pub(crate) const fn network_flag(init: Init) -> &'static str {
 }
 
 /// The network of an instance: its own, with one port published on the
-/// host's loopback and no way to it.
-fn network(spec: &ContainerUnitSpec, init: Init) -> [String; 2] {
+/// host's loopback and no way to it, unless it has a connection through it.
+/// The rules of the helper then keep it to the declared ports (ADR 0049).
+fn network(spec: &ContainerUnitSpec, places: &Places, init: Init) -> [String; 2] {
+    let flag = match init {
+        _ if places.host_ports.is_empty() => network_flag(init).to_owned(),
+        Init::Systemd => "--network=slirp4netns:allow_host_loopback=true".to_owned(),
+        Init::OpenRc => {
+            places
+                .host_ports
+                .iter()
+                .fold(network_flag(init).to_owned(), |mut flag, port| {
+                    let _ = write!(flag, ",-T,{port}");
+                    flag
+                })
+        }
+    };
     [
-        network_flag(init).to_owned(),
+        flag,
         format!("--publish=127.0.0.1:{}:{}", spec.port, spec.container_port),
     ]
 }
@@ -383,7 +405,7 @@ fn run_args(
         "--cgroups=split".to_owned(),
     ];
     args.extend(log_args(spec, places, init));
-    args.extend(network(spec, init));
+    args.extend(network(spec, places, init));
     args.extend(confinement(spec));
     args.push(format!("--pids-limit={CONTAINER_PIDS}"));
     args.push(format!("--env=PORT={}", spec.container_port));
@@ -395,6 +417,7 @@ fn run_args(
             .iter()
             .map(|name| format!("--env={name}")),
     );
+    args.push(CONNECT_ENV.to_owned());
     args.push(image.as_str().to_owned());
     args
 }
@@ -417,7 +440,7 @@ fn pod_args(
         format!("--infra-name={pod}_infra"),
         format!("--infra-conmon-pidfile={}", pid_file.display()),
     ];
-    args.extend(network(spec, init));
+    args.extend(network(spec, places, init));
     args.extend(
         services
             .as_slice()
@@ -466,6 +489,7 @@ fn service_args(
         None if var.name.as_str() == "PORT" => format!("--env=PORT={}", spec.container_port),
         None => format!("--env={}", var.name),
     }));
+    args.push(CONNECT_ENV.to_owned());
     args.push(service.image.as_str().to_owned());
     args.extend(service.command.iter().map(|arg| arg.as_str().to_owned()));
     args
@@ -620,6 +644,7 @@ pub(crate) fn render_instance(spec: &ContainerUnitSpec, places: &Places, version
          Environment={home}\n\
          Environment={runtime}\n\
          EnvironmentFile={ENV_DIR}/{app}.env\n\
+         EnvironmentFile=-{CONNECT_DIR}/{app}.env\n\
          WorkingDirectory={base}\n\
          {before}\
          ExecStart={start}\n\
@@ -656,12 +681,14 @@ pub(crate) async fn write_unit<R: Runner>(
     let version = version(system).await?;
     // The instance requires the keeper, which may not be there yet.
     start_keeper(system, app, version).await?;
+    let mut places = Places::of(system, app);
+    places.host_ports = connections::loopback_ports(system, app).await?;
     if system.init == Init::OpenRc {
-        return container_openrc::write_instance(system, spec).await;
+        return container_openrc::write_instance(system, spec, &places).await;
     }
     let dir = system.paths.units.clone();
     let name = unit_name(app, spec.port);
-    let text = render_instance(spec, &Places::of(system, app), version);
+    let text = render_instance(spec, &places, version);
     blocking(move || write_atomic(&dir, &name, text.as_bytes(), 0o644)).await?;
     reload(system).await
 }
@@ -1164,6 +1191,7 @@ mod tests {
         let places = Places {
             base: PathBuf::from("/var/lib/rakitra-apps/web/containers"),
             run: PathBuf::from("/run/rakitra-containers/web"),
+            host_ports: Vec::new(),
         };
         let old = render_keeper(&app(), &places, 249);
         assert!(old.contains("\nType=oneshot\nRemainAfterExit=yes\nUser=rk-web\n"));
@@ -1293,6 +1321,7 @@ mod tests {
         let places = Places {
             base: PathBuf::from("/var/lib/rakitra-apps/web/containers"),
             run: PathBuf::from("/run/rakitra-containers/web"),
+            host_ports: Vec::new(),
         };
 
         let text = render_instance(&unit_spec(), &places, 255);
@@ -1311,6 +1340,7 @@ mod tests {
             r#""--pull=never""#,
             r#""--env=PORT=80""#,
             r#""--env=DATABASE_URL""#,
+            r#""--env=RAKITRA_CONNECT_*""#,
         ] {
             assert!(start.contains(word), "{word}: {start}");
         }
@@ -1324,6 +1354,7 @@ mod tests {
         let places = Places {
             base: PathBuf::from("/b"),
             run: PathBuf::from("/r"),
+            host_ports: Vec::new(),
         };
         let mut spec = unit_spec();
         spec.writable_root = true;
@@ -1368,6 +1399,7 @@ mod tests {
         let places = Places {
             base: PathBuf::from("/b"),
             run: PathBuf::from("/r"),
+            host_ports: Vec::new(),
         };
 
         let text = render_instance(&pod_spec(), &places, 255);

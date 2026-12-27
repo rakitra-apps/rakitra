@@ -5,7 +5,7 @@
 //! - a frame is a 4-byte big-endian length and a JSON payload
 //!   ([`read_frame`], [`write_frame`]); each link sets its own [`Limits`],
 //!   at most 1 MiB per frame;
-//! - the payload is an [`Envelope`], `{"v":13,"id":"…","body":…}`, whose
+//! - the payload is an [`Envelope`], `{"v":14,"id":"…","body":…}`, whose
 //!   version must equal [`PROTOCOL_VERSION`] exactly, or a refusal
 //!   ([`Rejection`], [`send_rejection`]);
 //! - one connection carries one request and one response;
@@ -29,6 +29,7 @@ mod envelope;
 mod error;
 mod frame;
 pub mod helper;
+pub mod network;
 #[cfg(unix)]
 mod peer;
 pub mod proxy;

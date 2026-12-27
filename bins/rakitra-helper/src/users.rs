@@ -4,6 +4,7 @@
 //! `rakitra app <app>` and reads that mark back from `/etc/passwd` first.
 //! A user of the same name without the mark belongs to someone else.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
@@ -92,6 +93,56 @@ async fn account(passwd: &Path, app: &AppName) -> Result<Account, Failure> {
                 return Ok(account);
             }
         }
+    })
+    .await
+}
+
+/// The uids of the users of `apps` that the helper made, and of the system
+/// users called `others`, in one pass over the user database. A user that
+/// is missing, or has an app's name without the mark, is left out.
+pub(crate) async fn uids(
+    passwd: &Path,
+    apps: Vec<AppName>,
+    others: &'static [&'static str],
+) -> Result<(BTreeMap<AppName, u32>, BTreeSet<u32>), Failure> {
+    let path = passwd.to_owned();
+    blocking(move || {
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|file| file.take(MAX_PASSWD_LEN + 1).read_to_end(&mut bytes))
+            .map_err(Failure::io_with("reading", &path))?;
+        if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_PASSWD_LEN) {
+            return Err(Failure::new(
+                HelperFailure::Io,
+                format!("{} is larger than 8 MiB", path.display()),
+            ));
+        }
+        let wanted: BTreeMap<String, (AppName, String)> = apps
+            .into_iter()
+            .map(|app| (user_name(&app), (app.clone(), comment(&app))))
+            .collect();
+        let mut found = BTreeMap::new();
+        let mut system = BTreeSet::new();
+        for line in bytes.split(|&byte| byte == b'\n') {
+            let mut fields = line.split(|&byte| byte == b':');
+            let Some(Ok(user)) = fields.next().map(std::str::from_utf8) else {
+                continue;
+            };
+            let _password = fields.next();
+            let Some(uid) = id(fields.next()) else {
+                continue;
+            };
+            if others.contains(&user) {
+                system.insert(uid);
+            }
+            let _gid = fields.next();
+            if let Some((app, mark)) = wanted.get(user)
+                && fields.next() == Some(mark.as_bytes())
+            {
+                found.insert(app.clone(), uid);
+            }
+        }
+        Ok((found, system))
     })
     .await
 }

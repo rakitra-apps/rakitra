@@ -35,6 +35,15 @@ pub(crate) fn keeper_service(app: &AppName) -> String {
 /// The text of the script that runs the spec file `spec`. `need` are the
 /// services it depends on, and `stop` whether the spec has stop commands.
 fn script(description: &str, need: &str, spec: &str, app: &AppName, stop: bool) -> String {
+    // Only instances stop with commands, and only they wait for the rules.
+    let (after, guard) = if stop {
+        (
+            "\n\tafter rakitra-connections",
+            openrc::connection_guard(app),
+        )
+    } else {
+        ("", String::new())
+    };
     let log = format!("{LOG_DIR}/{app}.log");
     let stop = if stop {
         format!("\t{LAUNCHER} --podman --stop {SPEC_DIR}/{spec} >>{log} 2>&1\n\teend $?")
@@ -48,9 +57,9 @@ fn script(description: &str, need: &str, spec: &str, app: &AppName, stop: bool) 
 description=\"{description}\"
 
 depend() {{
-\tneed {need}
+\tneed {need}{after}
 }}
-
+{guard}
 start() {{
 \tebegin \"Starting ${{RC_SVCNAME}}\"
 \t{LAUNCHER} --podman {SPEC_DIR}/{spec} >>{log} 2>&1
@@ -184,9 +193,9 @@ async fn write_script<R: Runner>(
 pub(crate) async fn write_instance<R: Runner>(
     system: &System<R>,
     unit: &ContainerUnitSpec,
+    places: &Places,
 ) -> Result<(), Failure> {
-    let places = Places::of(system, &unit.app);
-    write_spec(system, &instance_spec(unit, &places)).await?;
+    write_spec(system, &instance_spec(unit, places)).await?;
     write_script(
         system,
         &unit.app,
@@ -324,7 +333,8 @@ mod tests {
     fn an_instance_needs_its_keeper_and_stops_through_the_launcher() {
         let text = instance_script(&app(), port());
 
-        assert!(text.contains("need net cgroups rakitra-ctr-web"));
+        assert!(text.contains("need net cgroups rakitra-ctr-web\n\tafter rakitra-connections"));
+        assert!(text.contains("connections.d/web"));
         assert!(text.contains(
             "rakitra-run --podman /etc/rakitra/run/web--20001.json >>/var/log/rakitra/web.log"
         ));
@@ -356,6 +366,7 @@ mod tests {
             "--network=pasta:--no-map-gw",
             "--publish=127.0.0.1:20001:80",
             "--env=DATABASE_URL",
+            "--env=RAKITRA_CONNECT_*",
         ] {
             assert!(run.args.iter().any(|arg| arg == wanted), "{wanted}");
         }

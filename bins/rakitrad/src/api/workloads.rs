@@ -320,6 +320,7 @@ pub(super) async fn add_connection(
             workloads::connect_address(&app.database, permit, id, &name, address).await
         }
     };
+    app.deploys.network_changed();
     respond(
         StatusCode::CREATED,
         made.map(|found| connection_info(&found)),
@@ -340,7 +341,9 @@ pub(super) async fn delete_connection(
     let Some(name) = path_segment::<ConnectionName>(&uri, 5) else {
         return failure(ErrorCode::NotFound);
     };
-    gone(workloads::disconnect(&app.database, permit, id, &name).await)
+    let removed = workloads::disconnect(&app.database, permit, id, &name).await;
+    app.deploys.network_changed();
+    gone(removed)
 }
 
 /// `PUT /v1/apps/{id}/strict`.
@@ -359,6 +362,7 @@ pub(super) async fn set_strict(
         let permit = permit!(caller, app, ops::RelaxNetwork);
         workloads::unrestrict(&app.database, permit, id).await
     };
+    app.deploys.network_changed();
     respond(StatusCode::OK, changed.map(|found| network_info(&found)))
 }
 
