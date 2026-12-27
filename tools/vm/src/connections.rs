@@ -347,6 +347,9 @@ pub(crate) mod tests {
         if line.contains("'list-units'") && line.contains("'rakitra-box3--*'") {
             return Some(ok("rakitra-box3--20003.service loaded active running x\n"));
         }
+        if line.ends_with("'dock.test' '/'") {
+            return Some(ok(&format!("200\n{}v1\n", crate::app::BODY)));
+        }
         if line.contains("'network' 'inspect'") {
             return Some(ok("172.18.0.1\n"));
         }
