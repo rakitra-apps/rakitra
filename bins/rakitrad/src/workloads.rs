@@ -37,6 +37,8 @@ pub enum WorkloadError {
     ImageInvalid,
     /// The container port is not a port.
     PortInvalid,
+    /// The engine is not one, or cannot do what was asked.
+    EngineUnsupported,
     /// A container app was to be created on a worker.
     ContainerOnWorker,
     /// A capability is not one a container app may get.
@@ -63,6 +65,7 @@ impl std::fmt::Display for WorkloadError {
             Self::CpuInvalid => "the CPU limit is not a quota rakitrad takes",
             Self::ImageInvalid => "the image does not name its registry, or is not a reference",
             Self::PortInvalid => "the container port is not a port",
+            Self::EngineUnsupported => "the container engine cannot do that",
             Self::ContainerOnWorker => "a container app runs on the main server only",
             Self::CapabilityInvalid => "a capability is not one a container app may get",
             Self::NotContainerApp => "the app does not run in a container",
@@ -276,6 +279,8 @@ pub struct TypedContainer<'a> {
     pub compose: bool,
     /// The port it listens on inside the container.
     pub port: u16,
+    /// What runs it; Podman when `None`.
+    pub engine: Option<&'a str>,
 }
 
 /// An app to create, as typed: its name, and optionally the server to run
@@ -300,7 +305,8 @@ pub struct TypedApp<'a> {
 ///
 /// [`WorkloadError::NameInvalid`], [`WorkloadError::MemoryInvalid`],
 /// [`WorkloadError::CpuInvalid`], [`WorkloadError::ImageInvalid`],
-/// [`WorkloadError::PortInvalid`], [`WorkloadError::ContainerOnWorker`],
+/// [`WorkloadError::PortInvalid`], [`WorkloadError::EngineUnsupported`],
+/// [`WorkloadError::ContainerOnWorker`],
 /// [`WorkloadError::NotFound`] for an unknown environment or server, [`WorkloadError::NameTaken`], and
 /// [`WorkloadError::Internal`] when the database fails.
 pub async fn create_app(
@@ -327,7 +333,7 @@ pub async fn create_app(
             return Err(WorkloadError::ImageInvalid);
         }
         Some(container) => AppRuntime::Container(Container {
-            engine: ContainerEngine::Podman,
+            engine: engine(container)?,
             image: container
                 .image
                 .map(str::parse::<ImageRef>)
@@ -357,6 +363,21 @@ pub async fn create_app(
     Ok(database.create_app(permit.actor(), &new).await?)
 }
 
+/// The engine of a new container app. Docker runs one image: Compose files
+/// are for Podman only.
+fn engine(typed: TypedContainer<'_>) -> Result<ContainerEngine, WorkloadError> {
+    let engine = typed
+        .engine
+        .map(str::parse::<ContainerEngine>)
+        .transpose()
+        .map_err(|_| WorkloadError::EngineUnsupported)?
+        .unwrap_or(ContainerEngine::Podman);
+    if engine == ContainerEngine::Docker && typed.compose {
+        return Err(WorkloadError::EngineUnsupported);
+    }
+    Ok(engine)
+}
+
 /// Replaces what relaxes the defaults of the container app `id`: a writable
 /// root filesystem and the capabilities named. It takes effect at the next
 /// deployment.
@@ -364,7 +385,8 @@ pub async fn create_app(
 /// # Errors
 ///
 /// [`WorkloadError::CapabilityInvalid`], [`WorkloadError::NotFound`],
-/// [`WorkloadError::NotContainerApp`], [`WorkloadError::SudoEnded`], and
+/// [`WorkloadError::NotContainerApp`], [`WorkloadError::EngineUnsupported`]
+/// for a Docker app, [`WorkloadError::SudoEnded`], and
 /// [`WorkloadError::Internal`] when the database fails.
 pub async fn set_container_options(
     database: &Database,
@@ -382,6 +404,17 @@ pub async fn set_container_options(
         writable_root,
         capabilities,
     };
+    // The defaults themselves are accepted: they relax nothing.
+    if options != ContainerOptions::default() {
+        let app = found(database.app(id).await?)?;
+        let docker = app
+            .runtime
+            .container()
+            .is_some_and(|container| container.engine == ContainerEngine::Docker);
+        if docker {
+            return Err(WorkloadError::EngineUnsupported);
+        }
+    }
     Ok(database
         .set_container_options(permit.actor(), id, &options)
         .await?)
@@ -512,6 +545,10 @@ mod tests {
             (
                 WorkloadError::PortInvalid,
                 "the container port is not a port",
+            ),
+            (
+                WorkloadError::EngineUnsupported,
+                "the container engine cannot do that",
             ),
             (
                 WorkloadError::ContainerOnWorker,

@@ -226,7 +226,9 @@ An image built from a Dockerfile runs the `RUN` steps of the app's own source as
 
 A Compose file is read by Rakitra, never by a Compose tool, and only a small subset is accepted: no host paths, no published ports, no privileges ([ADR 0046](adr/0046-compose.md)). The services of an app share a network. A value written in the file ends up in a unit file that local users can read, so secrets belong in the app's env vars.
 
-By default a container has no capabilities and a read-only root filesystem. An app may turn the read-only root off or ask for a capability from a fixed list, and both are recorded in the audit log.
+By default a container has no capabilities and a read-only root filesystem. A Podman app may turn the read-only root off or ask for a capability from a fixed list, and both are recorded in the audit log.
+
+**A Docker app depends on the root Docker daemon** ([ADR 0047](adr/0047-docker.md)). The helper calls `docker` with fixed arguments, and the container runs as the IDs of `rk-<app>`, but the unit's `docker` client runs as root and there is no user namespace of the app's own. Docker older than 28.0 also lets machines on the same network segment reach ports published on `127.0.0.1`, so update Docker or filter forwarded traffic with a firewall.
 
 ## Supply chain
 

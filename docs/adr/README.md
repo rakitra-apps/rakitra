@@ -70,3 +70,4 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0044](0044-acme-consent-from-cli.md) | Turning ACME on from the CLI: the agreement is kept in the database | Accepted |
 | [0045](0045-container-runtime.md) | Container runtime: rootless Podman, Dockerfile, Compose and Docker | Accepted |
 | [0046](0046-compose.md) | Compose apps: one pod per instance | Accepted |
+| [0047](0047-docker.md) | Docker apps: the helper runs the `docker` command | Accepted |

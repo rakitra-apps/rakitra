@@ -897,7 +897,7 @@
             }
           },
           "422": {
-            "description": "container_capability_invalid",
+            "description": "container_capability_invalid or container_engine_unsupported",
             "content": {
               "application/json": {
                 "schema": {
@@ -3629,7 +3629,7 @@
             }
           },
           "422": {
-            "description": "name_invalid, memory_invalid, cpu_invalid, container_image_invalid or container_port_invalid",
+            "description": "name_invalid, memory_invalid, cpu_invalid, container_image_invalid, container_port_invalid or container_engine_unsupported",
             "content": {
               "application/json": {
                 "schema": {
@@ -7006,6 +7006,7 @@
           "container_image_invalid",
           "container_port_invalid",
           "container_capability_invalid",
+          "container_engine_unsupported",
           "too_many_requests",
           "too_many_log_streams",
           "internal",
@@ -7356,6 +7357,13 @@
           "compose": {
             "type": "boolean",
             "description": "Runs the services of the Compose file of the app's upload or Git\nsource in one pod. It takes no `image`."
+          },
+          "engine": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What runs the container: `podman`, the default, or `docker`, for a\nserver where Docker is already installed. Docker takes no `compose`.\nIt cannot be changed later."
           },
           "image": {
             "type": [

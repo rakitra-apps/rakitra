@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Mutex;
 
-use rakitra_core::{AppId, LogCursor, LogLines, ReleaseId};
+use rakitra_core::{AppId, ContainerEngine, LogCursor, LogLines, ReleaseId};
 use rakitra_db::{Actor, App, Database, DeploymentKind, NewApp, Release, ServerRole, StartCommand};
 use rakitra_ipc::helper::{BuildSpec, ContainerRun, FetchSpec, HelperFailure, SiteKeep};
 use rakitra_runtime::{AppLog, InstanceStatus, RuntimeError, StatusError};
@@ -121,13 +121,22 @@ fn digest_of(digit: char) -> ImageDigest {
         .unwrap()
 }
 
+/// How the fake's record names an engine other than the usual one.
+fn of_engine(engine: ContainerEngine) -> &'static str {
+    match engine {
+        ContainerEngine::Podman => "",
+        ContainerEngine::Docker => " docker",
+    }
+}
+
 impl RuntimeDriver for FakeDriver {
     fn pull_image(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         image: &ImageRef,
     ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send {
-        let answer = self.record("pull", &format!("{app} {image}"));
+        let answer = self.record("pull", &format!("{app}{} {image}", of_engine(engine)));
         let digest = digest_of(self.pulled.lock().unwrap().unwrap_or('a'));
         async move { answer.await.map(|()| digest) }
     }
@@ -135,10 +144,12 @@ impl RuntimeDriver for FakeDriver {
     fn build_image(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         _deployment: DeploymentId,
         build: &ImageBuild,
     ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send {
-        let answer = self.record("build-image", &format!("{app} {}", build.dockerfile));
+        let detail = format!("{app}{} {}", of_engine(engine), build.dockerfile);
+        let answer = self.record("build-image", &detail);
         let digest = digest_of(self.pulled.lock().unwrap().unwrap_or('a'));
         async move { answer.await.map(|()| digest) }
     }
@@ -165,8 +176,9 @@ impl RuntimeDriver for FakeDriver {
             }
         };
         let detail = format!(
-            "{} {} {} {} {} {}",
+            "{}{} {} {} {} {} {}",
             spec.app,
+            of_engine(spec.engine),
             spec.port.get(),
             spec.release,
             runs,
@@ -179,10 +191,12 @@ impl RuntimeDriver for FakeDriver {
     fn remove_images(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         keep: ImageKeep,
     ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
         let kept: Vec<_> = keep.as_slice().iter().map(ToString::to_string).collect();
-        self.record("images", &format!("{app} {}", kept.join(",")))
+        let detail = format!("{app}{} {}", of_engine(engine), kept.join(","));
+        self.record("images", &detail)
     }
 
     fn prepare_app(&self, app: &AppName) -> impl Future<Output = Result<(), RuntimeError>> + Send {

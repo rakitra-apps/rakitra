@@ -12,9 +12,9 @@ use std::time::Duration;
 use std::collections::BTreeSet;
 
 use rakitra_core::{
-    AppName, AppPort, Capability, CommandArg, ContainerPort, CpuQuota, DeploymentId, EnvVarName,
-    ImageDigest, ImageRef, LogCursor, LogLines, MemorySize, PinnedImage, ReleaseId, ReleasePath,
-    ServiceName, Services,
+    AppName, AppPort, Capability, CommandArg, ContainerEngine, ContainerPort, CpuQuota,
+    DeploymentId, EnvVarName, ImageDigest, ImageRef, LogCursor, LogLines, MemorySize, PinnedImage,
+    ReleaseId, ReleasePath, ServiceName, Services,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,8 +41,9 @@ pub const HELPER_ANSWER_TIMEOUT: Duration = Duration::from_secs(150);
 /// How long `rakitrad` waits for the answer to [`HelperRequest::RunBuild`]:
 /// the build's own limit, plus the time of an ordinary request for the
 /// helper's work around it.
-pub const BUILD_ANSWER_TIMEOUT: Duration =
-    Duration::from_secs(BUILD_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
+pub const BUILD_ANSWER_TIMEOUT: Duration = Duration::from_secs(
+    BUILD_TIME_LIMIT.as_secs() + LOAD_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs(),
+);
 
 /// How long `rakitrad` waits for the answer to [`HelperRequest::FetchGit`]:
 /// the fetch's own limit, plus the time of an ordinary request.
@@ -128,6 +129,9 @@ pub fn fetch_answer_limits() -> Limits {
 
 /// How long one image pull may take.
 pub const PULL_TIME_LIMIT: Duration = Duration::from_secs(600);
+
+/// How long copying a built image into Docker may take (ADR 0047).
+pub const LOAD_TIME_LIMIT: Duration = Duration::from_secs(300);
 
 /// How long `rakitrad` waits for the answer to
 /// [`HelperRequest::PullImage`] and [`HelperRequest::RemoveImages`]: the
@@ -226,6 +230,8 @@ pub enum HelperRequest {
     PullImage {
         /// The app.
         app: AppName,
+        /// What runs the app's containers.
+        engine: ContainerEngine,
         /// The image to download.
         image: ImageRef,
         /// The most memory the download may use.
@@ -238,6 +244,8 @@ pub enum HelperRequest {
     BuildImage {
         /// The app.
         app: AppName,
+        /// What runs the app's containers.
+        engine: ContainerEngine,
         /// The deployment whose source is built.
         deployment: DeploymentId,
         /// What to build from it.
@@ -248,6 +256,8 @@ pub enum HelperRequest {
     RemoveImages {
         /// The app.
         app: AppName,
+        /// What runs the app's containers.
+        engine: ContainerEngine,
         /// The digests of the images to keep.
         keep: ImageKeep,
     },
@@ -522,6 +532,9 @@ pub enum ContainerRun {
 pub struct ContainerUnitSpec {
     /// The app.
     pub app: AppName,
+    /// What runs the containers. Docker takes one image and neither of the
+    /// relaxations below (ADR 0047).
+    pub engine: ContainerEngine,
     /// The port on the host's loopback, which also names the unit.
     pub port: AppPort,
     /// The release it runs.
@@ -1581,21 +1594,23 @@ b""#,
     fn image_requests_have_a_fixed_wire_form() {
         let pull = HelperRequest::PullImage {
             app: app(),
+            engine: ContainerEngine::Docker,
             image: "docker.io/library/nginx:1.27".parse().unwrap(),
             memory: "384M".parse().unwrap(),
         };
         assert_eq!(
             serde_json::to_string(&pull).unwrap(),
-            r#"{"pull_image":{"app":"web","image":"docker.io/library/nginx:1.27","memory":"384M"}}"#
+            r#"{"pull_image":{"app":"web","engine":"docker","image":"docker.io/library/nginx:1.27","memory":"384M"}}"#
         );
         let remove = HelperRequest::RemoveImages {
             app: app(),
+            engine: ContainerEngine::Podman,
             keep: ImageKeep::try_from(vec![DIGEST.parse().unwrap()]).unwrap(),
         };
         let text = serde_json::to_string(&remove).unwrap();
         assert_eq!(
             text,
-            format!(r#"{{"remove_images":{{"app":"web","keep":["{DIGEST}"]}}}}"#)
+            format!(r#"{{"remove_images":{{"app":"web","engine":"podman","keep":["{DIGEST}"]}}}}"#)
         );
         assert_eq!(
             serde_json::from_str::<HelperRequest>(&text).unwrap(),
@@ -1622,11 +1637,12 @@ b""#,
     #[test]
     fn image_requests_refuse_what_is_not_an_image_or_a_digest() {
         for bad in [
-            r#"{"pull_image":{"app":"web","image":"nginx","memory":"384M"}}"#,
-            r#"{"pull_image":{"app":"web","image":"docker.io/library/nginx"}}"#,
-            r#"{"pull_image":{"app":"web","image":"docker.io/library/nginx","memory":"384M","x":1}}"#,
-            r#"{"remove_images":{"app":"web","keep":["latest"]}}"#,
-            r#"{"remove_images":{"app":"web"}}"#,
+            r#"{"pull_image":{"app":"web","engine":"podman","image":"nginx","memory":"384M"}}"#,
+            r#"{"pull_image":{"app":"web","engine":"podman","image":"docker.io/library/nginx"}}"#,
+            r#"{"pull_image":{"app":"web","engine":"podman","image":"docker.io/library/nginx","memory":"384M","x":1}}"#,
+            r#"{"remove_images":{"app":"web","engine":"podman","keep":["latest"]}}"#,
+            r#"{"remove_images":{"app":"web","engine":"podman"}}"#,
+            r#"{"remove_images":{"app":"web","engine":"lxc","keep":[]}}"#,
         ] {
             assert!(serde_json::from_str::<HelperRequest>(bad).is_err(), "{bad}");
         }

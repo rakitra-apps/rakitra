@@ -1052,6 +1052,22 @@ fn app_create_with_an_image_sends_the_container() {
 }
 
 #[test]
+fn app_create_refuses_an_engine_it_cannot_send() {
+    let base = ["app", "create", "web", "-p", "shop", "-e", "prod"];
+    for flags in [
+        &["--engine", "docker"][..],
+        &["--port", "80", "--container", "--engine", "lxc"],
+        &["--port", "80", "--compose", "--engine", "docker"],
+    ] {
+        let script = Script::new(&[("200 OK", "{}")]);
+
+        let outcome = rakitra(&[&base[..], flags].concat(), &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{flags:?}: {}", outcome.stderr);
+    }
+}
+
+#[test]
 fn app_create_refuses_a_container_it_cannot_send() {
     let base = ["app", "create", "web", "-p", "shop", "-e", "prod"];
     for flags in [

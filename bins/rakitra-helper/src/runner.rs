@@ -40,6 +40,8 @@ pub(crate) const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 
 /// `podman`, which runs container apps (ADR 0045).
 pub(crate) const PODMAN: &str = "/usr/bin/podman";
+/// Docker's client, for the apps that run on it (ADR 0047).
+pub(crate) const DOCKER: &str = "/usr/bin/docker";
 
 /// `cp`, which a build's first step runs as the app's user.
 pub(crate) const CP: &str = "/bin/cp";
@@ -285,6 +287,14 @@ pub(crate) trait Runner: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), RunError>> + Send
     where
         F: FnMut(Line<'_>) -> ControlFlow<()> + Send;
+
+    /// Runs `from` with what it prints as the input of `to`, both to the end,
+    /// within the time `from` may run. Both must exit with 0.
+    fn pipe(
+        &self,
+        from: &SystemCommand,
+        to: &SystemCommand,
+    ) -> impl Future<Output = Result<(), RunError>> + Send;
 }
 
 /// Runs programs for real.
@@ -321,6 +331,46 @@ impl Runner for ProcessRunner {
             // Dropping the child kills it (kill_on_drop) and tokio reaps it.
             Err(_) => Err(RunError::TimedOut),
         }
+    }
+
+    async fn pipe(&self, from: &SystemCommand, to: &SystemCommand) -> Result<(), RunError> {
+        let mut source = tokio::process::Command::new(from.program)
+            .args(&from.args)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(RunError::Spawn)?;
+        let output = source
+            .stdout
+            .take()
+            .ok_or_else(|| RunError::Spawn(std::io::ErrorKind::BrokenPipe.into()))?;
+        let input = Stdio::from(output.into_owned_fd().map_err(RunError::Spawn)?);
+        // The builder, which holds the read end, is gone after this line, so
+        // the source sees a closed pipe once the sink ends.
+        let mut sink = tokio::process::Command::new(to.program)
+            .args(&to.args)
+            .env_clear()
+            .stdin(input)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(RunError::Spawn)?;
+        let timeout = from.timeout.unwrap_or(self.timeout);
+        let both = async { tokio::join!(source.wait(), sink.wait()) };
+        let (sent, taken) = tokio::time::timeout(timeout, both)
+            .await
+            .map_err(|_| RunError::TimedOut)?;
+        for status in [taken, sent] {
+            let status = status.map_err(RunError::Spawn)?;
+            if !status.success() {
+                return Err(RunError::Exit(status.code()));
+            }
+        }
+        Ok(())
     }
 
     async fn read_lines<F>(
@@ -544,6 +594,21 @@ pub(crate) mod tests {
                     std::future::pending::<()>().await;
                 }
                 outcome
+            }
+        }
+
+        fn pipe(
+            &self,
+            from: &SystemCommand,
+            to: &SystemCommand,
+        ) -> impl Future<Output = Result<(), RunError>> + Send {
+            let (sent, first) = self.begin(from);
+            let (taken, second) = self.begin(to);
+            async move {
+                if first || second {
+                    std::future::pending::<()>().await;
+                }
+                taken.and(sent)
             }
         }
 

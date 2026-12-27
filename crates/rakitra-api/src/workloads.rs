@@ -250,6 +250,11 @@ pub struct NewContainer {
     /// The port the app listens on inside the container, from 1 to 65535.
     #[schema(minimum = 1)]
     pub port: u16,
+    /// What runs the container: `podman`, the default, or `docker`, for a
+    /// server where Docker is already installed. Docker takes no `compose`.
+    /// It cannot be changed later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 /// A server apps can run on.
@@ -379,7 +384,8 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 Body {
                     schema: "NewAppRequest",
                     invalid: "name_invalid, memory_invalid, cpu_invalid, \
-                              container_image_invalid or container_port_invalid",
+                              container_image_invalid, container_port_invalid or \
+                              container_engine_unsupported",
                     taken: "name_taken, or container_on_worker",
                 },
                 Some(Parent {
@@ -417,7 +423,10 @@ fn app_container_item() -> PathItem {
             read("The app", "AppInfo")
                 .response("404", error("No such app"))
                 .response("409", error("not_container_app"))
-                .response("422", error("container_capability_invalid"))
+                .response(
+                    "422",
+                    error("container_capability_invalid or container_engine_unsupported"),
+                )
                 .response("403", error(SUDO)),
         ),
         "ContainerOptionsRequest",
@@ -807,7 +816,7 @@ mod tests {
             json!({"image": "ghcr.io/me/web:1", "port": 65536}),
             json!({"image": "ghcr.io/me/web:1", "port": -1}),
             json!({"image": "ghcr.io/me/web:1", "port": "80"}),
-            json!({"image": "ghcr.io/me/web:1", "port": 80, "engine": "docker"}),
+            json!({"image": "ghcr.io/me/web:1", "port": 80, "engine": 1}),
         ] {
             let body = json!({"name": "web", "container": refused});
             assert!(
@@ -866,7 +875,7 @@ mod tests {
         );
         assert_eq!(
             description(ENVIRONMENT_APPS_PATH, "post", "422"),
-            "name_invalid, memory_invalid, cpu_invalid, container_image_invalid or container_port_invalid"
+            "name_invalid, memory_invalid, cpu_invalid, container_image_invalid, container_port_invalid or container_engine_unsupported"
         );
         assert_eq!(
             description(ENVIRONMENT_APPS_PATH, "post", "404"),

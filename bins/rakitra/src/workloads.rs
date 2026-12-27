@@ -185,6 +185,15 @@ fn app_create_command() -> Command {
                             .value_name("PORT")
                             .help("The port the app listens on inside the container"),
                     )
+                    .arg(
+                        Arg::new("engine")
+                            .long("engine")
+                            .value_name("ENGINE")
+                            .value_parser(["podman", "docker"])
+                            .requires("port")
+                            .conflicts_with("compose")
+                            .help("What runs the container; docker must already be installed on the server [default: podman]"),
+                    )
 }
 
 /// `rakitra project ...`.
@@ -444,6 +453,7 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
                 image: image.map(|image| image.to_string()),
                 compose,
                 port: parse::<ContainerPort>(port, "--port")?.get(),
+                engine: matches.get_one::<String>("engine").cloned(),
             })
         })
         .transpose()?;

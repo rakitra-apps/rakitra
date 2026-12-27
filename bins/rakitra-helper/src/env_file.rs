@@ -19,12 +19,12 @@ use rakitra_core::AppName;
 use rakitra_ipc::helper::{HelperFailure, MAX_ENV_FILE_LEN};
 
 use crate::build;
-use crate::containers;
 use crate::manager::ServiceManager as _;
 use crate::runner::Runner;
 use crate::system::{
     Failure, System, blocking, remove_if_present, remove_temporaries, replace_file,
 };
+use crate::{containers, docker};
 
 /// The name of an app's env file, in staging and installed.
 fn file_name(app: &AppName) -> String {
@@ -116,6 +116,8 @@ pub(crate) async fn remove_app_data<R: Runner>(
     build::stop_builds(system, &slot).await?;
     // The keeper of a container app holds its namespaces and mounts.
     containers::remove_keeper(system, app).await?;
+    // What Docker keeps of the app is outside its directories.
+    docker::remove_app(system, app).await?;
     let data = system.paths.app_data.join(app.as_str());
     let build = system.paths.build_cache.join(app.as_str());
     let env_dir = system.paths.env.clone();

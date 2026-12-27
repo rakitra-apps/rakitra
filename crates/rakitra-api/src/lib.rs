@@ -625,6 +625,9 @@ pub enum ErrorCode {
     ContainerPortInvalid,
     /// A capability is not one a container app may get (422).
     ContainerCapabilityInvalid,
+    /// The engine is not one, or cannot do what was asked: Docker runs no
+    /// Compose file and relaxes no default (422).
+    ContainerEngineUnsupported,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// The most log streams rakitrad serves at once are open (429).
@@ -642,7 +645,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 59] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -697,6 +700,7 @@ impl ErrorCode {
         Self::ContainerImageInvalid,
         Self::ContainerPortInvalid,
         Self::ContainerCapabilityInvalid,
+        Self::ContainerEngineUnsupported,
         Self::TooManyRequests,
         Self::TooManyLogStreams,
         Self::Internal,
@@ -753,7 +757,8 @@ impl ErrorCode {
             | Self::DnsProviderInvalid
             | Self::ContainerImageInvalid
             | Self::ContainerPortInvalid
-            | Self::ContainerCapabilityInvalid => 422,
+            | Self::ContainerCapabilityInvalid
+            | Self::ContainerEngineUnsupported => 422,
             Self::TooManyRequests | Self::TooManyLogStreams => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -818,6 +823,7 @@ impl ErrorCode {
             Self::ContainerImageInvalid => "container_image_invalid",
             Self::ContainerPortInvalid => "container_port_invalid",
             Self::ContainerCapabilityInvalid => "container_capability_invalid",
+            Self::ContainerEngineUnsupported => "container_engine_unsupported",
             Self::TooManyRequests => "too_many_requests",
             Self::TooManyLogStreams => "too_many_log_streams",
             Self::Internal => "internal",
@@ -867,6 +873,9 @@ impl ErrorCode {
             Self::ContainerPortInvalid => "a container port is a number from 1 to 65535",
             Self::ContainerCapabilityInvalid => {
                 "a container app may get CHOWN, NET_BIND_SERVICE, SETGID and SETUID"
+            }
+            Self::ContainerEngineUnsupported => {
+                "the engine is podman or docker; Docker runs no Compose file and relaxes no default"
             }
             Self::PanelWrongPath => {
                 "use the other path: the server's own socket to go private or to confirm that, the panel domain to confirm going public"
@@ -1972,6 +1981,11 @@ mod tests {
                     422,
                     "container_capability_invalid",
                     "a container app may get CHOWN, NET_BIND_SERVICE, SETGID and SETUID"
+                ),
+                (
+                    422,
+                    "container_engine_unsupported",
+                    "the engine is podman or docker; Docker runs no Compose file and relaxes no default"
                 ),
                 (
                     429,

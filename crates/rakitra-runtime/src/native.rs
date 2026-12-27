@@ -1,8 +1,8 @@
 //! The native runtime: apps as systemd services under their own user.
 
 use rakitra_core::{
-    AppName, AppPort, DeploymentId, ImageDigest, ImageRef, LogCursor, LogLines, MemorySize,
-    ReleaseId, ReleasePath,
+    AppName, AppPort, ContainerEngine, DeploymentId, ImageDigest, ImageRef, LogCursor, LogLines,
+    MemorySize, ReleaseId, ReleasePath,
 };
 use rakitra_ipc::helper::{
     BuildSpec, ContainerUnitSpec, FetchSpec, HelperRequest, HelperResponse, ImageBuild, ImageKeep,
@@ -96,11 +96,13 @@ impl RuntimeDriver for NativeDriver {
     async fn pull_image(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         image: &ImageRef,
     ) -> Result<ImageDigest, RuntimeError> {
         self.helper
             .image(HelperRequest::PullImage {
                 app: app.clone(),
+                engine,
                 image: image.clone(),
                 memory: MemorySize::IMAGE_PULL,
             })
@@ -110,12 +112,14 @@ impl RuntimeDriver for NativeDriver {
     async fn build_image(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         deployment: DeploymentId,
         build: &ImageBuild,
     ) -> Result<ImageDigest, RuntimeError> {
         self.helper
             .image(HelperRequest::BuildImage {
                 app: app.clone(),
+                engine,
                 deployment,
                 build: build.clone(),
             })
@@ -128,10 +132,16 @@ impl RuntimeDriver for NativeDriver {
             .await
     }
 
-    async fn remove_images(&self, app: &AppName, keep: ImageKeep) -> Result<(), RuntimeError> {
+    async fn remove_images(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        keep: ImageKeep,
+    ) -> Result<(), RuntimeError> {
         self.helper
             .carry_out(HelperRequest::RemoveImages {
                 app: app.clone(),
+                engine,
                 keep,
             })
             .await
@@ -257,9 +267,18 @@ mod tests {
         ]);
         let driver = driver(&helper);
 
-        let pulled = driver.pull_image(&app(), &image).await.unwrap();
-        let other = driver.pull_image(&app(), &image).await.unwrap_err();
-        let busy = driver.pull_image(&app(), &image).await.unwrap_err();
+        let pulled = driver
+            .pull_image(&app(), ContainerEngine::Podman, &image)
+            .await
+            .unwrap();
+        let other = driver
+            .pull_image(&app(), ContainerEngine::Podman, &image)
+            .await
+            .unwrap_err();
+        let busy = driver
+            .pull_image(&app(), ContainerEngine::Podman, &image)
+            .await
+            .unwrap_err();
 
         assert_eq!(pulled, digest);
         assert!(matches!(other, RuntimeError::UnexpectedAnswer), "{other:?}");
@@ -271,6 +290,7 @@ mod tests {
             helper.asked().first(),
             Some(&HelperRequest::PullImage {
                 app: app(),
+                engine: ContainerEngine::Podman,
                 image,
                 memory: MemorySize::IMAGE_PULL,
             })

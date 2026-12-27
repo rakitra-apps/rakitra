@@ -22,6 +22,7 @@ use tracing::{error, info, warn};
 mod app_dirs;
 mod build;
 mod containers;
+mod docker;
 mod env_file;
 mod fetch;
 mod filelog;

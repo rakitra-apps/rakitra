@@ -1,3 +1,4 @@
+use rakitra_core::ContainerEngine;
 use rakitra_ipc::helper::{HelperRequest, HelperResponse, ImageBuild};
 
 use super::*;
@@ -33,6 +34,7 @@ fn ready(version: &str) -> (Fixture, DeploymentId) {
 fn request(deployment: DeploymentId) -> HelperRequest {
     HelperRequest::BuildImage {
         app: app(),
+        engine: ContainerEngine::Podman,
         deployment,
         build: ImageBuild {
             dockerfile: "docker/Dockerfile".parse().unwrap(),
@@ -69,6 +71,7 @@ async fn a_service_is_built_from_its_context_under_its_own_name() {
     fixture
         .ask(HelperRequest::BuildImage {
             app: app(),
+            engine: ContainerEngine::Podman,
             deployment,
             build: ImageBuild {
                 dockerfile: "api/Dockerfile".parse().unwrap(),
@@ -84,6 +87,35 @@ async fn a_service_is_built_from_its_context_under_its_own_name() {
     assert!(
         line.ends_with(&format!("/sources/{deployment}/api")),
         "{line}"
+    );
+}
+
+#[tokio::test]
+async fn a_docker_apps_build_is_copied_into_docker_and_leaves_podman() {
+    let (fixture, deployment) = ready("5.4.2");
+    std::fs::write(&fixture.system.paths.docker, "").unwrap();
+    std::fs::create_dir_all(&fixture.system.paths.env).unwrap();
+    let mut wanted = request(deployment);
+    let HelperRequest::BuildImage { engine, .. } = &mut wanted else {
+        unreachable!();
+    };
+    *engine = ContainerEngine::Docker;
+
+    let answer = fixture.ask(wanted).await;
+
+    assert_eq!(
+        answer,
+        HelperResponse::Image {
+            digest: DIGEST.parse().unwrap()
+        }
+    );
+    let ran = fixture.ran();
+    let at = |part: &str| ran.iter().position(|line| line.contains(part)).unwrap();
+    let save = at("save --quiet --format=docker-archive localhost/rakitra/web:");
+    assert!(at(" load --quiet") > save, "{ran:?}");
+    assert!(
+        at("rmi localhost/rakitra/web:") > at(" load --quiet"),
+        "{ran:?}"
     );
 }
 
@@ -179,9 +211,16 @@ async fn a_full_disk_builds_nothing() {
         ..DISK_LIMITS
     };
 
-    let failure = run_within(&fixture.system, &app(), deployment, &plain(), limits)
-        .await
-        .unwrap_err();
+    let failure = run_within(
+        &fixture.system,
+        &app(),
+        ContainerEngine::Podman,
+        deployment,
+        &plain(),
+        limits,
+    )
+    .await
+    .unwrap_err();
 
     assert_eq!(failure.reason, HelperFailure::DiskFull);
     assert!(!fixture.ran().iter().any(|line| line.contains(" build ")));
@@ -202,7 +241,14 @@ async fn a_build_is_stopped_once_the_storage_is_too_big() {
     let request = plain();
 
     let app = app();
-    let build = run_within(&fixture.system, &app, deployment, &request, limits);
+    let build = run_within(
+        &fixture.system,
+        &app,
+        ContainerEngine::Podman,
+        deployment,
+        &request,
+        limits,
+    );
     let fill = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
         std::fs::write(&storage, vec![1_u8; 2 << 20]).unwrap();

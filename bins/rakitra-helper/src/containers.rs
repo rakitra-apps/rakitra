@@ -21,7 +21,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use rakitra_core::{
-    AppName, AppPort, ImageDigest, ImageRef, MemorySize, PinnedImage, Service, Services,
+    AppName, AppPort, ContainerEngine, ImageDigest, ImageRef, MemorySize, PinnedImage, Service,
+    Services,
 };
 use rakitra_ipc::helper::{
     ContainerRun, ContainerUnitSpec, HelperFailure, PULL_TIME_LIMIT, unit_name,
@@ -33,7 +34,7 @@ use crate::manager::Init;
 use crate::runner::{Line, OutputLimits, PODMAN, Runner, SYSTEMCTL, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name, write_atomic};
 use crate::unit::{APP_LOG_FIELD, ENV_DIR, exec_word, reload, systemctl};
-use crate::{subids, users};
+use crate::{docker, subids, users};
 
 /// The directory under `/run` that holds the runtime state of every
 /// container app.
@@ -308,7 +309,7 @@ fn container_name(app: &AppName, port: AppPort) -> String {
 
 /// What every container of an instance gets and may do, `--read-only`
 /// included unless the owner relaxed it.
-fn confinement(spec: &ContainerUnitSpec) -> Vec<String> {
+pub(crate) fn confinement(spec: &ContainerUnitSpec) -> Vec<String> {
     let mut args = vec!["--cap-drop=all".to_owned()];
     args.extend(
         spec.capabilities
@@ -560,6 +561,9 @@ pub(crate) async fn write_unit<R: Runner>(
 ) -> Result<(), Failure> {
     let app = &spec.app;
     let user = users::require_ours(system, app).await?;
+    if spec.engine == ContainerEngine::Docker {
+        return docker::write_unit(system, spec, user).await;
+    }
     require_podman(system)?;
     app_dirs::prepare_private(system, app, user, STORAGE_DIR).await?;
     let version = systemd_version(system).await?;
@@ -604,7 +608,7 @@ impl<'a, R: Runner> Podman<'a, R> {
     /// The `systemd-run` command that runs `podman` with `args` as the
     /// app's user. It takes the name of the app's build unit, so
     /// [`build::stop_builds`] stops one left behind.
-    fn command(&self, args: &[&str], memory: u64, limit: Duration) -> SystemCommand {
+    pub(crate) fn command(&self, args: &[&str], memory: u64, limit: Duration) -> SystemCommand {
         let user = user_name(self.app);
         let mut words: Vec<String> = [
             "--quiet",
@@ -667,10 +671,15 @@ impl<'a, R: Runner> Podman<'a, R> {
 pub(crate) async fn pull<R: Runner>(
     system: &System<R>,
     app: &AppName,
+    engine: ContainerEngine,
     image: &ImageRef,
     memory: MemorySize,
 ) -> Result<ImageDigest, Failure> {
     let user = users::require_ours(system, app).await?;
+    if engine == ContainerEngine::Docker {
+        // Docker's own daemon pulls, so no memory limit of ours applies.
+        return docker::pull(system, app, image).await;
+    }
     require_podman(system)?;
     // Rootless Podman maps the image's users to the app's subordinate IDs.
     subids::allocate(system, app).await?;
@@ -767,9 +776,17 @@ fn unreadable() -> Failure {
 pub(crate) async fn remove_images<R: Runner>(
     system: &System<R>,
     app: &AppName,
+    engine: ContainerEngine,
     keep: &[ImageDigest],
 ) -> Result<(), Failure> {
     let user = users::require_ours(system, app).await?;
+    let keep = if engine == ContainerEngine::Docker {
+        docker::remove_images(system, app, keep).await?;
+        // Podman only built them: nothing in its storage is run.
+        &[]
+    } else {
+        keep
+    };
     require_podman(system)?;
     if !Places::of(system, app).base.join("storage").is_dir() {
         return Ok(());
@@ -843,6 +860,7 @@ mod tests {
     fn pull_request(image: &str) -> HelperRequest {
         HelperRequest::PullImage {
             app: app(),
+            engine: ContainerEngine::Podman,
             image: image.parse().unwrap(),
             memory: "384M".parse().unwrap(),
         }
@@ -851,6 +869,7 @@ mod tests {
     fn remove_request() -> HelperRequest {
         HelperRequest::RemoveImages {
             app: app(),
+            engine: ContainerEngine::Podman,
             keep: ImageKeep::try_from(vec![DIGEST.parse().unwrap()]).unwrap(),
         }
     }
@@ -1130,6 +1149,7 @@ mod tests {
     fn unit_spec() -> ContainerUnitSpec {
         ContainerUnitSpec {
             app: app(),
+            engine: ContainerEngine::Podman,
             port: crate::system::tests::port(),
             release: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
             run: ContainerRun::Image(format!("docker.io/library/nginx@{DIGEST}").parse().unwrap()),

@@ -16,8 +16,8 @@
 use std::future::Future;
 
 use rakitra_core::{
-    AppName, AppPort, DeploymentId, ImageDigest, ImageRef, LogCursor, LogLines, ReleaseId,
-    ReleasePath,
+    AppName, AppPort, ContainerEngine, DeploymentId, ImageDigest, ImageRef, LogCursor, LogLines,
+    ReleaseId, ReleasePath,
 };
 use rakitra_ipc::IpcError;
 use rakitra_ipc::helper::{
@@ -120,12 +120,13 @@ pub trait RuntimeDriver: Send + Sync {
     /// file and its user.
     fn remove_app(&self, app: &AppName) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 
-    /// Pulls a container app's image from its registry, as the app's user,
+    /// Pulls a container app's image from its registry, for `engine`,
     /// and says which content it got (ADR 0045). Waits for the whole pull:
     /// up to 10 minutes.
     fn pull_image(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         image: &ImageRef,
     ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send;
 
@@ -135,6 +136,7 @@ pub trait RuntimeDriver: Send + Sync {
     fn build_image(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         deployment: DeploymentId,
         build: &ImageBuild,
     ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send;
@@ -149,6 +151,7 @@ pub trait RuntimeDriver: Send + Sync {
     fn remove_images(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         keep: ImageKeep,
     ) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 

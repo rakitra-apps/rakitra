@@ -18,7 +18,7 @@ use tracing::warn;
 use crate::app_dirs::{self, Ids};
 use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
-use crate::runner::{PODMAN, RunError, Runner};
+use crate::runner::{DOCKER, PODMAN, RunError, Runner};
 use crate::{
     build, containers, env_file, fetch, git_auth, image_build, logs, openrc, site, subids, unit,
     users,
@@ -75,6 +75,8 @@ pub(crate) struct Paths {
     pub(crate) host: HostPaths,
     /// The `podman` program, looked for before a container app is set up.
     pub(crate) podman: PathBuf,
+    /// The `docker` program, looked for before a Docker app is set up.
+    pub(crate) docker: PathBuf,
     /// Where the runtime state of container apps lives, made by systemd.
     pub(crate) container_run: PathBuf,
 }
@@ -104,6 +106,7 @@ impl Paths {
             group: PathBuf::from("/etc/group"),
             host: HostPaths::system(),
             podman: PathBuf::from(PODMAN),
+            docker: PathBuf::from(DOCKER),
             container_run: Path::new("/run").join(containers::RUN_DIR),
         }
     }
@@ -205,8 +208,13 @@ impl<R: Runner> System<R> {
             },
             HelperRequest::DeleteAppUser { app } => users::delete(self, app).await,
             HelperRequest::AllocateSubIds { app } => subids::allocate(self, app).await,
-            HelperRequest::PullImage { app, image, memory } => {
-                return containers::pull(self, app, image, *memory)
+            HelperRequest::PullImage {
+                app,
+                engine,
+                image,
+                memory,
+            } => {
+                return containers::pull(self, app, *engine, image, *memory)
                     .await
                     .map_or_else(
                         |failure| failed(&failure),
@@ -215,18 +223,19 @@ impl<R: Runner> System<R> {
             }
             HelperRequest::BuildImage {
                 app,
+                engine,
                 deployment,
                 build,
             } => {
-                return image_build::run(self, app, *deployment, build)
+                return image_build::run(self, app, *engine, *deployment, build)
                     .await
                     .map_or_else(
                         |failure| failed(&failure),
                         |digest| HelperResponse::Image { digest },
                     );
             }
-            HelperRequest::RemoveImages { app, keep } => {
-                containers::remove_images(self, app, keep.as_slice()).await
+            HelperRequest::RemoveImages { app, engine, keep } => {
+                containers::remove_images(self, app, *engine, keep.as_slice()).await
             }
             HelperRequest::WriteContainerUnit { spec } => containers::write_unit(self, spec).await,
             HelperRequest::WriteUnit { spec } => self.init.write(self, spec).await,
@@ -470,6 +479,7 @@ pub(crate) mod tests {
                 sites: root.join("sites"),
                 group: root.join("group"),
                 podman: root.join("podman"),
+                docker: root.join("docker"),
                 container_run: root.join("run-containers"),
                 host: HostPaths {
                     firewall: root.join("etc-rakitra/firewall.nft"),
@@ -616,6 +626,7 @@ pub(crate) mod tests {
                 sites: PathBuf::from("/srv/rakitra/sites"),
                 group: PathBuf::from("/etc/group"),
                 podman: PathBuf::from("/usr/bin/podman"),
+                docker: PathBuf::from("/usr/bin/docker"),
                 container_run: PathBuf::from("/run/rakitra-containers"),
                 host: HostPaths::system(),
             }

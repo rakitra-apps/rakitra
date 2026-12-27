@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use rakitra_build::ImageSource;
 use rakitra_core::{
-    AppPort, DeploymentId, EnvVarName, ImageDigest, ImageRef, PinnedImage, ReleaseId, Service,
-    Services,
+    AppPort, ContainerEngine, DeploymentId, EnvVarName, ImageDigest, ImageRef, PinnedImage,
+    ReleaseId, Service, Services,
 };
 use rakitra_db::{App, Deployment, DeploymentFailure, DeploymentKind, Release, ReleaseRun};
 use rakitra_ipc::helper::{
@@ -191,14 +191,13 @@ impl Deployer {
         let what = "pulling the image";
         // A pull takes the helper's one build slot.
         self.when_free(&app.name, IMAGE_ANSWER_TIMEOUT, || {
-            seat.pull_image(&app.name, image)
+            seat.pull_image(&app.name, engine_of(app), image)
         })
         .await
         .map_err(|error| match error {
-            RuntimeError::Refused(HelperFailure::NotInstalled) => build_failed(
-                what,
-                &"Podman is not installed on this server, or it has no systemd",
-            ),
+            RuntimeError::Refused(HelperFailure::NotInstalled) => {
+                build_failed(what, &not_installed(engine_of(app)))
+            }
             RuntimeError::Refused(HelperFailure::CommandFailed) => build_failed(
                 what,
                 &"the pull failed; check the image's name, and the journal",
@@ -216,14 +215,13 @@ impl Deployer {
     ) -> Result<ImageDigest, Failure> {
         let what = "building the image";
         self.when_free(&app.name, BUILD_ANSWER_TIMEOUT, || {
-            seat.build_image(&app.name, deployment, build)
+            seat.build_image(&app.name, engine_of(app), deployment, build)
         })
         .await
         .map_err(|error| match error {
-            RuntimeError::Refused(HelperFailure::NotInstalled) => build_failed(
-                what,
-                &"Podman is not installed on this server, or it has no systemd",
-            ),
+            RuntimeError::Refused(HelperFailure::NotInstalled) => {
+                build_failed(what, &not_installed(engine_of(app)))
+            }
             RuntimeError::Refused(HelperFailure::BuildFailed) => {
                 build_failed(what, &"the build failed; its log is in the journal")
             }
@@ -264,6 +262,7 @@ impl Deployer {
             .ok_or_else(|| start_failed("the app does not run in a container".to_owned()))?;
         let spec = ContainerUnitSpec {
             app: app.name.clone(),
+            engine: container.engine,
             port,
             release: release.id,
             run,
@@ -324,8 +323,25 @@ impl Deployer {
         };
         log_failure(
             &format!("removing {}'s unused images", app.name),
-            seat.remove_images(&app.name, keep).await,
+            seat.remove_images(&app.name, engine_of(app), keep).await,
         );
+    }
+}
+
+/// The engine of a container app.
+fn engine_of(app: &App) -> ContainerEngine {
+    app.runtime
+        .container()
+        .map_or(ContainerEngine::Podman, |container| container.engine)
+}
+
+/// Why a server cannot get or build an image for `engine`.
+fn not_installed(engine: ContainerEngine) -> &'static str {
+    match engine {
+        ContainerEngine::Podman => "Podman is not installed on this server, or it has no systemd",
+        ContainerEngine::Docker => {
+            "a Docker app needs Docker and Podman (which builds its images) on a server with systemd"
+        }
     }
 }
 

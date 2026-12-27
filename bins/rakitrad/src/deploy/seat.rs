@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use rakitra_build::ImageSource;
 use rakitra_core::{
-    AppName, AppPort, DeploymentId, EnvVarName, HealthPath, ImageDigest, ImageRef, LogCursor,
-    LogLines, ReleaseId, ReleasePath, ServerId, ServerName, Services,
+    AppName, AppPort, ContainerEngine, DeploymentId, EnvVarName, HealthPath, ImageDigest, ImageRef,
+    LogCursor, LogLines, ReleaseId, ReleasePath, ServerId, ServerName, Services,
 };
 use rakitra_crypto::{WorkerPublicKey, secret_context};
 use rakitra_db::DeploymentFailure;
@@ -219,20 +219,25 @@ impl<'a> Seat<'a> {
     pub(super) async fn pull_image(
         &self,
         app: &AppName,
+        container: ContainerEngine,
         image: &ImageRef,
     ) -> Result<ImageDigest, RuntimeError> {
         let engine = self.containers_here()?;
-        engine.driver.pull_image(app, image).await
+        engine.driver.pull_image(app, container, image).await
     }
 
     pub(super) async fn build_image(
         &self,
         app: &AppName,
+        container: ContainerEngine,
         deployment: DeploymentId,
         build: &ImageBuild,
     ) -> Result<ImageDigest, RuntimeError> {
         let engine = self.containers_here()?;
-        engine.driver.build_image(app, deployment, build).await
+        engine
+            .driver
+            .build_image(app, container, deployment, build)
+            .await
     }
 
     /// The Dockerfile a container app's image is built with.
@@ -269,11 +274,12 @@ impl<'a> Seat<'a> {
     pub(super) async fn remove_images(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         keep: ImageKeep,
     ) -> Result<(), RuntimeError> {
         self.containers_here()?
             .driver
-            .remove_images(app, keep)
+            .remove_images(app, engine, keep)
             .await
     }
 

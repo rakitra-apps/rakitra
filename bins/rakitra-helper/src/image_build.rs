@@ -11,7 +11,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rakitra_core::{AppName, DeploymentId, ImageDigest};
+use rakitra_core::{AppName, ContainerEngine, DeploymentId, ImageDigest};
 use rakitra_ipc::helper::{BUILD_TIME_LIMIT, HelperFailure, ImageBuild};
 use tracing::warn;
 
@@ -19,7 +19,7 @@ use crate::build::{self, Slot};
 use crate::containers::{self, Podman};
 use crate::runner::{PODMAN, RunError, Runner, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name};
-use crate::{subids, users};
+use crate::{docker, subids, users};
 
 /// The most memory a build may use, as a native build (ADR 0012).
 const MEMORY_MAX: &str = "1G";
@@ -66,22 +66,27 @@ pub(crate) const DISK_LIMITS: DiskLimits = DiskLimits {
 pub(crate) async fn run<R: Runner>(
     system: &System<R>,
     app: &AppName,
+    engine: ContainerEngine,
     deployment: DeploymentId,
     build: &ImageBuild,
 ) -> Result<ImageDigest, Failure> {
-    run_within(system, app, deployment, build, DISK_LIMITS).await
+    run_within(system, app, engine, deployment, build, DISK_LIMITS).await
 }
 
 /// [`run`] with the disk limits `limits`.
 async fn run_within<R: Runner>(
     system: &System<R>,
     app: &AppName,
+    engine: ContainerEngine,
     deployment: DeploymentId,
     request: &ImageBuild,
     limits: DiskLimits,
 ) -> Result<ImageDigest, Failure> {
     let user = users::require_ours(system, app).await?;
     containers::require_podman(system)?;
+    if engine == ContainerEngine::Docker {
+        docker::require_docker(system)?;
+    }
     // Rootless Podman maps the image's users to the app's subordinate IDs.
     subids::allocate(system, app).await?;
     let source = system
@@ -130,6 +135,9 @@ async fn run_within<R: Runner>(
             warn!(detail = %cleanup.detail, "a failed build left containers behind");
         }
         return Err(failure);
+    }
+    if engine == ContainerEngine::Docker {
+        return docker::load(system, app, &podman, &tag).await;
     }
     let lines = podman
         .read(

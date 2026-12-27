@@ -193,6 +193,7 @@ pub(super) async fn create_app(
                 image: container.image.as_deref(),
                 compose: container.compose,
                 port: container.port,
+                engine: container.engine.as_deref(),
             }),
     };
     let made = workloads::create_app(&app.database, permit, environment, typed).await;
@@ -390,6 +391,7 @@ fn refused(error: &WorkloadError) -> Response {
         WorkloadError::CpuInvalid => ErrorCode::CpuInvalid,
         WorkloadError::ImageInvalid => ErrorCode::ContainerImageInvalid,
         WorkloadError::PortInvalid => ErrorCode::ContainerPortInvalid,
+        WorkloadError::EngineUnsupported => ErrorCode::ContainerEngineUnsupported,
         WorkloadError::ContainerOnWorker => ErrorCode::ContainerOnWorker,
         WorkloadError::CapabilityInvalid => ErrorCode::ContainerCapabilityInvalid,
         WorkloadError::NotContainerApp => ErrorCode::NotContainerApp,
@@ -744,11 +746,26 @@ mod tests {
             let answer = create_app(&f, &auth, &production, &body).await;
             assert_error(&answer, code);
         }
-        let engine = json!({"name": "api", "container": {
+        for refused in [
+            json!({"image": "docker.io/library/nginx", "port": 80, "engine": "lxc"}),
+            json!({"image": "docker.io/library/nginx", "port": 80, "engine": ""}),
+            json!({"compose": true, "port": 80, "engine": "docker"}),
+        ] {
+            let body = json!({"name": "api", "container": refused});
+            let answer = create_app(&f, &auth, &production, &body).await;
+            assert_error(&answer, ErrorCode::ContainerEngineUnsupported);
+        }
+        let docker = json!({"name": "api", "container": {
             "image": "docker.io/library/nginx", "port": 80, "engine": "docker"
         }});
-        let answer = create_app(&f, &auth, &production, &engine).await;
-        assert_error(&answer, ErrorCode::BadRequest);
+        let made = create_app(&f, &auth, &production, &docker).await;
+        assert_eq!(made.status, 201, "{made:?}");
+        assert_eq!(made.json()["runtime"], "docker");
+        let docker = options_of(&id_of(&made));
+        let refused = f.send("PUT", &docker, &auth, Some(&relaxed)).await;
+        assert_error(&refused, ErrorCode::ContainerEngineUnsupported);
+        let kept = f.send("PUT", &docker, &auth, Some(&json!({}))).await;
+        assert_eq!(kept.status, 200, "{kept:?}");
     }
 
     #[tokio::test]

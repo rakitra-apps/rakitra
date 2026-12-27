@@ -17,8 +17,8 @@ use crate::proxy_routes::RoutesChanged;
 use anyhow::Context as _;
 use rakitra_build::{CopyLimits, Toolchain, Toolchains};
 use rakitra_core::{
-    AppId, AppName, AppPort, DeploymentId, HealthPath, ImageDigest, ImageRef, LogCursor, LogLines,
-    ReleaseId, ReleasePath,
+    AppId, AppName, AppPort, ContainerEngine, DeploymentId, HealthPath, ImageDigest, ImageRef,
+    LogCursor, LogLines, ReleaseId, ReleasePath,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{
@@ -197,25 +197,27 @@ impl Driver {
     async fn pull_image(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         image: &ImageRef,
     ) -> Result<ImageDigest, RuntimeError> {
         match self {
-            Self::Native(driver) => driver.pull_image(app, image).await,
+            Self::Native(driver) => driver.pull_image(app, engine, image).await,
             #[cfg(test)]
-            Self::Fake(driver) => driver.pull_image(app, image).await,
+            Self::Fake(driver) => driver.pull_image(app, engine, image).await,
         }
     }
 
     async fn build_image(
         &self,
         app: &AppName,
+        engine: ContainerEngine,
         deployment: DeploymentId,
         build: &ImageBuild,
     ) -> Result<ImageDigest, RuntimeError> {
         match self {
-            Self::Native(driver) => driver.build_image(app, deployment, build).await,
+            Self::Native(driver) => driver.build_image(app, engine, deployment, build).await,
             #[cfg(test)]
-            Self::Fake(driver) => driver.build_image(app, deployment, build).await,
+            Self::Fake(driver) => driver.build_image(app, engine, deployment, build).await,
         }
     }
 
@@ -227,11 +229,16 @@ impl Driver {
         }
     }
 
-    async fn remove_images(&self, app: &AppName, keep: ImageKeep) -> Result<(), RuntimeError> {
+    async fn remove_images(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        keep: ImageKeep,
+    ) -> Result<(), RuntimeError> {
         match self {
-            Self::Native(driver) => driver.remove_images(app, keep).await,
+            Self::Native(driver) => driver.remove_images(app, engine, keep).await,
             #[cfg(test)]
-            Self::Fake(driver) => driver.remove_images(app, keep).await,
+            Self::Fake(driver) => driver.remove_images(app, engine, keep).await,
         }
     }
 
