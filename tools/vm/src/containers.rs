@@ -501,7 +501,11 @@ pub(crate) mod tests {
                 "one instance",
             ),
             ("'logs'", "nothing\n", "the log of the app is read"),
-            ("box2", "rakitra-ctr-box2.service loaded\n", "leaves nothing behind"),
+            (
+                "box2",
+                "rakitra-ctr-box2.service loaded\n",
+                "leaves nothing behind",
+            ),
         ] {
             let (result, _) = scenario(move |line, deleted| {
                 if line.contains(part) && (part != "box2" || line.contains("'list-units'")) {

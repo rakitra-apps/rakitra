@@ -504,4 +504,43 @@ mod tests {
             assert!(result.is_err(), "step {broken}: {}", lines[broken]);
         }
     }
+
+    #[test]
+    fn a_listing_that_is_not_of_the_mirror_stops_the_install() {
+        let cache = rakitra_testkit::private_dir().unwrap();
+        let (_dir, tools) = fake_tools();
+        let (result, _) = with_vm(
+            |line, _| {
+                Ok(if line.contains("'--print-uris'") {
+                    ok("note\n'file:/etc/passwd' x 1\n")
+                } else {
+                    ok("")
+                })
+            },
+            |vm| install(vm, &tools, "debian-12", cache.path(), &PACKAGES),
+        );
+        assert!(
+            matches!(result, Err(AptError::Listing { .. })),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_package_already_cached_is_not_downloaded_again() {
+        let cache = rakitra_testkit::private_dir().unwrap();
+        let (_dir, tools) = fake_tools();
+        for _ in 0..2 {
+            let (result, _) = with_vm(
+                |line, _| {
+                    Ok(if line.contains("'--print-uris'") {
+                        ok(&format!("{LINE}\n"))
+                    } else {
+                        ok("")
+                    })
+                },
+                |vm| install(vm, &tools, "debian-12", cache.path(), &PACKAGES),
+            );
+            assert_eq!(result.unwrap(), 1);
+        }
+    }
 }

@@ -611,6 +611,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn files_that_stay_after_a_removal_fail() {
+        let error = failure(|line| {
+            line.starts_with("'test' '-e' '/run/rakitra/items/")
+                .then(|| ok(""))
+        });
+
+        assert!(error.starts_with("the files of a removed"), "{error}");
+    }
+
+    #[test]
     fn a_service_that_stays_fails() {
         let error = failure(|line| line.contains("'is-active'").then(|| ok("")));
 
