@@ -75,3 +75,4 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0049](0049-app-connections.md) | Connections between apps and strict rules | Accepted |
 | [0050](0050-server-management-operations.md) | Server management: operations, scope and transport | Accepted |
 | [0051](0051-server-management-owner-changes.md) | Server management: no Swarm, own secrets, configs and logs | Accepted |
+| [0052](0052-server-secrets-and-configs.md) | Server secrets and configs: storage and delivery | Proposed |

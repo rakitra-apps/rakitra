@@ -101,6 +101,7 @@ mod retention;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod schema_tests;
 mod sealed;
+mod server_items;
 mod sessions;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -150,9 +151,12 @@ pub use panel_mode::PanelRevert;
 pub use pki::{StoredCa, Worker};
 pub use repository::MAX_DOMAINS;
 pub use retention::{AuditRetention, ParseAuditRetentionError};
+pub use server_items::{MAX_SERVER_ITEMS, ServerItemRecord};
 pub use sessions::{
     Clock, Keep, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Session, SessionTime,
     TOUCH_EVERY_MS, UserAgent,
 };
 pub use webhooks::{WEBHOOK_DELIVERY_KEPT_MS, WebhookPush};
 pub use workload::{App, AppListing, Domain, Environment, NewApp, Project, Server, ServerRole};
+#[cfg(test)]
+mod server_items_tests;

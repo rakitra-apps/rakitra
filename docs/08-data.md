@@ -238,6 +238,11 @@ The design is in [ADR 0011](adr/0011-deployments-and-releases.md).
 - Credentials are stored only sealed ([ADR 0008, amendment 9.1](adr/0008-secret-encryption.md#amendment-91-dns-provider-credentials)); a CHECK holds the shape (46 to 4,141 bytes, `key_id` equal to the header).
 - Operations: `add_dns_provider` (audit `dns_provider.add`; a duplicate name gives `Duplicate`, a full table `Full`), `dns_providers` (without credentials), `open_dns_providers`, `remove_dns_provider` (audit `dns_provider.remove`) and rotation (`dns_provider.rekey`).
 
+### Server secrets and configs (migration 0030)
+
+- `server_items` (`id`, `server_id`, `kind`, `name`, `sealed`, `key_id`, `updated_at`) holds Rakitra's own secrets and configs ([ADR 0052](adr/0052-server-secrets-and-configs.md)). `id` is `<server>/<kind>/<name>` and is in the AAD of the sealed value, so a value moved to another row does not open. At most 128 of each kind per server; removing the server removes them.
+- Operations: `set_server_item` (audit `server.secret.set` or `server.config.set`), `server_items` (without values), `server_item`, `remove_server_item` (audit `.remove`) and rotation (`server_item.rekey`).
+
 ### Certificates (migration 0014)
 
 - `certificates` (`domain_id`, `certificate_id`, `chain`, `sealed`, `key_id`, `not_before`, `not_after`, `created_at`) holds each domain's TLS certificate ([ADR 0018](adr/0018-proxy-tls.md)). One domain has at most one certificate. A replacement takes the same row with a new `certificate_id`. It is filled by the ACME client (5.4).

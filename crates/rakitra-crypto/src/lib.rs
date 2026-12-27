@@ -29,6 +29,7 @@ mod error;
 mod fixed;
 mod git_token;
 mod keyring;
+mod server_item;
 mod totp;
 mod webhook;
 mod worker_box;
@@ -45,6 +46,9 @@ pub use env::{MAX_ENV_VALUE_LEN, MAX_SEALED_LEN, MIN_SEALED_LEN, sealed_key_id};
 pub use error::CryptoError;
 pub use git_token::{MAX_SEALED_GIT_TOKEN_LEN, MIN_SEALED_GIT_TOKEN_LEN};
 pub use keyring::{KeyId, Keyring, MASTER_KEY_LEN, MasterKey};
+pub use server_item::{
+    MAX_SEALED_SERVER_ITEM_LEN, MAX_SERVER_ITEM_LEN, MIN_SEALED_SERVER_ITEM_LEN,
+};
 pub use totp::{SEALED_TOTP_LEN, TOTP_SECRET_LEN};
 pub use webhook::{SEALED_WEBHOOK_SECRET_LEN, WEBHOOK_SECRET_LEN};
 pub use worker_box::{

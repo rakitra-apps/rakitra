@@ -28,6 +28,7 @@ use super::{App, answer, failure};
 use crate::access::{Peer, ops};
 
 pub(super) mod images;
+pub(super) mod items;
 pub(super) mod resources;
 pub(super) mod terminal;
 

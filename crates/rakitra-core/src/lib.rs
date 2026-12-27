@@ -24,6 +24,7 @@ mod path;
 mod port;
 mod resource;
 mod runtime;
+mod server_item;
 mod server_management;
 mod text;
 mod webhook;
@@ -66,6 +67,7 @@ pub use runtime::{
     ParseContainerPortError, ParseImageDigestError, ParseImageRefError, ParsePinnedImageError,
     PinnedImage,
 };
+pub use server_item::{ParseServerItemError, ServerItem, ServerItemKind, ServerItemName};
 pub use server_management::{
     DEFAULT_FULL_SECONDS, LEVEL_FILE, MAX_FULL_SECONDS, ManagementLevel, ManagementState,
     ParseManagementLevelError,

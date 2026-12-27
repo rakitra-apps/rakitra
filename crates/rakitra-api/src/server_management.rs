@@ -538,6 +538,154 @@ fn server_errors(responses: ResponsesBuilder, conflict: &str) -> ResponsesBuilde
         .response("503", error(UNAVAILABLE))
 }
 
+/// `GET`: the names of Rakitra's secrets of a server ([`ServerItemList`]).
+pub const SERVER_SECRETS_PATH: &str = "/v1/servers/{id}/secrets";
+
+/// `PUT`: set a secret ([`ServerItemValueRequest`]). `DELETE`: remove it.
+/// There is no way to read one.
+pub const SERVER_SECRET_PATH: &str = "/v1/servers/{id}/secrets/{name}";
+
+/// `GET`: the names of Rakitra's configs of a server ([`ServerItemList`]).
+pub const SERVER_CONFIGS_PATH: &str = "/v1/servers/{id}/configs";
+
+/// `GET`: a config ([`ServerConfigValue`]). `PUT`: set it
+/// ([`ServerItemValueRequest`]). `DELETE`: remove it.
+pub const SERVER_CONFIG_PATH: &str = "/v1/servers/{id}/configs/{name}";
+
+/// A secret or config, without its value.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ServerItemSummary {
+    /// Its name.
+    pub name: String,
+    /// When it was last set, in Unix milliseconds.
+    pub updated_at_unix_ms: i64,
+}
+
+/// The secrets or the configs of a server.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ServerItemList {
+    /// By name.
+    pub items: Vec<ServerItemSummary>,
+}
+
+/// The body that sets a secret or a config.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerItemValueRequest {
+    /// Text of 1 to 32768 bytes.
+    pub value: Secret,
+}
+
+/// A config with its value.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ServerConfigValue {
+    /// Its name.
+    pub name: String,
+    /// Its value.
+    pub value: String,
+}
+
+/// The paths of the secrets and configs of a server.
+fn add_item_paths(mut paths: PathsBuilder) -> PathsBuilder {
+    let name = (
+        "name",
+        "1 to 63 lowercase letters, digits, `.`, `-` and `_`",
+    );
+    let set = |id, summary| {
+        let responses = changed("The server has 128 of them already")
+            .response("400", error("The value is empty or over 32768 bytes"));
+        with_body(
+            parameters(operation(id, summary, responses), &[name], &[]),
+            "ServerItemValueRequest",
+        )
+    };
+    let remove = |id, summary| {
+        let responses = Responses::builder()
+            .response("204", ResponseBuilder::new().description("Removed"))
+            .response("401", error(NO_SESSION))
+            .response("403", error(CHANGE_FORBIDDEN))
+            .response(
+                "404",
+                error("No server has this id, or it has no such name"),
+            )
+            .response("503", error(UNAVAILABLE));
+        parameters(operation(id, summary, responses), &[name], &[])
+    };
+    let list = |id, summary| {
+        with_parameters(
+            operation(
+                id,
+                summary,
+                read("Their names", "ServerItemList")
+                    .response("404", error("No server has this id"))
+                    .response("503", error(UNAVAILABLE)),
+            ),
+            &[],
+        )
+    };
+    let get = parameters(
+        operation(
+            "server_config",
+            "A config with its value",
+            read("The config", "ServerConfigValue")
+                .response(
+                    "404",
+                    error("No server has this id, or it has no such config"),
+                )
+                .response("503", error(UNAVAILABLE)),
+        ),
+        &[name],
+        &[],
+    );
+    paths = paths
+        .path(
+            SERVER_SECRETS_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Get,
+                    list("server_secrets", "The names of the secrets of a server"),
+                )
+                .build(),
+        )
+        .path(
+            SERVER_SECRET_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Put,
+                    set("set_server_secret", "Sets a secret. Needs sudo mode"),
+                )
+                .operation(
+                    HttpMethod::Delete,
+                    remove("remove_server_secret", "Removes a secret. Needs sudo mode"),
+                )
+                .build(),
+        );
+    paths
+        .path(
+            SERVER_CONFIGS_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Get,
+                    list("server_configs", "The names of the configs of a server"),
+                )
+                .build(),
+        )
+        .path(
+            SERVER_CONFIG_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Get, get)
+                .operation(
+                    HttpMethod::Put,
+                    set("set_server_config", "Sets a config. Needs sudo mode"),
+                )
+                .operation(
+                    HttpMethod::Delete,
+                    remove("remove_server_config", "Removes a config. Needs sudo mode"),
+                )
+                .build(),
+        )
+}
+
 /// `paths`, with the paths of this module.
 pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
     let level = with_parameters(
@@ -591,20 +739,22 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             ("offset", false, "Where the page starts, from a `next`"),
         ],
     );
-    add_resource_paths(add_image_paths(add_container_paths(paths)))
-        .path(
-            SERVER_MANAGEMENT_PATH,
-            PathItemBuilder::new()
-                .operation(HttpMethod::Get, level)
-                .operation(HttpMethod::Put, lower)
-                .build(),
-        )
-        .path(
-            SERVER_INVENTORY_PATH,
-            PathItemBuilder::new()
-                .operation(HttpMethod::Get, inventory)
-                .build(),
-        )
+    add_item_paths(add_resource_paths(add_image_paths(add_container_paths(
+        paths,
+    ))))
+    .path(
+        SERVER_MANAGEMENT_PATH,
+        PathItemBuilder::new()
+            .operation(HttpMethod::Get, level)
+            .operation(HttpMethod::Put, lower)
+            .build(),
+    )
+    .path(
+        SERVER_INVENTORY_PATH,
+        PathItemBuilder::new()
+            .operation(HttpMethod::Get, inventory)
+            .build(),
+    )
 }
 
 /// The answer of an operation that changes a container or a pod.

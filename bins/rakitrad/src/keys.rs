@@ -363,7 +363,7 @@ pub(crate) async fn check_in_use(
 type KindCounts = (&'static str, Vec<(KeyId, u64)>);
 
 /// How many secrets of each kind each key seals.
-async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 6]> {
+async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 7]> {
     let env = database
         .env_key_counts()
         .await
@@ -388,6 +388,10 @@ async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 6]> {
         .dns_provider_key_counts()
         .await
         .context("counting DNS provider credentials per key")?;
+    let items = database
+        .server_item_key_counts()
+        .await
+        .context("counting secrets and configs per key")?;
     Ok([
         (ENV_VARS, env),
         (TOTP_SECRETS, totp),
@@ -395,6 +399,7 @@ async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 6]> {
         (WEBHOOK_SECRETS, hooks),
         (CERTIFICATE_KEYS, certificates),
         (DNS_PROVIDERS, dns),
+        (SERVER_ITEMS, items),
     ])
 }
 
@@ -428,6 +433,10 @@ async fn wrong_keys(
         .dns_provider_keys_that_fail(keyring)
         .await
         .context("opening up to three DNS provider credentials per key")?;
+    let items = database
+        .server_item_keys_that_fail(keyring)
+        .await
+        .context("opening up to three secrets or configs per key")?;
     let kinds = [
         (ENV_VARS, env),
         (TOTP_SECRETS, totp),
@@ -435,6 +444,7 @@ async fn wrong_keys(
         (WEBHOOK_SECRETS, hooks),
         (CERTIFICATE_KEYS, certificates),
         (DNS_PROVIDERS, dns),
+        (SERVER_ITEMS, items),
     ];
     Ok(kinds
         .into_iter()
@@ -445,8 +455,8 @@ async fn wrong_keys(
 /// What a missing key seals: how many of each kind.
 type Sealed = Vec<(&'static str, u64)>;
 
-/// Refuses to go on when a key `keyring` does not hold seals an env var or
-/// is newer than the active key, and warns about the rest; returns the
+/// Refuses to go on when a key `keyring` does not hold seals an env var, a
+/// secret or a config, or is newer than the active key, and warns about the rest; returns the
 /// missing keys, which are not also checked for being wrong.
 async fn check_missing(
     database: &Database,
@@ -471,7 +481,9 @@ async fn check_missing(
         for (id, count) in counts {
             if keyring.ids().all(|held| held != *id) {
                 let (fatal, sealed) = missing.entry(*id).or_default();
-                *fatal |= *what == ENV_VARS || id.cmp(&active) == Ordering::Greater;
+                *fatal |= *what == ENV_VARS
+                    || *what == SERVER_ITEMS
+                    || id.cmp(&active) == Ordering::Greater;
                 sealed.push((*what, *count));
             }
         }
@@ -568,6 +580,9 @@ pub(crate) const CERTIFICATE_KEYS: &str = "certificate keys";
 
 /// The credentials of DNS providers, in messages.
 pub(crate) const DNS_PROVIDERS: &str = "DNS provider credentials";
+
+/// Rakitra's own secrets and configs, in messages.
+pub(crate) const SERVER_ITEMS: &str = "secrets and configs";
 
 /// Logs how a rotation of `what` ended: nothing when there was nothing to
 /// do.

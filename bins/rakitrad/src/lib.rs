@@ -781,8 +781,10 @@ async fn reseal(database: Database, keyring: Arc<Keyring>) {
     keys::report_rekey(&certificates, keyring.active(), keys::CERTIFICATE_KEYS);
     let dns = database.rekey_dns_providers(&keyring).await;
     keys::report_rekey(&dns, keyring.active(), keys::DNS_PROVIDERS);
+    let items = database.rekey_server_items(&keyring).await;
+    keys::report_rekey(&items, keyring.active(), keys::SERVER_ITEMS);
     // Only when all went through; otherwise their warnings stand.
-    if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates, &dns]) {
+    if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates, &dns, &items]) {
         info!(key = %keyring.active(), "rotation at start is done");
     }
 }

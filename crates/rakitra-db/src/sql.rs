@@ -322,6 +322,43 @@ pub(crate) const DNS_PROVIDER_STALE: &str = "SELECT id, sealed FROM dns_provider
 pub(crate) const REKEY_DNS_PROVIDER: &str = "UPDATE dns_providers SET key_id = ?3, sealed = ?4 \
      WHERE id = ?1 AND sealed = ?2";
 
+// Rakitra's own secrets and configs (ADR 0052).
+pub(crate) const PUT_SERVER_ITEM: &str = "INSERT INTO server_items \
+     (id, server_id, kind, name, sealed, key_id, updated_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (id) DO UPDATE SET \
+     sealed = excluded.sealed, key_id = excluded.key_id, updated_at = excluded.updated_at";
+
+pub(crate) const SERVER_ITEM_COUNT: &str =
+    "SELECT count(*) FROM server_items WHERE server_id = ?1 AND kind = ?2";
+
+// Never the sealed bytes.
+pub(crate) const SERVER_ITEMS: &str = "SELECT name, updated_at FROM server_items \
+     WHERE server_id = ?1 AND kind = ?2 ORDER BY name";
+
+pub(crate) const SERVER_ITEM_VALUE: &str = "SELECT key_id, sealed FROM server_items WHERE id = ?1";
+
+pub(crate) const DELETE_SERVER_ITEM: &str = "DELETE FROM server_items WHERE id = ?1";
+
+pub(crate) const SERVER_ITEM_KEY_COUNTS: &str =
+    "SELECT key_id, count(*) FROM server_items GROUP BY key_id ORDER BY key_id";
+
+// Up to three items per key that seals any, the lowest rowids.
+pub(crate) const SERVER_ITEM_KEY_SAMPLES: &str = "SELECT id, key_id, sealed FROM server_items \
+     WHERE rowid IN ( \
+         SELECT rowid FROM ( \
+             SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \
+             FROM server_items) \
+         WHERE n <= 3) \
+     ORDER BY key_id, rowid";
+
+// Rotation: items sealed with a key other than ?1, after the id ?2, at most ?3.
+pub(crate) const SERVER_ITEM_STALE: &str = "SELECT id, sealed FROM server_items \
+     WHERE key_id <> ?1 AND id > ?2 ORDER BY id LIMIT ?3";
+
+// Re-seals only if the row still holds the bytes that were opened.
+pub(crate) const REKEY_SERVER_ITEM: &str = "UPDATE server_items SET key_id = ?3, sealed = ?4 \
+     WHERE id = ?1 AND sealed = ?2";
+
 pub(crate) const CERTIFICATE_ATTEMPT: &str = "SELECT failures, next_attempt, last_error \
      FROM certificate_attempts WHERE domain_id = ?1";
 
@@ -1026,6 +1063,9 @@ pub(crate) const WRITES: &[&str] = &[
     INSERT_DNS_PROVIDER,
     DELETE_DNS_PROVIDER,
     REKEY_DNS_PROVIDER,
+    PUT_SERVER_ITEM,
+    DELETE_SERVER_ITEM,
+    REKEY_SERVER_ITEM,
     SET_CERTIFICATE_ATTEMPT,
     END_CERTIFICATE_WAIT,
     DELETE_CERTIFICATE_ATTEMPT,
@@ -1127,6 +1167,12 @@ pub(crate) const READS: &[&str] = &[
     DNS_PROVIDER_KEY_COUNTS,
     DNS_PROVIDER_KEY_SAMPLES,
     DNS_PROVIDER_STALE,
+    SERVER_ITEM_COUNT,
+    SERVER_ITEMS,
+    SERVER_ITEM_VALUE,
+    SERVER_ITEM_KEY_COUNTS,
+    SERVER_ITEM_KEY_SAMPLES,
+    SERVER_ITEM_STALE,
     CERTIFICATE_ATTEMPT,
     ACME_CANDIDATES,
     APP_CERTIFICATES,
