@@ -522,18 +522,23 @@ where
         let outgoing = match message {
             Message::Ping { seq } => Message::Pong { seq },
             Message::Pong { .. } => continue,
-            Message::Call { id, request } => {
-                let slots = match request {
-                    HelperRequest::ReadTerminal { .. } | HelperRequest::WriteTerminal { .. } => {
-                        &terminal_permits
+            Message::Call { id, request } => match disks.open_item(request) {
+                None => Message::Reply {
+                    id,
+                    outcome: Outcome::NotAllowed,
+                },
+                Some(request) => {
+                    let slots = match request {
+                        HelperRequest::ReadTerminal { .. }
+                        | HelperRequest::WriteTerminal { .. } => &terminal_permits,
+                        _ => &permits,
+                    };
+                    match relay_call(id, request, slots, &helper, &answers) {
+                        Some(reply) => reply,
+                        None => continue,
                     }
-                    _ => &permits,
-                };
-                match relay_call(id, request, slots, &helper, &answers) {
-                    Some(reply) => reply,
-                    None => continue,
                 }
-            }
+            },
             Message::Work { id, request } => {
                 match relay_work(id, request, &permits, &disks, &answers) {
                     Some(reply) => reply,

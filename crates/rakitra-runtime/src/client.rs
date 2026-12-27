@@ -107,6 +107,7 @@ impl HelperClient {
             | HelperResponse::Usage { .. }
             | HelperResponse::ContainerLog { .. }
             | HelperResponse::Created { .. }
+            | HelperResponse::ItemsPresent { .. }
             | HelperResponse::Terminal { .. }
             | HelperResponse::TerminalOutput { .. }
             | HelperResponse::Registries { .. } => Err(RuntimeError::UnexpectedAnswer),
@@ -129,6 +130,7 @@ impl HelperClient {
             | HelperResponse::Usage { .. }
             | HelperResponse::ContainerLog { .. }
             | HelperResponse::Created { .. }
+            | HelperResponse::ItemsPresent { .. }
             | HelperResponse::Terminal { .. }
             | HelperResponse::TerminalOutput { .. }
             | HelperResponse::Registries { .. } => Err(RuntimeError::UnexpectedAnswer),

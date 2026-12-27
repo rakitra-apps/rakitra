@@ -3,12 +3,14 @@
 use std::fmt;
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ServerId;
 
 /// What a server item is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ServerItemKind {
     /// Written and never read back.
     Secret,
@@ -36,7 +38,8 @@ pub struct ParseServerItemError;
 
 /// The name of a secret or config. It becomes a file name, so it holds no
 /// `/` and does not start with a dot.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct ServerItemName(Box<str>);
 
 impl ServerItemName {
@@ -61,6 +64,20 @@ impl FromStr for ServerItemName {
                 .bytes()
                 .all(|byte| plain(byte) || matches!(byte, b'.' | b'-' | b'_'));
         fits.then(|| Self(text.into())).ok_or(ParseServerItemError)
+    }
+}
+
+impl TryFrom<String> for ServerItemName {
+    type Error = ParseServerItemError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+impl From<ServerItemName> for String {
+    fn from(name: ServerItemName) -> Self {
+        name.0.into()
     }
 }
 

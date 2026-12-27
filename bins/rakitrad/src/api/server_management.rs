@@ -13,15 +13,17 @@ use rakitra_api::{
     ContainerUsageInfo, CreatedResource, ErrorCode, InventoryEntry, InventoryList, ManagementInfo,
     ManagementLevelName, ManagementRequest, NewContainerPort, NewServerContainer, NewServerPod,
 };
-use rakitra_core::{ManagementLevel, ServerId};
+use rakitra_core::{ManagementLevel, ServerId, ServerItem, ServerItemKind};
+use rakitra_crypto::{WorkerPublicKey, item_context};
 use rakitra_db::{Actor, Server, ServerRole};
 use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse, IMAGE_ANSWER_TIMEOUT};
 use rakitra_ipc::{
-    ActionTarget, ContainerAction, ContainerDetail, ContainerSpec, Engine, EnvPair, EnvValue,
-    InventoryItem, InventorySource, MAX_CONTAINER_LOG_LINES, PodSpec, PortMapping, PortProtocol,
-    ResourceKind, ResourceName, RestartChoice, VolumeMount,
+    ActionTarget, ContainerAction, ContainerDetail, ContainerItem, ContainerSpec, Engine, EnvPair,
+    EnvValue, InventoryItem, InventorySource, ItemBytes, ItemData, MAX_CONTAINER_LOG_LINES,
+    PodSpec, PortMapping, PortProtocol, ResourceKind, ResourceName, RestartChoice, VolumeMount,
 };
 use rakitra_runtime::RuntimeError;
+use secrecy::ExposeSecret as _;
 use tracing::error;
 
 use super::{App, answer, failure};
@@ -535,7 +537,21 @@ fn container_spec(new: NewServerContainer) -> Option<(Engine, ContainerSpec)> {
     if pod.is_some() && engine != Engine::Podman {
         return None;
     }
+    let items = [
+        (ServerItemKind::Secret, new.secrets),
+        (ServerItemKind::Config, new.configs),
+    ]
+    .into_iter()
+    .flat_map(|(kind, names)| names.into_iter().map(move |name| (kind, name)))
+    .map(|(kind, name)| {
+        Some(ContainerItem {
+            kind,
+            name: name.parse().ok()?,
+        })
+    })
+    .collect::<Option<_>>()?;
     let spec = ContainerSpec {
+        items,
         name: ResourceName::try_from(new.name).ok()?,
         image: new.image.parse().ok()?,
         args: new.args,
@@ -588,18 +604,95 @@ fn engine_word(engine: Engine) -> &'static str {
     }
 }
 
+/// The requests that write the secrets and configs of `spec` before the
+/// container is made, each value opened here and, for a worker, sealed again
+/// to its key (ADR 0052, ADR 0029).
+async fn item_writes(
+    app: &App,
+    server: &Server,
+    engine: Engine,
+    spec: &ContainerSpec,
+) -> Result<Vec<HelperRequest>, ErrorCode> {
+    let broken = |cause: &dyn std::fmt::Display| {
+        error!(error = %cause, "preparing a secret or config failed");
+        ErrorCode::Unavailable
+    };
+    if spec.items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let worker = match server.role {
+        ServerRole::Worker => {
+            let bytes = app
+                .database
+                .worker_box_key(server.id)
+                .await
+                .map_err(|cause| broken(&cause))?
+                .ok_or(ErrorCode::Unavailable)?;
+            Some(WorkerPublicKey::from_bytes(&bytes).map_err(|cause| broken(&cause))?)
+        }
+        _ => None,
+    };
+    let mut requests = Vec::with_capacity(spec.items.len());
+    for item in &spec.items {
+        let stored = ServerItem {
+            server: server.id,
+            kind: item.kind,
+            name: item.name.clone(),
+        };
+        let value = app
+            .database
+            .server_item(&app.keyring, &stored)
+            .await
+            .map_err(|cause| broken(&cause))?
+            .ok_or(ErrorCode::NotFound)?;
+        let data = match &worker {
+            Some(key) => {
+                let context =
+                    item_context(spec.name.as_str(), item.kind.as_str(), item.name.as_str());
+                let sealed = key.seal(&value, &context).map_err(|cause| broken(&cause))?;
+                ItemData::Sealed(ItemBytes::new(sealed).map_err(|cause| broken(&cause))?)
+            }
+            None => ItemData::Plain(
+                ItemBytes::new(value.expose_secret().as_bytes().to_vec())
+                    .map_err(|cause| broken(&cause))?,
+            ),
+        };
+        requests.push(HelperRequest::WriteContainerItem {
+            engine,
+            container: spec.name.clone(),
+            item: item.clone(),
+            data,
+        });
+    }
+    Ok(requests)
+}
+
 /// Sends a create request and audits how it ended.
 async fn create(
     app: &App,
     actor: &Actor,
     server: &Server,
-    request: HelperRequest,
+    (before, request): (Vec<HelperRequest>, HelperRequest),
     (kind, engine, name): (&str, Engine, &ResourceName),
 ) -> Response {
-    let made = match ask_within(app, server, request, IMAGE_ANSWER_TIMEOUT).await {
-        Ok(HelperResponse::Created { id }) => Ok(CreatedResource { id }),
-        Ok(_) => Err(ErrorCode::Internal),
-        Err(code) => Err(code),
+    let mut failed = None;
+    for first in before {
+        match ask(app, server, first).await {
+            Ok(HelperResponse::Done) => {}
+            Ok(_) => failed = Some(ErrorCode::Internal),
+            Err(code) => failed = Some(code),
+        }
+        if failed.is_some() {
+            break;
+        }
+    }
+    let made = match failed {
+        Some(code) => Err(code),
+        None => match ask_within(app, server, request, IMAGE_ANSWER_TIMEOUT).await {
+            Ok(HelperResponse::Created { id }) => Ok(CreatedResource { id }),
+            Ok(_) => Err(ErrorCode::Internal),
+            Err(code) => Err(code),
+        },
     };
     let outcome = match &made {
         Ok(_) => "done",
@@ -641,13 +734,17 @@ pub(super) async fn create_container(
         return failure(ErrorCode::BadRequest);
     };
     let name = spec.name.clone();
+    let before = match item_writes(&app, &server, engine, &spec).await {
+        Ok(before) => before,
+        Err(code) => return failure(code),
+    };
     let request = HelperRequest::CreateContainer {
         engine,
         spec: Box::new(spec),
         ceiling: ceiling(caller.on_panel_socket()),
     };
     let what = ("container", engine, &name);
-    create(&app, permit.actor(), &server, request, what).await
+    create(&app, permit.actor(), &server, (before, request), what).await
 }
 
 /// `POST /v1/servers/{id}/pods`.
@@ -673,7 +770,7 @@ pub(super) async fn create_pod(
         ceiling: ceiling(caller.on_panel_socket()),
     };
     let what = ("pod", Engine::Podman, &name);
-    create(&app, permit.actor(), &server, request, what).await
+    create(&app, permit.actor(), &server, (Vec::new(), request), what).await
 }
 
 /// Has the helper act on a container or a pod and records it, also when it

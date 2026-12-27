@@ -237,6 +237,14 @@ pub struct NewServerContainer {
     /// What it mounts.
     #[serde(default)]
     pub volumes: Vec<NewContainerVolume>,
+    /// Names of Rakitra's secrets of this server, each a read only file
+    /// `/run/secrets/<name>`.
+    #[serde(default)]
+    pub secrets: Vec<String>,
+    /// Names of Rakitra's configs of this server, each a read only file
+    /// `/run/configs/<name>`.
+    #[serde(default)]
+    pub configs: Vec<String>,
     /// The network it joins.
     #[serde(default)]
     pub network: Option<String>,

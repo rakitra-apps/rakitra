@@ -50,6 +50,8 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::ContainerLogs { .. }
         | HelperRequest::CreateContainer { .. }
         | HelperRequest::CreatePod { .. }
+        | HelperRequest::WriteContainerItem { .. }
+        | HelperRequest::ContainerItems { .. }
         | HelperRequest::OpenTerminal { .. }
         | HelperRequest::ReadTerminal { .. }
         | HelperRequest::WriteTerminal { .. }

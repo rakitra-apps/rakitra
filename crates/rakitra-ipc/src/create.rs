@@ -8,6 +8,7 @@ use rakitra_core::{EnvVarName, ImageRef};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
+use crate::items::{ContainerItem, MAX_CONTAINER_ITEMS};
 use crate::manage::ResourceName;
 
 /// The most arguments, environment variables, ports, volumes and
@@ -166,6 +167,11 @@ pub struct ContainerSpec {
     /// What it mounts.
     #[serde(default)]
     pub volumes: Vec<VolumeMount>,
+    /// Rakitra's secrets and configs it reads, as files under `/run/secrets`
+    /// and `/run/configs`. Their values are written first, with
+    /// [`crate::helper::HelperRequest::WriteContainerItem`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ContainerItem>,
     /// The network it joins, other than the engine's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<ResourceName>,
@@ -225,6 +231,9 @@ pub enum BadSpec {
     /// A variable that would change what the engine does.
     #[error("an environment variable has a name the container engine reads itself")]
     EnvName,
+    /// One secret or config listed twice.
+    #[error("a secret or config is given twice")]
+    ItemTwice,
     /// Two variables of one name.
     #[error("an environment variable is given twice")]
     EnvTwice,
@@ -257,6 +266,17 @@ impl ContainerSpec {
     ///
     /// The first thing wrong with it.
     pub fn check(&self) -> Result<(), BadSpec> {
+        if self.items.len() > MAX_CONTAINER_ITEMS {
+            return Err(BadSpec::TooLarge);
+        }
+        if self
+            .items
+            .iter()
+            .enumerate()
+            .any(|(index, item)| self.items.iter().skip(index + 1).any(|other| other == item))
+        {
+            return Err(BadSpec::ItemTwice);
+        }
         if self.args.len() > MAX_ARGS
             || self.env.len() > MAX_ENV
             || self.ports.len() > MAX_PORTS

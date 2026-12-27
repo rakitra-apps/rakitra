@@ -11,7 +11,7 @@ use rakitra_ipc::{
     RestartChoice,
 };
 
-use super::{NAME_PREFIX, allow, command, container, host_access, members, protected};
+use super::{NAME_PREFIX, allow, command, container, host_access, items, members, protected};
 use crate::manager::Init;
 use crate::runner::{Runner, SystemCommand};
 use crate::system::{Failure, System};
@@ -80,7 +80,7 @@ fn publish(port: &PortMapping) -> String {
 }
 
 /// The `create` arguments of `spec`. No value of a variable is in them.
-fn container_args(spec: &ContainerSpec, journal: bool) -> Vec<String> {
+fn container_args(spec: &ContainerSpec, journal: bool, mounts: Vec<String>) -> Vec<String> {
     let restart = match spec.restart {
         RestartChoice::No => "no",
         RestartChoice::OnFailure => "on-failure",
@@ -125,6 +125,7 @@ fn container_args(spec: &ContainerSpec, journal: bool) -> Vec<String> {
             volume.source, volume.target
         ));
     }
+    args.extend(mounts);
     if let Some(memory) = spec.memory_mib {
         args.push(format!("--memory={memory}m"));
     }
@@ -185,13 +186,22 @@ pub(crate) async fn create_container<R: Runner>(
         super::images::fetch(system, engine, image).await?;
     }
     let journal = system.init == Init::Systemd;
-    let args = container_args(spec, journal);
+    let mounts = spec
+        .items
+        .iter()
+        .map(|item| items::mount_arg(system, &spec.name, item))
+        .collect();
+    let args = container_args(spec, journal, mounts);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut create = command(engine, &args);
     for pair in &spec.env {
         create = create.with_env(pair.name.as_str(), pair.value.expose());
     }
-    run(system, create).await?;
+    if let Err(failure) = run(system, create).await {
+        // The values written for it have no container to read them.
+        items::remove(system, spec.name.as_str())?;
+        return Err(failure);
+    }
     let found = container(system, engine, spec.name.as_str()).await?;
     let id = found.id.clone();
     let started = async {
@@ -210,6 +220,7 @@ pub(crate) async fn create_container<R: Runner>(
     if let Err(failure) = started {
         // Nothing is left behind; the first failure is the answer.
         let _ = run(system, command(engine, &["rm", "--force", &id])).await;
+        let _ = items::remove(system, spec.name.as_str());
         return Err(failure);
     }
     Ok(HelperResponse::Created { id })

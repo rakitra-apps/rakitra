@@ -21,10 +21,10 @@ use rakitra_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ActionTarget, ContainerAction, ContainerDetail, ContainerLogLine, ContainerSpec,
-    ContainerUsage, Engine, ImageSelector, InventoryItem, InventorySource, Limits, PodSpec,
-    RegistryHost, RegistryPassword, RegistryUser, ResourceKind, ResourceName, TerminalData,
-    TerminalSize,
+    ActionTarget, ContainerAction, ContainerDetail, ContainerItem, ContainerLogLine, ContainerSpec,
+    ContainerUsage, Engine, ImageSelector, InventoryItem, InventorySource, ItemData, Limits,
+    PodSpec, RegistryHost, RegistryPassword, RegistryUser, ResourceKind, ResourceName,
+    TerminalData, TerminalSize,
 };
 
 pub use crate::build::{
@@ -426,6 +426,31 @@ pub enum HelperRequest {
         /// The highest level the caller's way in allows.
         ceiling: ManagementLevel,
     },
+    /// Writes the file of a secret or config of a container, before the
+    /// container is made or before it starts again (ADR 0052), from the
+    /// `manage` level up. A container that exists takes only the files it
+    /// mounts already.
+    WriteContainerItem {
+        /// Whose container.
+        engine: Engine,
+        /// Its name.
+        container: ResourceName,
+        /// Which secret or config.
+        item: ContainerItem,
+        /// Its value.
+        data: ItemData,
+    },
+    /// Asks whether the files of a container's secrets and configs are there,
+    /// which they are not after a restart of the server. [`HelperFailure::NotFound`]
+    /// when the container is gone, and its files are removed then.
+    ContainerItems {
+        /// Whose container.
+        engine: Engine,
+        /// Its name.
+        container: ResourceName,
+        /// Which secrets and configs.
+        items: Vec<ContainerItem>,
+    },
     /// Creates a pod of Podman, from the `manage` level up.
     CreatePod {
         /// What to make it from.
@@ -627,6 +652,8 @@ impl HelperRequest {
             | Self::Inventory { .. }
             | Self::ContainerAction { .. }
             | Self::CreatePod { .. }
+            | Self::WriteContainerItem { .. }
+            | Self::ContainerItems { .. }
             | Self::TagServerImage { .. }
             | Self::RemoveServerImage { .. }
             | Self::RegistryLogin { .. }
@@ -1199,6 +1226,11 @@ pub enum HelperResponse {
     Created {
         /// The ID the engine gave it.
         id: String,
+    },
+    /// The answer to [`HelperRequest::ContainerItems`].
+    ItemsPresent {
+        /// Whether every file is there.
+        all: bool,
     },
     /// The terminal of an [`HelperRequest::OpenTerminal`] is open.
     Terminal {

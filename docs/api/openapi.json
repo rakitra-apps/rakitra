@@ -12257,6 +12257,13 @@
             },
             "description": "Added capabilities, such as `NET_ADMIN`. Take the `full` level."
           },
+          "configs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of Rakitra's configs of this server, each a read only file\n`/run/configs/<name>`."
+          },
           "engine": {
             "type": "string",
             "description": "`docker` or `podman`."
@@ -12320,6 +12327,13 @@
               "null"
             ],
             "description": "`no` (the default), `on_failure`, `unless_stopped` or `always`."
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of Rakitra's secrets of this server, each a read only file\n`/run/secrets/<name>`."
           },
           "volumes": {
             "type": "array",

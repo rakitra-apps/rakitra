@@ -82,6 +82,9 @@ pub(crate) struct Paths {
     pub(crate) connections: PathBuf,
     /// The `podman` program, looked for before a container app is set up.
     pub(crate) podman: PathBuf,
+    /// Where the files of the secrets and configs of containers are written,
+    /// `/run/rakitra/items`, in memory.
+    pub(crate) items: PathBuf,
     /// The `docker` program, looked for before a Docker app is set up.
     pub(crate) docker: PathBuf,
     /// Where the runtime state of container apps lives, made by systemd.
@@ -116,6 +119,7 @@ impl Paths {
             host: HostPaths::system(),
             connections: PathBuf::from("/etc/rakitra"),
             podman: PathBuf::from(PODMAN),
+            items: PathBuf::from("/run/rakitra/items"),
             docker: PathBuf::from(DOCKER),
             container_run: Path::new("/run").join(containers::RUN_DIR),
             level: PathBuf::from(LEVEL_FILE),
@@ -298,6 +302,21 @@ impl<R: Runner> System<R> {
                 ceiling,
             } => {
                 return manage::create_container(self, *engine, spec, *ceiling)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::WriteContainerItem {
+                engine,
+                container,
+                item,
+                data,
+            } => manage::write_item(self, *engine, container, item, data).await,
+            HelperRequest::ContainerItems {
+                engine,
+                container,
+                items,
+            } => {
+                return manage::items_present(self, *engine, container, items)
                     .await
                     .unwrap_or_else(|failure| failed(&failure));
             }
@@ -666,6 +685,7 @@ pub(crate) mod tests {
                 group: root.join("group"),
                 connections: root.join("etc-rakitra"),
                 podman: root.join("podman"),
+                items: root.join("run-items"),
                 docker: root.join("docker"),
                 proc: root.join("proc"),
                 container_run: root.join("run-containers"),
@@ -815,6 +835,7 @@ pub(crate) mod tests {
                 git_auth: PathBuf::from("/run/rakitra-helper/git"),
                 sites: PathBuf::from("/srv/rakitra/sites"),
                 group: PathBuf::from("/etc/group"),
+                items: PathBuf::from("/run/rakitra/items"),
                 podman: PathBuf::from("/usr/bin/podman"),
                 docker: PathBuf::from("/usr/bin/docker"),
                 proc: PathBuf::from("/proc"),

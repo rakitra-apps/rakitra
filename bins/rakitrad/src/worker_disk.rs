@@ -16,9 +16,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::{Context as _, Result, anyhow};
 use rakitra_build::{CopyLimits, Toolchains};
 use rakitra_core::{AppName, AppPort, DeploymentId, EnvVarName, HealthPath, ReleaseId, ServerName};
-use rakitra_crypto::{WorkerSecretKey, secret_context};
+use rakitra_crypto::{WorkerSecretKey, item_context, secret_context};
+use rakitra_ipc::helper::HelperRequest;
+use rakitra_ipc::{ItemBytes, ItemData};
 use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, FRAME_LIMIT, SealedVar};
 use rakitra_runtime::StatusSource;
+use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 
 use crate::deploy::env_file;
@@ -457,6 +460,29 @@ impl Disks {
         env.next = part.saturating_add(1);
         staging.insert(app.clone(), env);
         Ok(None)
+    }
+
+    /// Opens the sealed value of a secret or config of a container before
+    /// the request reaches the helper (ADR 0052). `None` when it does not
+    /// open. Any other request comes back as it is.
+    pub(crate) fn open_item(&self, mut request: HelperRequest) -> Option<HelperRequest> {
+        if let HelperRequest::WriteContainerItem {
+            container,
+            item,
+            data,
+            ..
+        } = &mut request
+        {
+            let ItemData::Sealed(sealed) = data else {
+                // Main seals every value it sends to a worker.
+                return None;
+            };
+            let context = item_context(container.as_str(), item.kind.as_str(), item.name.as_str());
+            let value = self.key.as_ref()?.open(sealed.expose(), &context).ok()?;
+            *data =
+                ItemData::Plain(ItemBytes::new(value.expose_secret().as_bytes().to_vec()).ok()?);
+        }
+        Some(request)
     }
 
     fn stage_env(&self, server: &str, app: &AppName, vars: &[SealedVar]) -> Result<()> {

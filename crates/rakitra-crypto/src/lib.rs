@@ -53,5 +53,5 @@ pub use totp::{SEALED_TOTP_LEN, TOTP_SECRET_LEN};
 pub use webhook::{SEALED_WEBHOOK_SECRET_LEN, WEBHOOK_SECRET_LEN};
 pub use worker_box::{
     BOX_KEY_LEN, MAX_SEALED_BOX_LEN, MIN_SEALED_BOX_LEN, WorkerPublicKey, WorkerSecretKey,
-    secret_context,
+    item_context, secret_context,
 };

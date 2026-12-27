@@ -7,6 +7,7 @@
 
 mod create;
 mod images;
+mod items;
 mod resources;
 mod terminal;
 
@@ -192,6 +193,8 @@ struct Mount {
     source: String,
     #[serde(rename = "Destination")]
     destination: String,
+    #[serde(rename = "RW")]
+    writable: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -378,6 +381,15 @@ async fn host_access<R: Runner>(
                     add(format!("volume {} with a driver or options", mount.name));
                 }
             }
+            // Its own secrets and configs are no host access (ADR 0052).
+            "bind"
+                if items::is_own_mount(
+                    system,
+                    &inspect.name,
+                    &mount.source,
+                    &mount.destination,
+                    mount.writable,
+                ) => {}
             "bind" => add(format!("host path {}", mount.source)),
             other => add(format!("mount of type {other}")),
         }
@@ -579,7 +591,14 @@ pub(crate) async fn act<R: Runner>(
         .runner
         .run(&command(engine, &[kind, verb, &id]))
         .await
-        .map_err(|error| Failure::run("acting on a container", &error))
+        .map_err(|error| Failure::run("acting on a container", &error))?;
+    if action == ContainerAction::Remove {
+        // The values do not stay behind their container.
+        for member in &found {
+            items::remove(system, &member.name)?;
+        }
+    }
+    Ok(())
 }
 
 /// What `stats --no-stream` prints of one container, in either engine's
@@ -606,6 +625,7 @@ pub(crate) use images::{
     prune as prune_images, pull as pull_image, push as push_image, registries,
     remove as remove_image, tag as tag_image,
 };
+pub(crate) use items::{items_present, write_item};
 pub(crate) use resources::{
     create_network, create_volume, prune_networks, prune_volumes, remove_network, remove_volume,
 };

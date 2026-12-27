@@ -32,6 +32,7 @@ mod frame;
 pub mod helper;
 mod images;
 mod inventory;
+mod items;
 mod manage;
 pub mod network;
 #[cfg(unix)]
@@ -52,6 +53,7 @@ pub use images::{BadImageText, ImageSelector, RegistryHost, RegistryPassword, Re
 pub use inventory::{
     InventoryItem, InventorySource, MAX_INVENTORY_BYTES, MAX_INVENTORY_ITEMS, ResourceKind,
 };
+pub use items::{ContainerItem, ItemBytes, ItemData, ItemTooLong, MAX_CONTAINER_ITEMS};
 pub use manage::{
     ActionTarget, BadResourceName, ContainerAction, ContainerDetail, ContainerLogLine,
     ContainerUsage, Engine, MAX_CONTAINER_LOG_LINES, MAX_RESOURCE_NAME, ResourceName,
