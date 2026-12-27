@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use utoipa::openapi::path::{HttpMethod, PathItemBuilder};
+use utoipa::openapi::path::{HttpMethod, Operation, PathItemBuilder};
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn};
 use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::openapi::{PathItem, PathsBuilder, Required};
@@ -89,31 +89,37 @@ fn offset() -> Parameter {
         .build()
 }
 
-fn get(id: &str, description: &str, schema: &str, missing: &str, what: &str) -> PathItem {
+fn get(
+    id: &str,
+    description: &str,
+    schema: &str,
+    missing: &str,
+    what: &str,
+    query: Option<Parameter>,
+) -> PathItem {
     let responses = read("Found", schema)
         .response("404", error(missing))
         .response("503", error("The server could not be asked"));
+    let mut asked: Operation = with_id(signed_in(operation(id, description, responses)), what);
+    if let Some(parameter) = query {
+        asked.parameters.get_or_insert_default().push(parameter);
+    }
     PathItemBuilder::new()
-        .operation(
-            HttpMethod::Get,
-            with_id(signed_in(operation(id, description, responses)), what),
-        )
+        .operation(HttpMethod::Get, asked)
         .build()
 }
 
 /// `paths`, with the paths of this module.
 pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
-    let mut build_log = get(
+    let build_log = get(
         "build_log",
         "What the build of a deployment printed, from an offset. Ask again from \
          `next` while the deployment runs",
         "BuildLogChunk",
         "No such deployment",
         "The deployment's id",
+        Some(offset()),
     );
-    if let Some(operation) = build_log.get.as_mut() {
-        operation.parameters.get_or_insert_default().push(offset());
-    }
     paths
         .path(
             SERVER_USAGE_PATH,
@@ -123,6 +129,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 "ServerUsage",
                 "No such server",
                 "The server's id",
+                None,
             ),
         )
         .path(
@@ -133,6 +140,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 "AppUsageInfo",
                 "No such app",
                 "The app's id",
+                None,
             ),
         )
         .path(DEPLOYMENT_BUILD_LOG_PATH, build_log)
