@@ -811,3 +811,7 @@ fn microseconds(text: &str) -> Option<u64> {
 #[cfg(test)]
 #[path = "manage/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "manage/owner_tests.rs"]
+mod owner_tests;

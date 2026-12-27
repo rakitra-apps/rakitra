@@ -10,7 +10,7 @@ use serde_json::json;
 use super::*;
 use crate::system::tests::Fixture;
 
-fn ready(level: &str) -> Fixture {
+pub(super) fn ready(level: &str) -> Fixture {
     let fixture = Fixture::new();
     let path = &fixture.system.paths.level;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -21,7 +21,7 @@ fn ready(level: &str) -> Fixture {
     fixture
 }
 
-fn full() -> Fixture {
+pub(super) fn full() -> Fixture {
     ready(&ManagementState::full(now(), 3600).to_line())
 }
 
@@ -62,7 +62,7 @@ fn request(action: ContainerAction, ceiling: ManagementLevel) -> HelperRequest {
     }
 }
 
-fn refused(reason: HelperFailure) -> HelperResponse {
+pub(super) fn refused(reason: HelperFailure) -> HelperResponse {
     HelperResponse::Failed { reason }
 }
 
@@ -80,7 +80,7 @@ async fn act_on(
     fixture.ask(request(action, ceiling)).await
 }
 
-fn ran(fixture: &Fixture, words: &str) -> bool {
+pub(super) fn ran(fixture: &Fixture, words: &str) -> bool {
     fixture
         .system
         .runner
