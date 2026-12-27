@@ -7,6 +7,7 @@ for (const [path, heading] of [
   ['/account', 'Account'],
   ['/dns-providers', 'DNS providers'],
   ['/containers', 'Containers'],
+  ['/services', 'Services'],
   ['/servers', 'Servers'],
   ['/audit', 'Audit log'],
   ['/settings', 'Settings'],

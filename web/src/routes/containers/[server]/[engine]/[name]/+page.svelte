@@ -73,6 +73,12 @@
       {t('docker.restartNow')}
     </Button>
     <Button variant="destructive" onclick={() => (removing = true)}>{t('common.remove')}</Button>
+    <a
+      class="underline"
+      href={resolve('/containers/[server]/[engine]/[name]/terminal', { server, engine, name })}
+    >
+      {t('terminal.open')}
+    </a>
   </div>
   <Card title={t('docker.state')}>
     <dl class="grid grid-cols-1 gap-2 sm:grid-cols-2">

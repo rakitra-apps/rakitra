@@ -24,7 +24,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 | M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
 | M2 | Connections between apps: declared connections, strict rules per app | 5 | ✅ 5/5 |
 | M3 | Docker, Podman and server management | 9 | ✅ 9/9 |
-| M4 | Basic web UI | 9 | 🟨 8/9 |
+| M4 | Basic web UI | 9 | ✅ 9/9 |
 | M5 | Terminal UI | 4 | ⬜ 0/4 |
 | M6 | Final testing, documentation, release | 5 | ⬜ 0/5 |
 
@@ -99,7 +99,7 @@ The design is in [07-web-ui-design](../07-web-ui-design.md). The logo files it l
 - [x] **4.6** ✅ 🔒 Domains and TLS, DNS providers, env vars and secrets, Git sources, connections between apps.
 - [x] **4.7** ✅ 🔒 Servers, audit log, settings (panel access), and the "Source" link (AGPL section 13).
 - [x] **4.8** ✅ 🔒 Docker and Podman: containers, pods, images, volumes, networks and stacks, and Rakitra's secrets and configs.
-- [ ] **4.9** ⬜ 🔒 Container terminal and native services.
+- [x] **4.9** ✅ 🔒 Container terminal and native services.
 
 VPN devices belong to Phase 3.
 

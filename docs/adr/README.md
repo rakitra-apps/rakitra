@@ -79,3 +79,4 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0053](0053-native-services.md) | Native services of a server | Proposed |
 | [0054](0054-web-ui-delivery.md) | Web UI: embedding, serving and private access | Proposed |
 | [0055](0055-panel-observability-api.md) | Usage and build logs for the panel | Proposed |
+| [0056](0056-browser-terminal.md) | The terminal in the browser | Proposed |
