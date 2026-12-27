@@ -3,14 +3,16 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use rakitra_api::AppListing;
+use rakitra_api::{AppListing, PanelStatus};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
 
+use super::act::Action;
 use super::app::{self, Build};
 use super::apps::Stats;
-use super::modal::Modal;
+use super::modal::{Form, Modal};
 use super::screen::{AppRef, Command, Content, Item, Page, Tab, Tone};
+use super::settings;
 
 /// How many lines `PgUp` and `PgDn` move a text page.
 const PAGE_LINES: usize = 10;
@@ -34,6 +36,9 @@ pub(super) struct State {
     /// Apps whose numbers are still to be asked.
     pub(super) queue: VecDeque<AppListing>,
     pub(super) build: Build,
+    /// Whether the app of the connections page is strict.
+    pub(super) strict: Option<bool>,
+    pub(super) panel: Option<PanelStatus>,
     /// When the page was last asked for.
     pub(super) loaded: Instant,
 }
@@ -57,6 +62,8 @@ impl State {
             stats: HashMap::new(),
             queue: VecDeque::new(),
             build: Build::default(),
+            strict: None,
+            panel: None,
             loaded: Instant::now(),
         }
     }
@@ -78,6 +85,8 @@ impl State {
         self.scroll = 0;
         self.queue.clear();
         self.build = Build::default();
+        self.strict = None;
+        self.panel = None;
     }
 
     fn open(&mut self, page: Page) -> Command {
@@ -101,7 +110,8 @@ impl State {
         match &self.page {
             Page::Apps => Some(Duration::from_secs(5)),
             Page::App(_, Tab::Logs) => Some(Duration::from_secs(2)),
-            Page::App(_, Tab::Deployments | Tab::Releases) => Some(Duration::from_secs(3)),
+            Page::App(..) => Some(Duration::from_secs(3)),
+            Page::Panel => Some(Duration::from_secs(5)),
             Page::Build(..) if self.build.finished => None,
             Page::Build(..) => Some(Duration::from_secs(1)),
         }
@@ -122,7 +132,7 @@ impl State {
         }
     }
 
-    fn ask(&mut self, asked: Option<(String, super::act::Action)>) {
+    fn ask(&mut self, asked: Option<(String, Action)>) {
         if let Some((question, then)) = asked {
             self.modal = Some(Modal::Confirm { question, then });
         }
@@ -159,8 +169,97 @@ impl State {
                 self.ask(app::rollback(&app, &id));
                 Command::None
             }
+            (Some(Item::Var(name)), Some(app)) => self.send(settings::reveal_var(&app, &name)),
             _ => Command::None,
         }
+    }
+
+    /// The command that makes `action`, or the reason there is none.
+    fn send(&mut self, action: Result<Action, String>) -> Command {
+        match action {
+            Ok(action) => Command::Act(action),
+            Err(error) => {
+                self.notice = Some((error, Tone::Bad));
+                Command::None
+            }
+        }
+    }
+
+    fn confirm(&mut self, asked: Result<(String, Action), String>) {
+        match asked {
+            Ok(asked) => self.ask(Some(asked)),
+            Err(error) => self.notice = Some((error, Tone::Bad)),
+        }
+    }
+
+    fn open_form(&mut self, form: Form) {
+        self.modal = Some(Modal::Form(form));
+    }
+
+    /// The apps a connection of `app` can reach.
+    fn targets(&self, app: &AppRef) -> Vec<(String, String)> {
+        self.apps
+            .iter()
+            .filter(|other| other.id != app.id)
+            .map(|other| (other.name.clone(), other.id.clone()))
+            .collect()
+    }
+
+    /// The keys that change what a settings page lists.
+    fn change(&mut self, code: KeyCode) -> Command {
+        let selected = self.selected().cloned();
+        match (&self.page, code, selected) {
+            (Page::App(app, Tab::Domains), KeyCode::Char('a'), _) => {
+                self.open_form(Form::domain(app.clone()));
+            }
+            (Page::App(_, Tab::Domains), KeyCode::Char('x'), Some(Item::Domain { id, host })) => {
+                self.confirm(settings::remove_domain(&id, &host));
+            }
+            (Page::App(_, Tab::Domains), KeyCode::Char('c'), Some(Item::Domain { id, host })) => {
+                return self.send(settings::renew_domain(&id, &host));
+            }
+            (Page::App(app, Tab::Env), KeyCode::Char('a'), _) => {
+                self.open_form(Form::var(app.clone(), None));
+            }
+            (Page::App(app, Tab::Env), KeyCode::Char('e'), Some(Item::Var(name))) => {
+                self.open_form(Form::var(app.clone(), Some(&name)));
+            }
+            (Page::App(app, Tab::Env), KeyCode::Char('x'), Some(Item::Var(name))) => {
+                let asked = settings::remove_var(app, &name);
+                self.confirm(asked);
+            }
+            (Page::App(app, Tab::Connections), KeyCode::Char('a'), _) => {
+                let targets = self.targets(app);
+                self.open_form(Form::connection(app.clone(), targets));
+            }
+            (
+                Page::App(app, Tab::Connections),
+                KeyCode::Char('x'),
+                Some(Item::Connection(name)),
+            ) => {
+                let asked = settings::remove_connection(app, &name);
+                self.confirm(asked);
+            }
+            (Page::App(app, Tab::Connections), KeyCode::Char('s'), _) => {
+                if let Some(strict) = self.strict {
+                    let asked = settings::set_strict(app, !strict);
+                    self.confirm(asked);
+                }
+            }
+            (Page::Apps, KeyCode::Char('p'), _) => return self.open(Page::Panel),
+            (Page::Panel, KeyCode::Char('m'), _) => {
+                if let Some(status) = &self.panel {
+                    let asked = settings::switch_panel(status);
+                    self.confirm(asked);
+                }
+            }
+            (Page::Panel, KeyCode::Char('c'), _) => {
+                return Command::Act(settings::confirm_panel());
+            }
+            (Page::Panel, KeyCode::Char('h'), _) => self.open_form(Form::panel_domain()),
+            _ => return self.tab(code),
+        }
+        Command::None
     }
 
     pub(super) fn paste(&mut self, text: &str) {
@@ -205,7 +304,7 @@ impl State {
                 self.ask(asked);
                 Command::None
             }
-            code => self.tab(code),
+            code => self.change(code),
         }
     }
 

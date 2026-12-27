@@ -25,7 +25,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 | M2 | Connections between apps: declared connections, strict rules per app | 5 | ✅ 5/5 |
 | M3 | Docker, Podman and server management | 9 | ✅ 9/9 |
 | M4 | Basic web UI | 9 | ✅ 9/9 |
-| M5 | Terminal UI | 4 | 🚧 2/4 |
+| M5 | Terminal UI | 4 | 🚧 3/4 |
 | M6 | Final testing, documentation, release | 5 | ⬜ 0/5 |
 
 ## M1 · Containers
@@ -109,7 +109,7 @@ VPN devices belong to Phase 3.
 
 - [x] **5.1** ✅ 📦 The app list with status, CPU and RAM ([ADR 0057](../adr/0057-terminal-ui.md)).
 - [x] **5.2** ✅ Streaming logs, deploy and rollback. The log and the build output are polled ([ADR 0057](../adr/0057-terminal-ui.md)).
-- [ ] **5.3** ⬜ 🔒 Domains, env vars, connections between apps and panel mode.
+- [x] **5.3** ✅ 🔒 Domains, env vars, connections between apps and panel mode ([ADR 0057](../adr/0057-terminal-ui.md)).
 - [ ] **5.4** ⬜ 🔒 Docker and Podman resources and native services.
 
 ## M6 · Final testing, documentation and release

@@ -93,12 +93,13 @@ fn title(page: &Page) -> String {
         Page::Apps => "Apps".to_owned(),
         Page::App(app, _) => app.name.clone(),
         Page::Build(app, id) => format!("{}  build of {id}", app.name),
+        Page::Panel => "Panel".to_owned(),
     }
 }
 
 fn keys(page: &Page) -> &'static str {
     match page {
-        Page::Apps => "↑↓ move  enter open  d deploy  r refresh  q quit",
+        Page::Apps => "↑↓ move  enter open  d deploy  p panel  r refresh  q quit",
         Page::App(_, Tab::Logs) => "↑↓ scroll  tab next  d deploy  esc back  q quit",
         Page::App(_, Tab::Deployments) => {
             "↑↓ move  enter build output  tab next  d deploy  esc back  q quit"
@@ -106,7 +107,11 @@ fn keys(page: &Page) -> &'static str {
         Page::App(_, Tab::Releases) => {
             "↑↓ move  enter roll back  tab next  d deploy  esc back  q quit"
         }
+        Page::App(_, Tab::Domains) => "a add  x remove  c renew  tab next  esc back  q quit",
+        Page::App(_, Tab::Env) => "a add  e set  enter show  x remove  tab next  esc back  q quit",
+        Page::App(_, Tab::Connections) => "a add  x remove  s strict  tab next  esc back  q quit",
         Page::Build(..) => "↑↓ scroll  esc back  q quit",
+        Page::Panel => "m switch mode  c confirm  h set domain  esc back  q quit",
     }
 }
 
@@ -212,7 +217,7 @@ fn table(
 fn modal(frame: &mut Frame<'_>, area: Rect, modal: &Modal, theme: Theme) {
     let (title, lines) = match modal {
         Modal::Confirm { question, .. } => (
-            "Confirm",
+            "Confirm".to_owned(),
             vec![
                 Line::raw(sanitize(question)),
                 Line::styled("y yes  any other key no", theme.tone(Tone::Muted)),
@@ -236,17 +241,34 @@ fn modal(frame: &mut Frame<'_>, area: Rect, modal: &Modal, theme: Theme) {
                     ])
                 })
                 .collect();
+            if let Some(error) = &form.error {
+                lines.push(Line::styled(sanitize(error), theme.tone(Tone::Bad)));
+            }
             lines.push(Line::styled(
                 "enter send  tab next field  esc cancel",
                 theme.tone(Tone::Muted),
             ));
-            (form.title, lines)
+            (form.title.to_owned(), lines)
+        }
+        Modal::Reveal(shown) => {
+            let mut lines: Vec<_> = shown
+                .text
+                .lines()
+                .map(|line| Line::raw(sanitize(line)))
+                .collect();
+            lines.push(Line::styled("any key closes", theme.tone(Tone::Muted)));
+            (sanitize(&shown.title), lines)
         }
     };
     let width = area.width.min(76);
-    let height = u16::try_from(lines.len())
+    let inside = usize::from(width.saturating_sub(2)).max(1);
+    let rows: usize = lines
+        .iter()
+        .map(|line| line.width().div_ceil(inside).max(1))
+        .sum();
+    let height = u16::try_from(rows)
         .unwrap_or(u16::MAX)
-        .saturating_add(4)
+        .saturating_add(3)
         .min(area.height);
     let [middle] = Layout::vertical([Constraint::Length(height)])
         .flex(Flex::Center)

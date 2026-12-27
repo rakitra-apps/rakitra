@@ -278,7 +278,9 @@ mod tests {
         for (runtime, source) in [("native", "git"), ("container", "image")] {
             let (question, action) = deploy(&app(runtime)).unwrap();
             assert_eq!(question, "Deploy web?");
-            let super::super::act::Verb::Post(body) = action.verb;
+            let super::super::act::Verb::Post(body) = action.verb else {
+                panic!("no body");
+            };
             assert_eq!(body["source"], source, "{body}");
         }
     }

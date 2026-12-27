@@ -180,7 +180,7 @@ fn tabs_are_picked_by_number_and_go_round() {
     press(&mut state, &[KeyCode::Enter, KeyCode::Char('3')]);
     assert!(matches!(state.page, Page::App(_, Tab::Releases)));
     press(&mut state, &[KeyCode::Char('1'), KeyCode::BackTab]);
-    assert!(matches!(state.page, Page::App(_, Tab::Releases)));
+    assert!(matches!(state.page, Page::App(_, Tab::Connections)));
     press(&mut state, &[KeyCode::Tab]);
     assert!(matches!(state.page, Page::App(_, Tab::Logs)));
     assert!(matches!(
@@ -227,4 +227,39 @@ fn a_paste_without_a_field_does_nothing() {
     state.paste("dyq");
     assert!(state.modal.is_none());
     assert_eq!(state.page, Page::Apps);
+}
+
+#[test]
+fn a_form_that_is_wrong_stays_open_with_what_was_typed() {
+    let mut state = listed(&["web"]);
+    press(
+        &mut state,
+        &[KeyCode::Enter, KeyCode::Char('4'), KeyCode::Char('a')],
+    );
+    state.paste("not a host");
+    let command = press(&mut state, &[KeyCode::Enter, KeyCode::Enter]);
+    assert!(matches!(command, Command::None));
+    let drawn = screen(&mut state, Theme::Plain);
+    assert!(drawn.contains("Add a domain"), "{drawn}");
+    assert!(drawn.contains("not a host"), "{drawn}");
+    press(&mut state, &[KeyCode::Esc]);
+    assert!(state.modal.is_none());
+}
+
+#[test]
+fn p_opens_the_panel_from_the_app_list_only() {
+    let mut state = listed(&["web"]);
+    assert!(matches!(
+        press(&mut state, &[KeyCode::Char('p')]),
+        Command::Reload
+    ));
+    assert_eq!(state.page, Page::Panel);
+    assert!(matches!(
+        press(&mut state, &[KeyCode::Char('m')]),
+        Command::None
+    ));
+    assert!(
+        state.modal.is_none(),
+        "no switch before the status is known"
+    );
 }

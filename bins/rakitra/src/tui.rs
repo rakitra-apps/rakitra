@@ -13,6 +13,7 @@ mod apps;
 mod load;
 mod modal;
 mod screen;
+mod settings;
 mod state;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -184,7 +185,12 @@ enum Job {
 /// any other refusal is shown.
 async fn act(client: &mut Client, state: &mut State, action: Action) -> Result<bool, Error> {
     match action.send(client).await {
-        Ok(()) => {
+        Ok(Some(shown)) => {
+            state.notice = None;
+            state.modal = Some(Modal::Reveal(shown));
+            Ok(false)
+        }
+        Ok(None) => {
             if let Some(page) = action.then.clone() {
                 state.replace(page, None);
             }

@@ -42,16 +42,29 @@ pub(super) enum Tab {
     Logs,
     Deployments,
     Releases,
+    Domains,
+    Env,
+    Connections,
 }
 
 impl Tab {
-    pub(super) const ALL: [Self; 3] = [Self::Logs, Self::Deployments, Self::Releases];
+    pub(super) const ALL: [Self; 6] = [
+        Self::Logs,
+        Self::Deployments,
+        Self::Releases,
+        Self::Domains,
+        Self::Env,
+        Self::Connections,
+    ];
 
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Logs => "Logs",
             Self::Deployments => "Deployments",
             Self::Releases => "Releases",
+            Self::Domains => "Domains",
+            Self::Env => "Env",
+            Self::Connections => "Connections",
         }
     }
 
@@ -73,6 +86,8 @@ pub(super) enum Page {
     App(AppRef, Tab),
     /// What the build of a deployment printed.
     Build(AppRef, String),
+    /// The panel's address and access.
+    Panel,
 }
 
 /// What a row stands for: what the keys of its page act on.
@@ -81,6 +96,9 @@ pub(super) enum Item {
     App(AppRef),
     Deployment(String),
     Release { id: String, live: bool },
+    Domain { id: String, host: String },
+    Var(String),
+    Connection(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

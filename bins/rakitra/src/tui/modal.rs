@@ -4,14 +4,14 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use secrecy::SecretString;
 use zeroize::Zeroizing;
 
-use super::act::Action;
-use super::screen::Command;
+use super::act::{Action, Shown};
+use super::screen::{AppRef, Command};
+use super::settings;
 
 /// The most bytes of one field. Each buffer has this much from the start,
 /// so that typing a secret leaves no copies behind.
 const MAX_FIELD: usize = 8 * 1024;
 
-#[derive(Debug)]
 pub(super) struct Field {
     pub(super) label: &'static str,
     value: Zeroizing<String>,
@@ -20,6 +20,12 @@ pub(super) struct Field {
 }
 
 impl Field {
+    fn filled(label: &'static str, value: &str) -> Self {
+        let mut field = Self::new(label, false);
+        value.chars().for_each(|character| field.push(character));
+        field
+    }
+
     fn new(label: &'static str, secret: bool) -> Self {
         Self {
             label,
@@ -42,10 +48,6 @@ impl Field {
             self.value.push(text);
         }
     }
-
-    fn secret_value(&self) -> SecretString {
-        SecretString::from(self.value.as_str())
-    }
 }
 
 /// What the fields of a form are for.
@@ -58,54 +60,127 @@ pub(super) enum Purpose {
         password: SecretString,
         retry: Action,
     },
+    Domain(AppRef),
+    Var(AppRef),
+    /// The app, and the apps a connection can reach, by name and id.
+    Connection(AppRef, Vec<(String, String)>),
+    PanelDomain,
 }
 
-#[derive(Debug)]
 pub(super) struct Form {
     pub(super) title: &'static str,
     pub(super) fields: Vec<Field>,
     pub(super) focus: usize,
+    /// Why the last try was not sent.
+    pub(super) error: Option<String>,
     purpose: Purpose,
 }
 
 impl Form {
-    pub(super) fn password(retry: Action) -> Self {
+    fn new(title: &'static str, fields: Vec<Field>, purpose: Purpose) -> Self {
         Self {
-            title: "This needs your password again",
-            fields: vec![Field::new("Password", true)],
+            title,
+            fields,
             focus: 0,
-            purpose: Purpose::Password(retry),
+            error: None,
+            purpose,
         }
+    }
+
+    pub(super) fn password(retry: Action) -> Self {
+        Self::new(
+            "This needs your password again",
+            vec![Field::new("Password", true)],
+            Purpose::Password(retry),
+        )
     }
 
     pub(super) fn code(password: SecretString, retry: Action) -> Self {
-        Self {
-            title: "A second factor is needed",
-            fields: vec![Field::new("TOTP or recovery code", true)],
-            focus: 0,
-            purpose: Purpose::Code { password, retry },
-        }
+        Self::new(
+            "A second factor is needed",
+            vec![Field::new("TOTP or recovery code", true)],
+            Purpose::Code { password, retry },
+        )
     }
 
-    fn submit(self) -> Command {
-        let first = self.fields.first().map(Field::secret_value);
-        match (self.purpose, first) {
-            (Purpose::Password(retry), Some(password)) => Command::Reauth {
-                password,
-                code: None,
-                retry,
-            },
-            (Purpose::Code { password, retry }, code) => Command::Reauth {
-                password,
-                code,
-                retry,
-            },
-            (Purpose::Password(_), None) => Command::None,
-        }
+    pub(super) fn domain(app: AppRef) -> Self {
+        Self::new(
+            "Add a domain",
+            vec![
+                Field::new("Host", false),
+                Field::new("Redirect to (optional)", false),
+            ],
+            Purpose::Domain(app),
+        )
+    }
+
+    /// A new env var, or with `name` a new value for one.
+    pub(super) fn var(app: AppRef, name: Option<&str>) -> Self {
+        let mut form = Self::new(
+            "Set an env var",
+            vec![
+                Field::filled("Name", name.unwrap_or_default()),
+                Field::new("Value", true),
+            ],
+            Purpose::Var(app),
+        );
+        form.focus = usize::from(name.is_some());
+        form
+    }
+
+    pub(super) fn connection(app: AppRef, apps: Vec<(String, String)>) -> Self {
+        Self::new(
+            "Add a connection",
+            vec![
+                Field::new("Name", false),
+                Field::new("App name or ip:port", false),
+            ],
+            Purpose::Connection(app, apps),
+        )
+    }
+
+    pub(super) fn panel_domain() -> Self {
+        Self::new(
+            "Set the panel's domain",
+            vec![Field::new("Host", false)],
+            Purpose::PanelDomain,
+        )
+    }
+
+    /// The text of field `at`.
+    fn text(&self, at: usize) -> &str {
+        self.fields.get(at).map_or("", |field| field.value.as_str())
+    }
+
+    /// The change the fields ask for, or why there is none.
+    fn change(&self) -> Result<Command, String> {
+        let secret = |at: usize| SecretString::from(self.text(at));
+        let action = match &self.purpose {
+            Purpose::Password(retry) => {
+                return Ok(Command::Reauth {
+                    password: secret(0),
+                    code: None,
+                    retry: retry.clone(),
+                });
+            }
+            Purpose::Code { password, retry } => {
+                return Ok(Command::Reauth {
+                    password: password.clone(),
+                    code: Some(secret(0)),
+                    retry: retry.clone(),
+                });
+            }
+            Purpose::Domain(app) => settings::add_domain(app, self.text(0), self.text(1)),
+            Purpose::Var(app) => settings::set_var(app, self.text(0), &secret(1)),
+            Purpose::Connection(app, apps) => {
+                settings::add_connection(app, self.text(0), self.text(1), apps)
+            }
+            Purpose::PanelDomain => settings::panel_domain(self.text(0)),
+        };
+        action.map(Command::Act)
     }
 }
 
-#[derive(Debug)]
 pub(super) enum Modal {
     /// Done only on `y`.
     Confirm {
@@ -113,6 +188,19 @@ pub(super) enum Modal {
         then: Action,
     },
     Form(Form),
+    /// A value shown until a key is pressed.
+    Reveal(Shown),
+}
+
+// By hand: a value shown is never in a debug print.
+impl std::fmt::Debug for Modal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Confirm { question, .. } => f.debug_tuple("Confirm").field(question).finish(),
+            Self::Form(form) => f.debug_tuple("Form").field(&form.title).finish(),
+            Self::Reveal(shown) => f.debug_tuple("Reveal").field(&shown.title).finish(),
+        }
+    }
 }
 
 impl Modal {
@@ -123,11 +211,15 @@ impl Modal {
                 KeyCode::Char('y' | 'Y') => (None, Command::Act(then)),
                 _ => (None, Command::None),
             },
+            Self::Reveal(_) => (None, Command::None),
             Self::Form(mut form) => {
                 let last = form.fields.len().saturating_sub(1);
                 match key.code {
                     KeyCode::Esc => return (None, Command::None),
-                    KeyCode::Enter if form.focus >= last => return (None, form.submit()),
+                    KeyCode::Enter if form.focus >= last => match form.change() {
+                        Ok(command) => return (None, command),
+                        Err(error) => form.error = Some(error),
+                    },
                     KeyCode::Enter | KeyCode::Tab | KeyCode::Down => {
                         form.focus = form.focus.saturating_add(1).min(last);
                     }
