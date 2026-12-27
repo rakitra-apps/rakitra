@@ -616,9 +616,9 @@ fn worker_info(worker: &Worker) -> ServerInfo {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use rakitra_api::{
-        APP_CONTAINER_PATH, APP_DEPLOYMENTS_PATH, APP_GIT_PATH, APP_PATH, APPS_PATH,
-        ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
-        PROJECTS_PATH, SERVERS_PATH,
+        APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_CONTAINER_PATH, APP_DEPLOYMENTS_PATH,
+        APP_GIT_PATH, APP_PATH, APP_STRICT_PATH, APPS_PATH, ENVIRONMENT_APPS_PATH,
+        ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, SERVERS_PATH,
     };
     use rakitra_core::{AppId, EnvironmentId, ProjectId, ServerId};
     use rakitra_db::Actor;
@@ -1281,6 +1281,79 @@ mod tests {
             assert_eq!(status, 401);
             assert_eq!(body, error_json(ErrorCode::Unauthorized));
         }
+    }
+
+    /// The apps `web` and `api` on the main server, made by an owner in
+    /// sudo mode; the fixture, its bearer header and their ids.
+    async fn two_apps() -> (Fixture, [(&'static str, String); 1], String, String) {
+        let f = fixture().await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let auth = [bearer(&f.signed_in("bearer").await)];
+        let (_, environment) = shop(&f, &auth).await;
+        let web = id_of(&create_app(&f, &auth, &environment, &json!({"name": "web"})).await);
+        let api = id_of(&create_app(&f, &auth, &environment, &json!({"name": "api"})).await);
+        (f, auth, web, api)
+    }
+
+    #[tokio::test]
+    async fn an_app_is_connected_restricted_and_let_go_again() {
+        rakitra_testkit::log::init();
+        let (f, auth, web, api) = two_apps().await;
+        let connections = at(APP_CONNECTIONS_PATH, &web);
+        let strict = at(APP_STRICT_PATH, &web);
+        let db = APP_CONNECTION_PATH
+            .replace("{id}", &web)
+            .replace("{name}", "db");
+
+        let to_app = json!({"name": "api", "app_id": api});
+        let made = f.send("POST", &connections, &auth, Some(&to_app)).await;
+        let to_address = json!({"name": "db", "address": "127.0.0.1:5432"});
+        let outside = f.send("POST", &connections, &auth, Some(&to_address)).await;
+        let on = json!({"strict": true});
+        let restricted = f.send("PUT", &strict, &auth, Some(&on)).await;
+        let off = json!({"strict": false});
+        let relaxed = f.send("PUT", &strict, &auth, Some(&off)).await;
+        let listed = f.send("GET", &connections, &auth, None).await;
+        let removed = f.send("DELETE", &db, &auth, None).await;
+        let again = f.send("DELETE", &db, &auth, None).await;
+
+        assert_eq!(made.status, 201, "{made:?}");
+        assert_eq!(outside.status, 201, "{outside:?}");
+        assert_eq!(restricted.status, 200, "{restricted:?}");
+        assert_eq!(restricted.json()["strict"], true);
+        assert_eq!(relaxed.json()["strict"], false);
+        assert_eq!(names(&listed, "connections"), ["api", "db"]);
+        assert_eq!(removed.status, 204, "{removed:?}");
+        assert_error(&again, ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_makes_no_sense_is_refused() {
+        rakitra_testkit::log::init();
+        let (f, auth, web, api) = two_apps().await;
+        let connections = at(APP_CONNECTIONS_PATH, &web);
+
+        let invalid = ErrorCode::ConnectionInvalid;
+        for (body, code) in [
+            (json!({"name": "api"}), invalid),
+            (
+                json!({"name": "api", "app_id": api, "address": "127.0.0.1:1"}),
+                invalid,
+            ),
+            (
+                json!({"name": "Not A Name", "app_id": api}),
+                ErrorCode::NameInvalid,
+            ),
+            (json!({"name": "out", "address": "203.0.113.7:80"}), invalid),
+        ] {
+            let answer = f.send("POST", &connections, &auth, Some(&body)).await;
+            assert_error(&answer, code);
+        }
+        let path = APP_CONNECTION_PATH
+            .replace("{id}", &web)
+            .replace("{name}", "No%20Name");
+        let unnamed = f.send("DELETE", &path, &auth, None).await;
+        assert_error(&unnamed, ErrorCode::NotFound);
     }
 
     #[tokio::test]

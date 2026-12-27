@@ -5,9 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rakitra_api::ErrorCode;
-use rakitra_core::{RequestId, ServerId};
-use rakitra_db::{Actor, ServerRole};
-use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse, HostUsage, helper_limits};
+use rakitra_core::{AppId, DeploymentId, RequestId, ServerId};
+use rakitra_db::{Actor, DeploymentKind, ServerRole};
+use rakitra_ipc::helper::{
+    AppUsage, HelperFailure, HelperRequest, HelperResponse, HostUsage, helper_limits,
+};
 use rakitra_ipc::{
     ContainerDetail, ContainerLogLine, ContainerUsage, Envelope, InventoryItem, RegistryHost,
     TerminalData, UnitInfo, receive, send,
@@ -972,6 +974,126 @@ async fn the_use_of_a_server_is_read() {
     let used = rig.get("usage").await;
     assert_eq!(used.status, 200, "{used:?}");
     assert_eq!(used.json()["load_15m_milli"], 3);
+}
+
+/// A project, an environment and the app `web` on the main server, made
+/// over the API; the app's id and a deployment of it.
+async fn web(rig: &Rig) -> (String, String) {
+    let made = async |path: &str, body: Value| {
+        let answer = rig.f.send("POST", path, &rig.auth, Some(&body)).await;
+        assert_eq!(answer.status, 201, "{answer:?}");
+        answer.json()["id"].as_str().unwrap().to_owned()
+    };
+    let project = made("/v1/projects", json!({"name": "shop"})).await;
+    let path = format!("/v1/projects/{project}/environments");
+    let environment = made(&path, json!({"name": "production"})).await;
+    let path = format!("/v1/environments/{environment}/apps");
+    let app = made(&path, json!({"name": "web"})).await;
+    let actor = Actor::new("owner", "socket").unwrap();
+    let deployment = rig
+        .f
+        .app
+        .database
+        .queue_deployment(&actor, app.parse().unwrap(), DeploymentKind::Upload, None)
+        .await
+        .unwrap()
+        .id
+        .to_string();
+    (app, deployment)
+}
+
+impl Rig {
+    async fn read(&self, path: &str) -> Answer {
+        self.f.send("GET", path, &self.auth, None).await
+    }
+}
+
+fn measured(request: &HelperRequest) -> Option<HelperResponse> {
+    Some(match request {
+        HelperRequest::AppUsage { .. } => HelperResponse::AppUsage {
+            usage: Some(AppUsage {
+                instances: 2,
+                memory_bytes: 300,
+                cpu_usec: 400,
+            }),
+        },
+        HelperRequest::ReadBuildLog { offset, .. } => HelperResponse::BuildLog {
+            text: "built".to_owned(),
+            next: offset + 5,
+        },
+        _ => HelperResponse::Pong,
+    })
+}
+
+#[tokio::test]
+async fn the_use_of_an_app_and_what_its_build_prints_are_read() {
+    let rig = rig_with(Box::new(measured)).await;
+    let (app, deployment) = web(&rig).await;
+
+    let used = rig.read(&format!("/v1/apps/{app}/usage")).await;
+    let path = format!("/v1/deployments/{deployment}/build-log");
+    let log = rig.read(&format!("{path}?offset=7")).await;
+    let bad = rig.read(&format!("{path}?offset=x")).await;
+
+    assert_eq!(used.status, 200, "{used:?}");
+    assert_eq!(used.json()["memory_bytes"], 300);
+    assert_eq!(used.json()["measured"], true);
+    assert_eq!(log.status, 200, "{log:?}");
+    assert_eq!(log.json()["next"], 12);
+    assert_eq!(log.json()["finished"], false);
+    assert_error(&bad, ErrorCode::BadRequest);
+}
+
+#[tokio::test]
+async fn the_use_of_what_does_not_exist_or_cannot_be_asked_is_refused() {
+    // One rig at a time: a fixture holds the tests' turn while it lives.
+    for (answer, code) in [
+        (HelperResponse::Pong, ErrorCode::Internal),
+        (failed(HelperFailure::CommandFailed), ErrorCode::Unavailable),
+    ] {
+        let rig = rig(answer).await;
+        let (app, deployment) = web(&rig).await;
+
+        for path in [
+            format!("/v1/apps/{app}/usage"),
+            format!("/v1/deployments/{deployment}/build-log"),
+        ] {
+            assert_error(&rig.read(&path).await, code);
+        }
+        for path in [
+            format!("/v1/apps/{}/usage", AppId::generate()),
+            format!("/v1/deployments/{}/build-log", DeploymentId::generate()),
+            format!("/v1/servers/{}/usage", ServerId::generate()),
+        ] {
+            assert_error(&rig.read(&path).await, ErrorCode::NotFound);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_database_call_that_fails_never_reports_a_use() {
+    let rig = rig_with(Box::new(measured)).await;
+    let (app, deployment) = web(&rig).await;
+
+    for path in [
+        format!("/v1/apps/{app}/usage"),
+        format!("/v1/deployments/{deployment}/build-log"),
+    ] {
+        let mut walked = false;
+        for n in 0..40 {
+            rig.f.app.database.fail_call(n);
+
+            let answer = rig.read(&path).await;
+
+            if rig.f.app.database.calls_made() <= n {
+                assert_eq!(answer.status, 200, "{n}: {answer:?}");
+                walked = true;
+                break;
+            }
+            assert_ne!(answer.status, 200, "{n}: {answer:?}");
+        }
+        assert!(walked, "{path}");
+    }
 }
 
 /// Opens the terminal of `web` and returns the stream after the answer's

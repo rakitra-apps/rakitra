@@ -39,6 +39,8 @@ pub(crate) struct FakeDriver {
     calls: Mutex<Vec<String>>,
     /// Calls (by name) that fail the next time they are made.
     failing: Mutex<Vec<&'static str>>,
+    /// Why a failing call is refused; a failed command while `None`.
+    refusal: Mutex<Option<HelperFailure>>,
     /// What status says, in turn, with the restart count; `None` is an
     /// error. Active without restarts once empty.
     statuses: Mutex<VecDeque<Option<(InstanceState, u32)>>>,
@@ -66,7 +68,12 @@ impl FakeDriver {
         let mut failing = self.failing.lock().unwrap();
         if let Some(index) = failing.iter().position(|name| *name == call) {
             failing.remove(index);
-            return ready(Err(RuntimeError::Refused(HelperFailure::CommandFailed)));
+            let reason = self
+                .refusal
+                .lock()
+                .unwrap()
+                .unwrap_or(HelperFailure::CommandFailed);
+            return ready(Err(RuntimeError::Refused(reason)));
         }
         ready(Ok(()))
     }
@@ -3061,4 +3068,109 @@ async fn the_rules_are_sent_when_they_change() {
     let networks = fixture.driver().networks.lock().unwrap();
     let last = networks.last().unwrap();
     assert!(last.app(&fixture.app.name).unwrap().strict);
+}
+
+/// Every step the helper can refuse ends a container deployment as failed,
+/// with the kind of failure it is.
+#[tokio::test]
+async fn a_refused_step_fails_a_container_deployment_with_its_reason() {
+    use DeploymentFailure::{BuildFailed, HelperFailed};
+    for (call, reason, why) in [
+        ("prepare", HelperFailure::CommandFailed, HelperFailed),
+        ("pull", HelperFailure::NotInstalled, BuildFailed),
+        ("pull", HelperFailure::CommandFailed, BuildFailed),
+        ("pull", HelperFailure::NotFound, HelperFailed),
+        ("container", HelperFailure::CommandFailed, HelperFailed),
+    ] {
+        let f = fixture().await;
+        let app = f.container_app().await;
+        let deployment = f.image_deployment(&app, None).await;
+        *f.driver().refusal.lock().unwrap() = Some(reason);
+        f.driver().failing.lock().unwrap().push(call);
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.state, DeploymentState::Failed, "{call}: {stored:?}");
+        assert_eq!(stored.failure, Some(why), "{call} {reason:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_build_of_a_compose_image_fails_the_deployment() {
+    use DeploymentFailure::{BuildFailed, HelperFailed};
+    for (call, reason, why) in [
+        ("build-image", HelperFailure::NotInstalled, BuildFailed),
+        ("build-image", HelperFailure::BuildFailed, BuildFailed),
+        ("build-image", HelperFailure::DiskFull, BuildFailed),
+        ("build-image", HelperFailure::NotFound, HelperFailed),
+        ("pull", HelperFailure::CommandFailed, BuildFailed),
+        ("prepare", HelperFailure::CommandFailed, HelperFailed),
+    ] {
+        let f = fixture().await;
+        let app = f.compose_app().await;
+        let deployment = f.compose_deployment(&app, "").await;
+        *f.driver().refusal.lock().unwrap() = Some(reason);
+        f.driver().failing.lock().unwrap().push(call);
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.state, DeploymentState::Failed, "{call}: {stored:?}");
+        assert_eq!(stored.failure, Some(why), "{call} {reason:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_env_var_a_container_cannot_have_stops_it_before_the_pull() {
+    let f = fixture().await;
+    let app = f.container_app().await;
+    f.give_env(&app, "PATH").await;
+    let deployment = f.image_deployment(&app, None).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Failed, "{stored:?}");
+    let calls = f.driver().calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("pull")),
+        "{calls:?}"
+    );
+}
+
+/// Whichever database call fails while a container app is pulled or a
+/// Compose app is built, the deployment ends live, failed or still queued.
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_a_container_deployment_half_done() {
+    for compose in [false, true] {
+        let mut walked = false;
+        for n in 0..300 {
+            let f = fixture().await;
+            let deployment = if compose {
+                let app = f.compose_app().await;
+                f.compose_deployment(&app, VOLUME).await
+            } else {
+                let app = f.container_app().await;
+                f.image_deployment(&app, None).await
+            };
+
+            f.db().fail_call(n);
+            f.deployer.drain().await;
+            if f.db().calls_made() <= n {
+                walked = true;
+                break;
+            }
+
+            let state = f.stored(&deployment).await.state;
+            assert!(
+                matches!(
+                    state,
+                    DeploymentState::Queued | DeploymentState::Live | DeploymentState::Failed
+                ),
+                "compose {compose}, call {n} left the deployment {state:?}"
+            );
+        }
+        assert!(walked, "more than 300 database calls");
+    }
 }
