@@ -175,6 +175,9 @@ pub struct ContainerSpec {
     /// The network it joins, other than the engine's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<ResourceName>,
+    /// Another name the others on [`Self::network`] reach it by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<ResourceName>,
     /// The pod of Podman it is part of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pod: Option<ResourceName>,
@@ -213,6 +216,9 @@ pub struct PodSpec {
 /// Why a spec cannot be made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BadSpec {
+    /// Another name without a network of its own to be known on.
+    #[error("another name needs a network")]
+    Alias,
     /// A list is too long, or a text too large.
     #[error("the spec is too large")]
     TooLarge,
@@ -276,6 +282,10 @@ impl ContainerSpec {
             .any(|(index, item)| self.items.iter().skip(index + 1).any(|other| other == item))
         {
             return Err(BadSpec::ItemTwice);
+        }
+        let joins = self.network.is_some() && self.pod.is_none() && !self.host_network;
+        if self.alias.is_some() && !joins {
+            return Err(BadSpec::Alias);
         }
         if self.args.len() > MAX_ARGS
             || self.env.len() > MAX_ENV
@@ -432,6 +442,21 @@ mod tests {
             ),
         ] {
             assert_eq!(spec(extra.clone()).check(), Err(why), "{extra}");
+        }
+    }
+
+    #[test]
+    fn another_name_needs_a_network() {
+        assert_eq!(
+            spec(json!({"network": "shop", "alias": "db"})).check(),
+            Ok(())
+        );
+        for extra in [
+            json!({"alias": "db"}),
+            json!({"alias": "db", "pod": "p"}),
+            json!({"alias": "db", "host_network": true}),
+        ] {
+            assert_eq!(spec(extra.clone()).check(), Err(BadSpec::Alias), "{extra}");
         }
     }
 

@@ -1,0 +1,15 @@
+services:
+  web:
+    image: docker.io/library/nginx:1.27
+    ports: ["8080:80"]
+    depends_on: [db]
+    secrets: [token]
+  db:
+    image: docker.io/library/postgres:17
+    restart: unless-stopped
+    volumes: [data:/var/lib/postgresql/data]
+volumes:
+  data:
+secrets:
+  token:
+    external: true

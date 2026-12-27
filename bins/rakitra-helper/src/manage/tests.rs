@@ -391,6 +391,17 @@ fn created() -> HelperResponse {
 }
 
 #[tokio::test]
+async fn a_service_of_a_stack_is_known_by_its_name() {
+    let fixture = ready("manage\n");
+    let spec = spec(|spec| {
+        spec.network = Some("shop".parse().unwrap());
+        spec.alias = Some("db".parse().unwrap());
+    });
+    assert_eq!(make(&fixture, spec, plain("created")).await, created());
+    assert!(ran(&fixture, "--network=shop --network-alias=db"));
+}
+
+#[tokio::test]
 async fn a_container_is_created_and_started_without_values_on_argv() {
     let fixture = ready("manage\n");
     let spec = spec(|spec| {

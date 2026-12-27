@@ -245,3 +245,10 @@ path = "fuzz_targets/dns_response.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "compose_stack"
+path = "fuzz_targets/compose_stack.rs"
+test = false
+doc = false
+bench = false

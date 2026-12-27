@@ -125,6 +125,7 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | POST | `/v1/servers/{id}/images/{engine}/remove` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | POST | `/v1/servers/{id}/images/{engine}/tag` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/servers/{id}/pods` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/stacks` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | POST | `/v1/servers/{id}/pods/{name}/actions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/servers/{id}/networks/{engine}/create` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | POST | `/v1/servers/{id}/networks/{engine}/prune` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |

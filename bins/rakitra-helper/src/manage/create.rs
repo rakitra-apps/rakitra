@@ -114,6 +114,9 @@ fn container_args(spec: &ContainerSpec, journal: bool, mounts: Vec<String>) -> V
     if let Some(network) = &spec.network {
         args.push(format!("--network={network}"));
     }
+    if let Some(alias) = &spec.alias {
+        args.push(format!("--network-alias={alias}"));
+    }
     if spec.host_network {
         args.push("--network=host".to_owned());
     }

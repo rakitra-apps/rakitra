@@ -33,6 +33,7 @@ pub(super) mod images;
 pub(super) mod items;
 pub(super) mod kept;
 pub(super) mod resources;
+pub(super) mod stacks;
 pub(super) mod terminal;
 
 /// How many log lines are answered when the query does not say.
@@ -574,6 +575,7 @@ fn container_spec(new: NewServerContainer) -> Option<(Engine, ContainerSpec)> {
             })
             .collect(),
         network: name_of(new.network)?,
+        alias: None,
         pod,
         restart,
         memory_mib: new.memory_mib,
@@ -675,6 +677,24 @@ async fn item_writes(
     Ok(requests)
 }
 
+/// What `spec` reads, to record once its container is made.
+fn record_of(server: &Server, engine: Engine, spec: &ContainerSpec) -> ContainerItemsRecord {
+    ContainerItemsRecord {
+        server: server.id,
+        engine: engine_word(engine).to_owned(),
+        container: spec.name.as_str().to_owned(),
+        container_id: String::new(),
+        pod: spec.pod.as_ref().map(|pod| pod.as_str().to_owned()),
+        items: spec
+            .items
+            .iter()
+            .map(|item| (item.kind, item.name.clone()))
+            .collect(),
+        restarts: spec.restart != RestartChoice::No,
+        stopped: false,
+    }
+}
+
 /// Sends a create request and audits how it ended.
 async fn create(
     app: &App,
@@ -750,20 +770,7 @@ pub(super) async fn create_container(
         return failure(ErrorCode::BadRequest);
     };
     let name = spec.name.clone();
-    let kept = ContainerItemsRecord {
-        server: server.id,
-        engine: engine_word(engine).to_owned(),
-        container: name.as_str().to_owned(),
-        container_id: String::new(),
-        pod: spec.pod.as_ref().map(|pod| pod.as_str().to_owned()),
-        items: spec
-            .items
-            .iter()
-            .map(|item| (item.kind, item.name.clone()))
-            .collect(),
-        restarts: spec.restart != RestartChoice::No,
-        stopped: false,
-    };
+    let kept = record_of(&server, engine, &spec);
     let before = match item_writes(&app, &server, engine, &name, &spec.items).await {
         Ok(before) => before,
         Err(code) => return failure(code),

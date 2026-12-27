@@ -397,6 +397,9 @@ fn mounts_of(node: &Node, declared: &BTreeSet<VolumeName>) -> Result<Vec<Mount>,
         .collect()
 }
 
+/// A key a caller takes for itself, before the common ones are read.
+type Claim<'a> = dyn FnMut(&str, &Node) -> Result<bool, ComposeError> + 'a;
+
 /// A service and the services it starts after.
 struct Declared {
     line: usize,
@@ -418,11 +421,15 @@ fn service_of(
     name: &str,
     node: &Node,
     declared: &BTreeSet<VolumeName>,
+    claim: &mut Claim<'_>,
 ) -> Result<Declared, ComposeError> {
     let name = service_name(name, node.line)?;
     let (mut image, mut command, mut env) = (None, Vec::new(), Vec::new());
     let (mut volumes, mut after) = (Vec::new(), Vec::new());
     for (key, value) in node.map("a service is a mapping")? {
+        if claim(key, value)? {
+            continue;
+        }
         let found = match key.as_str() {
             "image" => Some(ImageSource::Pull(
                 value.text("image is a reference")?.parse().map_err(|_| {
@@ -517,6 +524,23 @@ fn ordered(mut pending: Vec<Declared>) -> Result<Vec<Service<ImageSource>>, Comp
     Ok(order)
 }
 
+/// The volumes the file declares, each a name alone.
+fn volumes_of(node: &Node) -> Result<BTreeSet<VolumeName>, ComposeError> {
+    let why = "a volume is a name alone, without driver or options";
+    node.map("volumes is a mapping")?
+        .iter()
+        .map(|(name, options)| {
+            let plain = options.is_null()
+                || matches!(&options.value, Value::Map(entries) if entries.is_empty());
+            if !plain {
+                return Err(refused(options.line, why));
+            }
+            name.parse()
+                .map_err(|_| refused(options.line, "that is not a volume name"))
+        })
+        .collect()
+}
+
 /// The services `text` describes.
 fn parse(source: &Path, text: &str) -> Result<Services<ImageSource>, ComposeError> {
     let root = document(text)?;
@@ -524,20 +548,7 @@ fn parse(source: &Path, text: &str) -> Result<Services<ImageSource>, ComposeErro
     for (key, value) in root.map("the file is a mapping with services")? {
         match key.as_str() {
             "services" => services = Some(value),
-            "volumes" => {
-                let why = "a volume is a name alone, without driver or options";
-                for (name, options) in value.map("volumes is a mapping")? {
-                    let plain = options.is_null()
-                        || matches!(&options.value, Value::Map(entries) if entries.is_empty());
-                    if !plain {
-                        return Err(refused(options.line, why));
-                    }
-                    volumes.insert(
-                        name.parse::<VolumeName>()
-                            .map_err(|_| refused(options.line, "that is not a volume name"))?,
-                    );
-                }
-            }
+            "volumes" => volumes = volumes_of(value)?,
             "version" | "name" => {}
             _ => {
                 return Err(refused(
@@ -551,7 +562,7 @@ fn parse(source: &Path, text: &str) -> Result<Services<ImageSource>, ComposeErro
     let declared = services
         .map("services is a mapping")?
         .iter()
-        .map(|(name, node)| service_of(source, name, node, &volumes))
+        .map(|(name, node)| service_of(source, name, node, &volumes, &mut |_, _| Ok(false)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Services::try_from(ordered(declared)?)?)
 }
@@ -574,6 +585,9 @@ pub fn compose(source: &Path) -> Result<Services<ImageSource>, ComposeError> {
     let text = std::str::from_utf8(&bytes).map_err(|_| refused(1, "the file is not UTF-8"))?;
     parse(source, text)
 }
+
+mod stack;
+pub use stack::{StackPort, StackRestart, StackService, stack};
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]

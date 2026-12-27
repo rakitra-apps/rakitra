@@ -41,7 +41,9 @@ fn fixed<T: std::str::FromStr>(text: &str) -> T {
 }
 
 pub use archive::{ArchiveError, Extract, Extracted, Symlinks, extract_tar_gz};
-pub use compose::{ComposeError, ImageSource, compose};
+pub use compose::{
+    ComposeError, ImageSource, StackPort, StackRestart, StackService, compose, stack,
+};
 pub use copy::{Copied, CopyError, CopyLimits, copy_release};
 pub use detect::{
     DetectError, GO_OUTPUT, Plan, Program, ProjectKind, Start, Step, detect, dockerfile,

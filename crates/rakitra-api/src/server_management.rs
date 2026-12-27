@@ -49,6 +49,9 @@ pub const SERVER_POD_ACTIONS_PATH: &str = "/v1/servers/{id}/pods/{name}/actions"
 /// `POST`: create a container and start it ([`NewServerContainer`]).
 pub const SERVER_CONTAINERS_PATH: &str = "/v1/servers/{id}/containers";
 
+/// `POST`: create the services of a Compose file ([`NewServerStack`]).
+pub const SERVER_STACKS_PATH: &str = "/v1/servers/{id}/stacks";
+
 /// `POST`: create a pod of Podman ([`NewServerPod`]).
 pub const SERVER_PODS_PATH: &str = "/v1/servers/{id}/pods";
 
@@ -266,6 +269,28 @@ pub struct NewServerContainer {
     /// The network of the server. Takes the `full` level.
     #[serde(default)]
     pub host_network: bool,
+}
+
+/// The services of a Compose file, to create on a server (ADR 0050).
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewServerStack {
+    /// `docker` or `podman`.
+    pub engine: String,
+    /// The stack's name: of its network, and the start of the names of its
+    /// containers and volumes.
+    pub name: String,
+    /// The Compose file, at most 64 KiB.
+    pub compose: Secret,
+}
+
+/// What a stack was made of.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CreatedStack {
+    /// The network its containers share.
+    pub network: String,
+    /// The containers, in the order they started.
+    pub containers: Vec<String>,
 }
 
 /// The body of `POST /v1/servers/{id}/pods`.
@@ -1007,6 +1032,38 @@ fn add_container_paths(paths: PathsBuilder) -> PathsBuilder {
                         "Creates a container and starts it, from `manage` up. \
                          Needs sudo mode",
                         "NewServerContainer",
+                    ),
+                )
+                .build(),
+        )
+        .path(
+            SERVER_STACKS_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Post,
+                    with_body(
+                        parameters(
+                            operation(
+                                "create_server_stack",
+                                "Creates the services of a Compose file, from \
+                                 `manage` up. Needs sudo mode",
+                                server_errors(
+                                    Responses::builder()
+                                        .response("201", json_response("Made", "CreatedStack"))
+                                        .response(
+                                            "400",
+                                            error("The file says something not accepted"),
+                                        )
+                                        .response("401", error(NO_SESSION))
+                                        .response("403", error(CHANGE_FORBIDDEN)),
+                                    "The level does not allow it, a name is taken \
+                                     or kept by Rakitra, or it reaches the host",
+                                ),
+                            ),
+                            &[],
+                            &[],
+                        ),
+                        "NewServerStack",
                     ),
                 )
                 .build(),

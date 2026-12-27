@@ -9094,6 +9094,115 @@
         }
       }
     },
+    "/v1/servers/{id}/stacks": {
+      "post": {
+        "summary": "Creates the services of a Compose file, from `manage` up. Needs sudo mode",
+        "operationId": "create_server_stack",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewServerStack"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedStack"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The file says something not accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level does not allow it, a name is taken or kept by Rakitra, or it reaches the host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/servers/{id}/volumes/{engine}/create": {
       "post": {
         "summary": "Creates a volume of the local driver, from `manage` up. Needs sudo mode",
@@ -10860,6 +10969,27 @@
         },
         "additionalProperties": false
       },
+      "CreatedStack": {
+        "type": "object",
+        "description": "What a stack was made of.",
+        "required": [
+          "network",
+          "containers"
+        ],
+        "properties": {
+          "containers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The containers, in the order they started."
+          },
+          "network": {
+            "type": "string",
+            "description": "The network its containers share."
+          }
+        }
+      },
       "CurrentSession": {
         "type": "object",
         "description": "The answer of `GET /v1/session`.",
@@ -12383,6 +12513,30 @@
           "name": {
             "type": "string",
             "description": "The worker's name: lowercase letters, digits and hyphens, at most\n63 characters, unique in the installation."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewServerStack": {
+        "type": "object",
+        "description": "The services of a Compose file, to create on a server (ADR 0050).",
+        "required": [
+          "engine",
+          "name",
+          "compose"
+        ],
+        "properties": {
+          "compose": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "The Compose file, at most 64 KiB."
+          },
+          "engine": {
+            "type": "string",
+            "description": "`docker` or `podman`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The stack's name: of its network, and the start of the names of its\ncontainers and volumes."
           }
         },
         "additionalProperties": false
