@@ -3021,6 +3021,93 @@
         ]
       }
     },
+    "/v1/apps/{id}/usage": {
+      "get": {
+        "summary": "What the running instances of an app use now",
+        "operationId": "app_usage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppUsageInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not be asked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/audit": {
       "get": {
         "summary": "Audit events, oldest first, a page at a time",
@@ -3161,6 +3248,103 @@
           },
           "404": {
             "description": "No such deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/deployments/{id}/build-log": {
+      "get": {
+        "summary": "What the build of a deployment printed, from an offset. Ask again from `next` while the deployment runs",
+        "operationId": "build_log",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The deployment's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "How many bytes of the log the caller has",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildLogChunk"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such deployment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not be asked",
             "content": {
               "application/json": {
                 "schema": {
@@ -9539,6 +9723,93 @@
         }
       }
     },
+    "/v1/servers/{id}/usage": {
+      "get": {
+        "summary": "What a server has and uses now",
+        "operationId": "server_usage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerUsage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server could not be asked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/servers/{id}/volumes/{engine}/create": {
       "post": {
         "summary": "Creates a volume of the local driver, from `manage` up. Needs sudo mode",
@@ -10907,6 +11178,46 @@
           }
         }
       },
+      "AppUsageInfo": {
+        "type": "object",
+        "description": "What the running instances of an app use now.",
+        "required": [
+          "measured",
+          "instances",
+          "memory_bytes",
+          "cpu_usec",
+          "sampled_at_unix_ms"
+        ],
+        "properties": {
+          "cpu_usec": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The processor time they have used since they started, in\nmicroseconds. The difference of two readings over the time between\nthem is the share of a processor.",
+            "minimum": 0
+          },
+          "instances": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many instances are running.",
+            "minimum": 0
+          },
+          "measured": {
+            "type": "boolean",
+            "description": "Whether it can be measured: not for Docker containers. Without it the\nnumbers below are zero."
+          },
+          "memory_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The memory they use, in bytes.",
+            "minimum": 0
+          },
+          "sampled_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this was read, in Unix milliseconds."
+          }
+        }
+      },
       "Apps": {
         "type": "object",
         "description": "The answer of `GET /v1/environments/{id}/apps`.",
@@ -10984,6 +11295,31 @@
               "$ref": "#/components/schemas/AuditEventInfo"
             },
             "description": "The events, oldest first. Fewer than `limit` means the log ends\nthere, for now."
+          }
+        }
+      },
+      "BuildLogChunk": {
+        "type": "object",
+        "description": "A part of what a build printed.",
+        "required": [
+          "text",
+          "next",
+          "finished"
+        ],
+        "properties": {
+          "finished": {
+            "type": "boolean",
+            "description": "Whether the deployment has ended: with an empty `text`, there is\nnothing more to read."
+          },
+          "next": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The offset to ask for next.",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "description": "The output from the offset asked for. Empty when there is nothing\nmore yet."
           }
         }
       },
@@ -13450,6 +13786,77 @@
           "main",
           "worker"
         ]
+      },
+      "ServerUsage": {
+        "type": "object",
+        "description": "What a server has and uses now.",
+        "required": [
+          "cpus",
+          "load_1m_milli",
+          "load_5m_milli",
+          "load_15m_milli",
+          "memory_total_bytes",
+          "memory_available_bytes",
+          "disk_total_bytes",
+          "disk_free_bytes",
+          "uptime_secs"
+        ],
+        "properties": {
+          "cpus": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many processors it has.",
+            "minimum": 0
+          },
+          "disk_free_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The free space there, in bytes.",
+            "minimum": 0
+          },
+          "disk_total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The size of the file system apps are on, in bytes.",
+            "minimum": 0
+          },
+          "load_15m_milli": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The load average over 15 minutes, in thousandths.",
+            "minimum": 0
+          },
+          "load_1m_milli": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The load average over 1 minute, in thousandths.",
+            "minimum": 0
+          },
+          "load_5m_milli": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The load average over 5 minutes, in thousandths.",
+            "minimum": 0
+          },
+          "memory_available_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The memory programs can still get, in bytes.",
+            "minimum": 0
+          },
+          "memory_total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its memory, in bytes.",
+            "minimum": 0
+          },
+          "uptime_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long it has been up, in seconds.",
+            "minimum": 0
+          }
+        }
       },
       "ServerVolumeRequest": {
         "type": "object",

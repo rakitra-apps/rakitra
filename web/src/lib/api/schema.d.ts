@@ -390,6 +390,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/apps/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the running instances of an app use now */
+        get: operations["app_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/audit": {
         parameters: {
             query?: never;
@@ -416,6 +433,23 @@ export interface paths {
         };
         /** A deployment */
         get: operations["deployment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/deployments/{id}/build-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the build of a deployment printed, from an offset. Ask again from `next` while the deployment runs */
+        get: operations["build_log"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1324,6 +1358,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/servers/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What a server has and uses now */
+        get: operations["server_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/servers/{id}/volumes/{engine}/create": {
         parameters: {
             query?: never;
@@ -1621,6 +1672,36 @@ export interface components {
             /** @description Whether the app reaches only the internet, DNS and what it declared. */
             strict: boolean;
         };
+        /** @description What the running instances of an app use now. */
+        AppUsageInfo: {
+            /**
+             * Format: int64
+             * @description The processor time they have used since they started, in
+             *     microseconds. The difference of two readings over the time between
+             *     them is the share of a processor.
+             */
+            cpu_usec: number;
+            /**
+             * Format: int32
+             * @description How many instances are running.
+             */
+            instances: number;
+            /**
+             * @description Whether it can be measured: not for Docker containers. Without it the
+             *     numbers below are zero.
+             */
+            measured: boolean;
+            /**
+             * Format: int64
+             * @description The memory they use, in bytes.
+             */
+            memory_bytes: number;
+            /**
+             * Format: int64
+             * @description When this was read, in Unix milliseconds.
+             */
+            sampled_at_unix_ms: number;
+        };
         /** @description The answer of `GET /v1/environments/{id}/apps`. */
         Apps: {
             /** @description Every app of the environment, by name. */
@@ -1660,6 +1741,24 @@ export interface components {
              *     there, for now.
              */
             events: components["schemas"]["AuditEventInfo"][];
+        };
+        /** @description A part of what a build printed. */
+        BuildLogChunk: {
+            /**
+             * @description Whether the deployment has ended: with an empty `text`, there is
+             *     nothing more to read.
+             */
+            finished: boolean;
+            /**
+             * Format: int64
+             * @description The offset to ask for next.
+             */
+            next: number;
+            /**
+             * @description The output from the offset asked for. Empty when there is nothing
+             *     more yet.
+             */
+            text: string;
         };
         /** @description A domain's certificate and what its failed orders left. */
         CertificateInfo: {
@@ -2762,6 +2861,54 @@ export interface components {
          * @enum {string}
          */
         ServerRole: "main" | "worker";
+        /** @description What a server has and uses now. */
+        ServerUsage: {
+            /**
+             * Format: int32
+             * @description How many processors it has.
+             */
+            cpus: number;
+            /**
+             * Format: int64
+             * @description The free space there, in bytes.
+             */
+            disk_free_bytes: number;
+            /**
+             * Format: int64
+             * @description The size of the file system apps are on, in bytes.
+             */
+            disk_total_bytes: number;
+            /**
+             * Format: int32
+             * @description The load average over 15 minutes, in thousandths.
+             */
+            load_15m_milli: number;
+            /**
+             * Format: int32
+             * @description The load average over 1 minute, in thousandths.
+             */
+            load_1m_milli: number;
+            /**
+             * Format: int32
+             * @description The load average over 5 minutes, in thousandths.
+             */
+            load_5m_milli: number;
+            /**
+             * Format: int64
+             * @description The memory programs can still get, in bytes.
+             */
+            memory_available_bytes: number;
+            /**
+             * Format: int64
+             * @description Its memory, in bytes.
+             */
+            memory_total_bytes: number;
+            /**
+             * Format: int64
+             * @description How long it has been up, in seconds.
+             */
+            uptime_secs: number;
+        };
         /** @description The volume to create or remove. */
         ServerVolumeRequest: {
             /** @description Its name. */
@@ -5302,6 +5449,74 @@ export interface operations {
             };
         };
     };
+    app_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The app's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppUsageInfo"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such app */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server could not be asked */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     audit_events: {
         parameters: {
             query?: {
@@ -5404,6 +5619,77 @@ export interface operations {
             };
             /** @description No such deployment */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    build_log: {
+        parameters: {
+            query?: {
+                /** @description How many bytes of the log the caller has */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The deployment's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildLogChunk"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such deployment */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server could not be asked */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10559,6 +10845,74 @@ export interface operations {
                 };
             };
             /** @description The server's helper could not be asked, or its worker is away */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    server_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The server's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerUsage"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such server */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The server could not be asked */
             503: {
                 headers: {
                     [name: string]: unknown;

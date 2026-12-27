@@ -31,6 +31,7 @@ mod logs;
 mod panel;
 mod server_management;
 mod servers;
+mod usage;
 mod workloads;
 
 use serde::{Deserialize, Serialize};
@@ -105,6 +106,10 @@ pub use server_management::{
 };
 pub use servers::{
     AGENT_JOIN_PATH, JoinRequest, JoinResponse, NewServerRequest, SERVER_PATH, WorkerInvite,
+};
+pub use usage::{
+    APP_USAGE_PATH, AppUsageInfo, BuildLogChunk, DEPLOYMENT_BUILD_LOG_PATH, SERVER_USAGE_PATH,
+    ServerUsage,
 };
 pub use workloads::{
     APP_CONTAINER_PATH, APP_PATH, APPS_PATH, AppContainer, AppInfo, AppListing, AppListings, Apps,
@@ -1061,6 +1066,9 @@ impl ErrorCode {
     ContainerActionRequest,
     ContainerInfo,
     ContainerUsageInfo,
+    ServerUsage,
+    AppUsageInfo,
+    BuildLogChunk,
     ContainerLogs,
     ContainerLogEntry,
     ContainerActionName,
@@ -1187,14 +1195,13 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    server_management::add_paths(dns::add_paths(servers::add_paths(host::add_paths(
-        logs::add_paths(panel::add_paths(hooks::add_paths(deployments::add_paths(
-            audit::add_paths(app_config::add_paths(connections::add_paths(
-                workloads::add_paths(account_paths()),
-            ))),
-        )))),
-    ))))
-    .build()
+    let accounts = workloads::add_paths(account_paths());
+    let apps = audit::add_paths(app_config::add_paths(connections::add_paths(accounts)));
+    let panel = logs::add_paths(panel::add_paths(hooks::add_paths(deployments::add_paths(
+        apps,
+    ))));
+    let hosts = servers::add_paths(host::add_paths(panel));
+    usage::add_paths(server_management::add_paths(dns::add_paths(hosts))).build()
 }
 
 /// The paths of sessions, accounts, users and rakitrad itself.
@@ -2245,6 +2252,9 @@ mod tests {
                 (APP_LOGS_PATH.to_owned(), set(&["get"])),
                 (APP_LOG_STREAM_PATH.to_owned(), set(&["get"])),
                 (APP_RELEASES_PATH.to_owned(), set(&["get"])),
+                (APP_USAGE_PATH.to_owned(), set(&["get"])),
+                (DEPLOYMENT_BUILD_LOG_PATH.to_owned(), set(&["get"])),
+                (SERVER_USAGE_PATH.to_owned(), set(&["get"])),
                 (AUDIT_PATH.to_owned(), set(&["get"])),
                 (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
                 (DNS_PROVIDERS_PATH.to_owned(), set(&["get", "post"])),

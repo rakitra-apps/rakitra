@@ -44,7 +44,7 @@ const DEFAULT_LOG_LINES: u32 = 100;
 const WORKER_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// Asks the helper of `server`, on main or on a worker.
-async fn ask(
+pub(super) async fn ask(
     app: &App,
     server: &Server,
     request: HelperRequest,
@@ -99,7 +99,7 @@ async fn ask_within(
 }
 
 /// The server named by the path, or the error to answer with.
-async fn server(app: &App, uri: &Uri) -> Result<Server, ErrorCode> {
+pub(super) async fn server(app: &App, uri: &Uri) -> Result<Server, ErrorCode> {
     let id: ServerId = super::path_segment(uri, 3).ok_or(ErrorCode::NotFound)?;
     match app.database.server(id).await {
         Ok(Some(server)) => Ok(server),

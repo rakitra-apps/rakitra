@@ -78,3 +78,4 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0052](0052-server-secrets-and-configs.md) | Server secrets and configs: storage and delivery | Proposed |
 | [0053](0053-native-services.md) | Native services of a server | Proposed |
 | [0054](0054-web-ui-delivery.md) | Web UI: embedding, serving and private access | Proposed |
+| [0055](0055-panel-observability-api.md) | Usage and build logs for the panel | Proposed |

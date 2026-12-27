@@ -22,8 +22,8 @@ use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
 use crate::runner::{DOCKER, PODMAN, RunError, Runner};
 use crate::{
-    build, containers, env_file, fetch, git_auth, image_build, inventory, logs, manage, openrc,
-    site, subids, unit, users,
+    build, build_log, containers, env_file, fetch, git_auth, image_build, inventory, logs, manage,
+    openrc, site, subids, unit, usage, users,
 };
 
 /// Where the helper reads and writes.
@@ -268,7 +268,10 @@ impl<R: Runner> System<R> {
                 self.init.service(self, app, *port, *action).await
             }
             HelperRequest::InstallEnvFile { app } => env_file::install(self, app).await,
-            HelperRequest::RemoveAppData { app } => env_file::remove_app_data(self, app).await,
+            HelperRequest::RemoveAppData { app } => match build_log::remove(self, app).await {
+                Ok(()) => env_file::remove_app_data(self, app).await,
+                Err(failure) => Err(failure),
+            },
             HelperRequest::RunBuild { spec } => build::run(self, spec).await,
             HelperRequest::FetchGit { spec } => fetch::run(self, spec).await,
             HelperRequest::PublishSite {
@@ -468,6 +471,25 @@ impl<R: Runner> System<R> {
             }
             HelperRequest::InspectContainer { engine, name } => {
                 return manage::inspect(self, *engine, name)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::HostUsage => {
+                return usage::host(self)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::AppUsage { app } => {
+                return usage::app(self, app)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::ReadBuildLog {
+                app,
+                deployment,
+                offset,
+            } => {
+                return build_log::read(self, app, *deployment, *offset)
                     .await
                     .unwrap_or_else(|failure| failed(&failure));
             }

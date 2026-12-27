@@ -183,6 +183,42 @@ pub const MAX_LOG_MESSAGE_LEN: usize = 4 * 1024;
 /// the answer fits in one frame of [`HELPER_MAX_FRAME_LEN`].
 pub const MAX_LOG_ENTRIES_LEN: usize = 48 * 1024;
 
+/// The most bytes of a build log one [`HelperResponse::BuildLog`] carries.
+pub const BUILD_LOG_CHUNK: usize = 16 * 1024;
+
+/// What a host has and uses now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostUsage {
+    /// How many processors it has.
+    pub cpus: u32,
+    /// The load averages over 1, 5 and 15 minutes, in thousandths.
+    pub load_milli: [u32; 3],
+    /// Its memory, in bytes.
+    pub memory_total: u64,
+    /// The memory programs can still get, in bytes.
+    pub memory_available: u64,
+    /// The size of the file system apps are on, in bytes.
+    pub disk_total: u64,
+    /// The free space there, in bytes.
+    pub disk_free: u64,
+    /// How long it has been up, in seconds.
+    pub uptime_secs: u64,
+}
+
+/// What the instances of one app use now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppUsage {
+    /// How many instances are running.
+    pub instances: u32,
+    /// The memory they use, in bytes.
+    pub memory_bytes: u64,
+    /// The processor time they have used since they started, in
+    /// microseconds. Two readings give the share of a processor.
+    pub cpu_usec: u64,
+}
+
 /// The name of the systemd unit of one instance of an app, which the helper
 /// writes and `rakitrad` reads the status of. App names never contain `--`,
 /// so the name always splits back into the app and the port.
@@ -571,6 +607,22 @@ pub enum HelperRequest {
         /// Its name or ID.
         name: ResourceName,
     },
+    /// Reads what the host has and uses.
+    HostUsage,
+    /// Reads what the running instances of an app use.
+    AppUsage {
+        /// The app.
+        app: AppName,
+    },
+    /// Reads what the build of a deployment printed, from `offset`.
+    ReadBuildLog {
+        /// The app.
+        app: AppName,
+        /// The deployment that was built.
+        deployment: DeploymentId,
+        /// How many bytes of the log the caller has read.
+        offset: u64,
+    },
     /// Answers with what a container uses now, from `view` up.
     ContainerUsage {
         /// Whose.
@@ -707,6 +759,9 @@ impl HelperRequest {
             | Self::InstallEnvFile { .. }
             | Self::RemoveAppData { .. }
             | Self::ReadLogs { .. }
+            | Self::HostUsage
+            | Self::AppUsage { .. }
+            | Self::ReadBuildLog { .. }
             | Self::RemoveSite { .. }
             | Self::WriteContainerUnit { .. }
             | Self::PruneSites { .. }
@@ -1293,6 +1348,26 @@ pub enum HelperResponse {
     Registries {
         /// Those with a login.
         registries: Vec<RegistryHost>,
+    },
+    /// The answer to [`HelperRequest::HostUsage`].
+    HostUsage {
+        /// What the host has and uses.
+        host: HostUsage,
+    },
+    /// The answer to [`HelperRequest::AppUsage`].
+    AppUsage {
+        /// What the app's instances use; nothing when they cannot be
+        /// measured, as for Docker containers.
+        #[serde(deserialize_with = "Option::deserialize")]
+        usage: Option<AppUsage>,
+    },
+    /// The answer to [`HelperRequest::ReadBuildLog`].
+    BuildLog {
+        /// What the build printed from the offset asked for, at most
+        /// [`BUILD_LOG_CHUNK`] bytes of it. Empty when there is nothing more.
+        text: String,
+        /// Where to go on from.
+        next: u64,
     },
     /// The answer to [`HelperRequest::ContainerUsage`].
     Usage {

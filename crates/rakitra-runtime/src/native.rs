@@ -224,6 +224,9 @@ impl RuntimeDriver for NativeDriver {
             | HelperResponse::ServerManagement { .. }
             | HelperResponse::Inventory { .. }
             | HelperResponse::Inspected { .. }
+            | HelperResponse::HostUsage { .. }
+            | HelperResponse::AppUsage { .. }
+            | HelperResponse::BuildLog { .. }
             | HelperResponse::Usage { .. }
             | HelperResponse::ContainerLog { .. }
             | HelperResponse::Services { .. }

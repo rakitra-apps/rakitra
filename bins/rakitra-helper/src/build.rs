@@ -48,6 +48,7 @@ use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, BuildStep, HelperFailure,
 use tokio::time::Instant;
 
 use crate::app_dirs;
+use crate::build_log;
 use crate::runner::{CP, RunError, Runner, SYSTEMCTL, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name};
 use crate::unit::{SANDBOX, SYSTEM_PATH};
@@ -383,19 +384,25 @@ async fn run_within<R: Runner>(
         .into_iter()
         .chain(spec.steps.as_slice().iter().map(Stage::Step));
     let openrc = system.init == crate::manager::Init::OpenRc;
+    let log = build_log::start(system, &spec.app, spec.deployment).await?;
     for stage in stages {
+        let title = match stage {
+            Stage::Copy => "==> copying the source".to_owned(),
+            Stage::Step(step) => format!("==> {step:?}"),
+        };
+        build_log::note(&log, title).await;
         let left = time_left(total, start)?;
         let outcome = if openrc {
             let job = job(paths, spec, stage, cpus);
             let command = crate::job::prepare(system, &job, left).await?;
-            let outcome = system.runner.run(&command).await;
+            let outcome = system.runner.record(&command, &log).await;
             // Whatever the step started and left running goes with it.
             crate::job::kill(system, &spec.app).await?;
             outcome
         } else {
             system
                 .runner
-                .run(&command(paths, spec, stage, left, cpus))
+                .record(&command(paths, spec, stage, left, cpus), &log)
                 .await
         };
         if let Err(error) = outcome {

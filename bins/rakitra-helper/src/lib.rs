@@ -21,6 +21,7 @@ use tracing::{error, info, warn};
 
 mod app_dirs;
 mod build;
+mod build_log;
 mod connections;
 mod container_openrc;
 mod containers;
@@ -47,6 +48,7 @@ mod socket;
 mod subids;
 mod system;
 mod unit;
+mod usage;
 mod users;
 
 // The fuzzing entry points never ship. Fuzz builds keep debug assertions on;

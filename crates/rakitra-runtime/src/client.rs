@@ -104,6 +104,9 @@ impl HelperClient {
             | HelperResponse::ServerManagement { .. }
             | HelperResponse::Inventory { .. }
             | HelperResponse::Inspected { .. }
+            | HelperResponse::HostUsage { .. }
+            | HelperResponse::AppUsage { .. }
+            | HelperResponse::BuildLog { .. }
             | HelperResponse::Usage { .. }
             | HelperResponse::ContainerLog { .. }
             | HelperResponse::Services { .. }
@@ -128,6 +131,9 @@ impl HelperClient {
             | HelperResponse::ServerManagement { .. }
             | HelperResponse::Inventory { .. }
             | HelperResponse::Inspected { .. }
+            | HelperResponse::HostUsage { .. }
+            | HelperResponse::AppUsage { .. }
+            | HelperResponse::BuildLog { .. }
             | HelperResponse::Usage { .. }
             | HelperResponse::ContainerLog { .. }
             | HelperResponse::Services { .. }

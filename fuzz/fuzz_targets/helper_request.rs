@@ -34,6 +34,9 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::RemoveAppData { .. }
         | HelperRequest::RunBuild { .. }
         | HelperRequest::ReadLogs { .. }
+        | HelperRequest::HostUsage
+        | HelperRequest::AppUsage { .. }
+        | HelperRequest::ReadBuildLog { .. }
         | HelperRequest::PublishSite { .. }
         | HelperRequest::RemoveSite { .. }
         | HelperRequest::PruneSites { .. }

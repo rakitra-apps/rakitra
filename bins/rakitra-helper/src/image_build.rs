@@ -19,6 +19,7 @@ use rakitra_ipc::helper::{BUILD_TIME_LIMIT, HelperFailure, ImageBuild};
 use tracing::warn;
 
 use crate::build::{self, Slot};
+use crate::build_log;
 use crate::containers::{self, Podman};
 use crate::manager::Init;
 use crate::runner::{PODMAN, RunError, Runner, SYSTEMD_RUN, SystemCommand};
@@ -141,8 +142,10 @@ async fn run_within<R: Runner>(
             .await?
         }
     };
+    let log = build_log::start(system, app, deployment).await?;
+    build_log::note(&log, "==> podman build".to_owned()).await;
     let built = tokio::select! {
-        outcome = system.runner.run(&command) => outcome.map_err(|error| match error {
+        outcome = system.runner.record(&command, &log) => outcome.map_err(|error| match error {
             // Podman failed, or systemd stopped it at its limits.
             RunError::Exit(_) => Failure::new(
                 HelperFailure::BuildFailed,

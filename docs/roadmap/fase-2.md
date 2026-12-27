@@ -92,7 +92,7 @@ The containers, images, volumes and networks of the Docker and Podman of a serve
 The design is in [07-web-ui-design](../07-web-ui-design.md). The logo files it lists as an open item are needed before 4.3.
 
 - [x] **4.1** ✅ 🔒 📝 📦 SvelteKit with `adapter-static` in `web/`, assets embedded in `rakitrad` with a strict CSP, a TypeScript client generated from OpenAPI, the translation catalogue, and the web lint and axe gates. Checks the `rakitrad` binary size and RAM budgets.
-- [ ] **4.2** ⬜ 🔒 API the pages need and that does not exist yet: app status with CPU and RAM, server overview, and live build logs of a deployment.
+- [x] **4.2** ✅ 🔒 API the pages need and that does not exist yet: app status with CPU and RAM, server overview, and live build logs of a deployment.
 - [ ] **4.3** ⬜ 🔒 Shell (sidebar, pickers, command palette), login with TOTP, account, active sessions.
 - [ ] **4.4** ⬜ Server overview, projects and apps.
 - [ ] **4.5** ⬜ Deployments with live build logs, rollback, and app logs.
