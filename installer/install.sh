@@ -33,6 +33,9 @@
 # argument, so no process list shows it. --no-start lays the files out and
 # neither joins nor starts anything.
 #
+# --containers also installs rootless Podman, for apps that run in a
+# container; on Alpine it is refused. Docker is never installed.
+#
 # For tests and air-gapped hosts only (they change what is trusted, so set
 # them only as root and on purpose):
 #   RAKITRA_BASE_URL    where releases are (default: GitHub); needs --version
@@ -63,6 +66,7 @@ die() {
 version=''
 root=''
 start=''
+containers=''
 action=install
 address=''
 join_name=''
@@ -80,6 +84,10 @@ while [ $# -gt 0 ]; do
         [ $# -ge 2 ] || die "--root needs a directory"
         root=$2
         shift 2
+        ;;
+    --containers)
+        containers=--containers
+        shift
         ;;
     --no-start)
         start=--no-start
@@ -260,6 +268,7 @@ tar -xzf "$work/$name.tar.gz" -C "$work/release" --no-same-owner ||
 set -- --release "$work/release/$name" --init "$init"
 [ -z "$root" ] || set -- "$@" --root "$root"
 [ -z "$start" ] || set -- "$@" "$start"
+[ -z "$containers" ] || set -- "$@" "$containers"
 [ "$action" != join ] || set -- "$@" --role worker
 sh "$work/release/$name/packaging/install-files.sh" "$@"
 

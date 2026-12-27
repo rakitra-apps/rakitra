@@ -36,6 +36,16 @@ To pick a version, or to install without starting the services:
 curl -fsSL https://get.rakitra.app | sh -s -- --version 0.2.0 --no-start
 ```
 
+### Container apps (optional, Debian and Ubuntu)
+
+Native apps need no container engine. To run [container apps](../02-runtime.md), let the installer add rootless Podman (`podman`, `uidmap`, `slirp4netns` and `catatonit`):
+
+```sh
+curl -fsSL https://get.rakitra.app | sh -s -- --containers
+```
+
+It can be run again on a server that is already installed. Rakitra does not install Docker; to run apps with it ([ADR 0047](../adr/0047-docker.md)), install it yourself. Their images are still built by Podman, so `--containers` is needed too.
+
 > **Back up the master key.** The installer prints where the key is when it finishes. Without it, no stored secret can be opened on a new server. Copy it off the server, then delete any temporary copy if the installer asks you to.
 
 ## 2. Secure the server and create the first owner

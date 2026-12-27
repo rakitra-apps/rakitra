@@ -5,7 +5,7 @@
 # that first, and runs this on the verified, unpacked release.
 #
 #   install-files.sh [--release DIR] [--root DIR] [--init systemd|openrc]
-#                    [--role main|worker] [--no-start]
+#                    [--role main|worker] [--containers] [--no-start]
 #
 #   --release DIR  the unpacked release (default: the directory above this
 #                  script's own, which is how the release archive is laid out)
@@ -17,6 +17,8 @@
 #                  the target
 #   --role ROLE    main (default): rakitrad with its master key; worker: the
 #                  agent instead, no master key (ADR 0037)
+#   --containers   also install what container apps need: rootless Podman
+#                  and its helpers (ADR 0045). Debian and Ubuntu only
 #   --no-start     lay everything out but do not enable or start the services
 #
 # It can be run again: users, directories and the master key that exist are
@@ -36,6 +38,7 @@ root=''
 start=yes
 role=''
 init=''
+containers=no
 
 while [ $# -gt 0 ]; do
     case $1 in
@@ -67,6 +70,10 @@ while [ $# -gt 0 ]; do
         esac
         shift 2
         ;;
+    --containers)
+        containers=yes
+        shift
+        ;;
     --no-start)
         start=no
         shift
@@ -86,6 +93,8 @@ if [ -z "$init" ]; then
         die "this host runs neither systemd nor OpenRC"
     fi
 fi
+[ "$containers" = no ] || [ "$init" = systemd ] ||
+    die "container apps need systemd: --containers is not supported with OpenRC"
 
 libexec=$root/usr/local/libexec/rakitra
 bindir=$root/usr/local/bin
@@ -163,6 +172,16 @@ if [ -z "$root" ]; then
                         apt-get install -y --no-install-recommends $missing >/dev/null 2>&1; } ||
                     echo "warning: could not install $missing; install it before deploying apps" >&2
             fi
+        fi
+        # Asked for by name, so failing to install it stops here. Recommended
+        # packages are kept: Podman expects them.
+        if [ "$containers" = yes ]; then
+            command -v apt-get >/dev/null 2>&1 || die "--containers needs apt-get"
+            echo "installing podman uidmap slirp4netns catatonit"
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update >/dev/null 2>&1 || echo "warning: apt-get update failed" >&2
+            apt-get install -y podman uidmap slirp4netns catatonit >/dev/null 2>&1 ||
+                die "could not install Podman"
         fi
         # One host is one role: a main server does not become a worker by
         # running this again, because its database and keys would be left behind.
