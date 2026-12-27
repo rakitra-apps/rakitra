@@ -290,7 +290,7 @@ mod tests {
     use rakitra_ipc::helper::{ContainerRun, HelperRequest, HelperResponse};
 
     use super::*;
-    use crate::system::tests::{Fixture, app, port, user_line};
+    use crate::system::tests::{Fixture, app, port, tolerated, user_line};
 
     const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -433,5 +433,13 @@ mod tests {
 
         assert!(!fixture.system.paths.init_d.join("rakitra-ctr-web").exists());
         assert!(!fixture.system.paths.run_specs.join("ctr-web.json").exists());
+    }
+
+    #[tokio::test]
+    async fn a_unit_without_systemd_survives_no_failed_command() {
+        let survived =
+            tolerated(ready, || HelperRequest::WriteContainerUnit { spec: unit() }).await;
+
+        assert_eq!(survived, Vec::<String>::new());
     }
 }

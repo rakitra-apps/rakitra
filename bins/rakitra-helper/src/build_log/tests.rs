@@ -82,3 +82,44 @@ async fn only_the_newest_logs_of_an_app_are_kept_and_all_go_with_it() {
     remove(&fixture.system, &web()).await.unwrap();
     assert!(!dir.exists());
 }
+
+#[tokio::test]
+async fn a_log_that_cannot_be_made_or_read_says_so_and_a_note_goes_unwritten() {
+    let fixture = Fixture::new();
+    let deployment = DeploymentId::generate();
+    let dir = app_dir(&fixture.system, &web());
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    // A file where the app's directory goes.
+    std::fs::write(&dir, "").unwrap();
+
+    let path = start(&fixture.system, &web(), deployment).await;
+    let read = read(&fixture.system, &web(), deployment, 0).await;
+    note(&dir.join("x.log"), "lost".to_owned()).await;
+    prune(&dir);
+
+    assert!(path.is_err());
+    assert!(read.is_err());
+    assert_eq!(std::fs::read_to_string(&dir).unwrap(), "");
+}
+
+#[test]
+fn a_full_disk_stops_neither_the_program_nor_the_end_of_its_log() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let mut log = Writer {
+        file: full,
+        written: 0,
+        tail: std::collections::VecDeque::new(),
+        left_out: false,
+    };
+
+    log.append(b"first");
+    log.written = LOG_CAP;
+    log.append(b"last");
+    log.finish();
+
+    assert_eq!(log.written, LOG_CAP);
+    assert!(log.tail.is_empty());
+}

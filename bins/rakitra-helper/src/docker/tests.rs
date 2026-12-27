@@ -373,3 +373,51 @@ async fn a_release_on_docker_survives_only_the_failures_that_answer_a_question()
     assert_eq!(remove, Vec::<String>::new());
     assert_eq!(write, Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn a_server_without_systemd_runs_no_docker_apps() {
+    let mut fixture = ready();
+    fixture.system.init = Init::OpenRc;
+
+    let answer = fixture.ask(write_request(unit_spec())).await;
+
+    assert!(matches!(answer, HelperResponse::Failed { .. }));
+    assert_eq!(fixture.ran(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_network_is_made_once_and_limits_only_when_asked_for() {
+    let fixture = ready();
+    let mut spec = unit_spec();
+    spec.memory = None;
+    spec.cpu = None;
+    fixture.runner().print_next("network ls", "4f2a\n");
+
+    let answer = fixture.ask(write_request(spec)).await;
+
+    assert_eq!(answer, HelperResponse::Done);
+    let ran = fixture.ran();
+    assert!(!ran.iter().any(|line| line.contains("network create")));
+    let unit = std::fs::read_to_string(unit_file(&fixture)).unwrap();
+    assert!(!unit.contains("MemoryMax="), "{unit}");
+    assert!(!unit.contains("CPUQuota="), "{unit}");
+}
+
+#[tokio::test]
+async fn an_app_whose_docker_or_network_is_gone_loses_only_its_marker() {
+    for gone in [true, false] {
+        let fixture = ready();
+        mark(&fixture.system, &app()).await.unwrap();
+        if gone {
+            std::fs::remove_file(&fixture.system.paths.docker).unwrap();
+        }
+
+        remove_app(&fixture.system, &app()).await.unwrap();
+
+        assert!(!is_marked(&fixture.system, &app()));
+        assert!(!fixture.ran().iter().any(|line| line.contains("network rm")));
+    }
+    let fixture = ready();
+    std::fs::create_dir(marker(&fixture.system, &app())).unwrap();
+    assert!(remove_app(&fixture.system, &app()).await.is_err());
+}
