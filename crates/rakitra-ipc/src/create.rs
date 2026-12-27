@@ -478,6 +478,109 @@ mod tests {
     }
 
     #[test]
+    fn lists_and_texts_have_a_limit() {
+        let item = |n: usize| json!({"kind": "secret", "name": format!("s{n}")});
+        let items: Vec<_> = (0..=MAX_CONTAINER_ITEMS).map(item).collect();
+        let env: Vec<_> = (0..=MAX_ENV)
+            .map(|n| json!({"name": format!("A{n}"), "value": "v"}))
+            .collect();
+        let port = json!({"host": 80, "container": 80});
+        let volume = json!({"source": "data", "target": "/data"});
+        let text = "x".repeat(MAX_TEXT);
+        for (extra, why) in [
+            (json!({"items": items}), BadSpec::TooLarge),
+            (
+                json!({"items": [item(1), item(2), item(1)]}),
+                BadSpec::ItemTwice,
+            ),
+            (json!({"env": env}), BadSpec::TooLarge),
+            (
+                json!({"ports": vec![port.clone(); MAX_PORTS + 1]}),
+                BadSpec::TooLarge,
+            ),
+            (
+                json!({"volumes": vec![volume; MAX_VOLUMES + 1]}),
+                BadSpec::TooLarge,
+            ),
+            (
+                json!({"capabilities": vec!["NET_ADMIN"; MAX_CAPABILITIES + 1]}),
+                BadSpec::TooLarge,
+            ),
+            (
+                json!({"args": vec![text; MAX_SPEC_TEXT / MAX_TEXT + 1]}),
+                BadSpec::TooLarge,
+            ),
+            (json!({"capabilities": [""]}), BadSpec::Capability),
+            (
+                json!({"capabilities": ["A".repeat(33)]}),
+                BadSpec::Capability,
+            ),
+            (json!({"network": "ns"}), BadSpec::Network),
+            (
+                json!({"pod": "p", "ports": [port.clone()]}),
+                BadSpec::OwnNetworkInPod,
+            ),
+            (
+                json!({"pod": "p", "host_network": true}),
+                BadSpec::OwnNetworkInPod,
+            ),
+            (
+                json!({"host_network": true, "ports": [port]}),
+                BadSpec::OwnNetworkOnHost,
+            ),
+        ] {
+            assert_eq!(spec(extra.clone()).check(), Err(why), "{extra}");
+        }
+        assert_eq!(
+            spec(json!({"items": [item(1), item(2)], "pod": "p"})).check(),
+            Ok(())
+        );
+        assert_eq!(spec(json!({"host_network": true})).check(), Ok(()));
+    }
+
+    #[test]
+    fn what_reaches_the_host_takes_the_full_level() {
+        for extra in [
+            json!({"privileged": true}),
+            json!({"host_network": true}),
+            json!({"capabilities": ["NET_ADMIN"]}),
+            json!({"volumes": [{"source": "/srv/data", "target": "/data"}]}),
+            json!({"ports": [{"address": "0.0.0.0", "host": 80, "container": 80}]}),
+        ] {
+            assert!(spec(extra.clone()).reaches_host(), "{extra}");
+        }
+        assert!(!spec(json!({})).reaches_host());
+    }
+
+    #[test]
+    fn a_pod_is_checked_too() {
+        let pod = |extra: Value| -> PodSpec {
+            let mut all = json!({"name": "shop"});
+            let Value::Object(extra) = extra else {
+                panic!("not an object");
+            };
+            for (key, value) in extra {
+                all[key] = value;
+            }
+            serde_json::from_value(all).unwrap()
+        };
+        let port = json!({"host": 80, "container": 80});
+        assert_eq!(pod(json!({"network": "shop"})).check(), Ok(()));
+        assert_eq!(
+            pod(json!({"ports": vec![port; MAX_PORTS + 1]})).check(),
+            Err(BadSpec::TooLarge)
+        );
+        assert_eq!(
+            pod(json!({"network": "host"})).check(),
+            Err(BadSpec::Network)
+        );
+        assert!(!pod(json!({})).reaches_host());
+        assert!(
+            pod(json!({"ports": [{"address": "::", "host": 80, "container": 80}]})).reaches_host()
+        );
+    }
+
+    #[test]
     fn a_value_is_never_printed() {
         let spec = spec(json!({"env": [{"name": "TOKEN", "value": "hunter2"}]}));
         assert!(!format!("{spec:?}").contains("hunter2"));
