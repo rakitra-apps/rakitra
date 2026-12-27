@@ -152,12 +152,30 @@ text_type!(
     "a value of at most 4096 bytes without control characters"
 );
 
+text_type!(
+    /// The name of a variable of a service: an app env var name, or `PORT`
+    /// for the port of the app's container.
+    ServiceVarName,
+    ParseServiceVarNameError,
+    |text| text == "PORT" || text.parse::<EnvVarName>().is_ok(),
+    "PORT or the name of an env var an app may have"
+);
+
+impl ServiceVarName {
+    /// Whether it is a name [`EnvVarName::steers_container_engine`] refuses.
+    fn steers_container_engine(&self) -> bool {
+        self.as_str()
+            .parse::<EnvVarName>()
+            .is_ok_and(|name| name.steers_container_engine())
+    }
+}
+
 /// One variable of a service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceVar {
     /// Its name.
-    pub name: EnvVarName,
+    pub name: ServiceVarName,
     /// Its value, or `None` for the value the app has for this name.
     #[serde(deserialize_with = "Option::deserialize")]
     pub value: Option<PlainValue>,
@@ -391,6 +409,21 @@ mod tests {
             var.value = Some("/usr/bin".parse().unwrap());
         }
         assert!(Services::try_from(vec![steering]).is_ok());
+
+        // PORT alone is the port of the app's container.
+        let mut port = service("a");
+        port.env = vec![ServiceVar {
+            name: "PORT".parse().unwrap(),
+            value: None,
+        }];
+        assert!(Services::try_from(vec![port]).is_ok());
+        for name in ["", "RAKITRA_SECRET", "1A", "A=B"] {
+            assert_eq!(
+                name.parse::<ServiceVarName>(),
+                Err(ParseServiceVarNameError),
+                "{name}"
+            );
+        }
 
         let mut long = service("a");
         long.command = vec!["x".parse().unwrap(); MAX_SERVICE_ARGS + 1];

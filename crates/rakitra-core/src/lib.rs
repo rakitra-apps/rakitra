@@ -32,8 +32,9 @@ mod webhook;
 pub use command::{CommandArg, MAX_COMMAND_ARG_LEN, ParseCommandArgError};
 pub use compose::{
     MAX_MOUNTS, MAX_SERVICE_ARGS, MAX_SERVICE_VARS, MAX_SERVICES, Mount, MountPath,
-    ParseMountPathError, ParsePlainValueError, ParseServiceNameError, ParseVolumeNameError,
-    PlainValue, Service, ServiceName, ServiceVar, Services, ServicesError, VolumeName,
+    ParseMountPathError, ParsePlainValueError, ParseServiceNameError, ParseServiceVarNameError,
+    ParseVolumeNameError, PlainValue, Service, ServiceName, ServiceVar, ServiceVarName, Services,
+    ServicesError, VolumeName,
 };
 pub use connection::{
     ConnectionAddress, ConnectionPort, MAX_CONNECTIONS_PER_APP, ParseConnectionAddressError,
