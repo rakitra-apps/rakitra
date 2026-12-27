@@ -271,9 +271,18 @@ async fn try_renew(
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use rakitra_crypto::{KeyId, MasterKey, WorkerSecretKey};
+    use std::sync::Arc;
+
+    use axum::http::{HeaderMap, HeaderValue, Method};
+    use rakitra_auth::SessionToken;
+    use rakitra_db::{Clock, NewSession, Role, SignInProof};
     use rakitra_pki::WorkerRequest;
+    use secrecy::ExposeSecret;
 
     use super::*;
+    use crate::access::{Caller, Peer};
+    use crate::login::tests::hash;
+    use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
     const NOW: i64 = 4_000_000_000_000;
     const DAY_MS: i64 = 24 * 3600 * 1000;
@@ -521,6 +530,36 @@ mod tests {
         (server.name, issued.serial, request.key_pem.to_string())
     }
 
+    /// `ops`, signed in at `NOW` and in sudo mode.
+    async fn owner_in_sudo(w: &World) -> Caller {
+        let user = w
+            .database
+            .create_user(&actor(), &"ops".parse().unwrap(), Role::Owner, &hash())
+            .await
+            .unwrap();
+        let token = SessionToken::generate().unwrap();
+        let new = NewSession {
+            token: token.hash(),
+            at_unix_ms: NOW,
+            expires_at_unix_ms: NOW + ABSOLUTE_TIMEOUT_MS,
+            idle_timeout_ms: IDLE_TIMEOUT_MS,
+            sudo_until_unix_ms: Some(NOW + SUDO_WINDOW_MS),
+            user_agent: None,
+        };
+        w.database
+            .sign_in_with(&actor(), user.id, &hash(), SignInProof::Password, new)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        let value = format!("Bearer {}", token.to_text().expose_secret());
+        headers.insert("authorization", HeaderValue::from_str(&value).unwrap());
+        let clock: Clock = Arc::new(|| NOW);
+        Caller::of(&w.database, Peer::new(1000), &Method::PUT, &headers, &clock)
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn a_database_that_fails_at_any_step_fails_the_join_and_spends_nothing() {
         rakitra_testkit::log::init();
@@ -668,5 +707,22 @@ mod tests {
         w.database.remove_server(&actor(), server.id).await.unwrap();
         let again = w.database.remove_server(&actor(), server.id).await;
         assert!(again.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_database_that_fails_at_any_step_fails_adding_a_worker() {
+        rakitra_testkit::log::init();
+        // Every call in turn, until one run needs none failed.
+        for n in 0.. {
+            let w = world();
+            let caller = owner_in_sudo(&w).await;
+            let permit = caller.authorize(NOW).unwrap();
+            w.database.fail_call(n);
+            let added = add_worker(&w.database, &w.keyring, permit, "edge-1", NOW).await;
+            w.database.fail_call(u64::MAX);
+            if added.is_ok() {
+                break;
+            }
+        }
     }
 }

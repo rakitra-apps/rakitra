@@ -676,6 +676,22 @@ mod tests {
                 WorkloadError::EngineUnsupported,
                 "the container engine cannot do that",
             ),
+            (
+                WorkloadError::CapabilityInvalid,
+                "a capability is not one a container app may get",
+            ),
+            (
+                WorkloadError::NotContainerApp,
+                "the app does not run in a container",
+            ),
+            (
+                WorkloadError::ConnectionInvalid,
+                "a connection cannot reach that",
+            ),
+            (
+                WorkloadError::ConnectionLimit,
+                "there are as many connections as there may be",
+            ),
             (WorkloadError::NotFound, "there is no such thing"),
             (WorkloadError::NameTaken, "the name is taken"),
             (WorkloadError::InUse, "something still belongs to it"),
