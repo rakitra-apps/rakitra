@@ -37,6 +37,8 @@ rakitra-build.workspace = true
 rakitra-testkit.workspace = true
 # A server with a certificate of its own, for the `https://` transport.
 rcgen.workspace = true
+# A pseudo-terminal for the test that runs the real `rakitra tui`.
+rustix = { workspace = true, features = ["pty"] }
 
 [lints]
 workspace = true
