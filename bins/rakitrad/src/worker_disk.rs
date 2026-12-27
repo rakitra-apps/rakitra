@@ -1591,4 +1591,34 @@ mod tests {
             Some(HelperRequest::Registries)
         );
     }
+
+    #[tokio::test]
+    async fn a_deployment_with_no_source_is_not_planned() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+        let app = || "shop".to_owned();
+        let deployment = || "01890000-0000-7000-8000-000000000001".to_owned();
+
+        for request in [
+            DiskRequest::Plan {
+                app: app(),
+                deployment: deployment(),
+            },
+            DiskRequest::PlanImage {
+                app: app(),
+                deployment: deployment(),
+            },
+            DiskRequest::PlanCompose {
+                app: app(),
+                deployment: deployment(),
+            },
+        ] {
+            let shown = format!("{request:?}");
+            let outcome = Arc::clone(&disks).run_async(request).await;
+            assert!(
+                matches!(&outcome, DiskOutcome::Failed { reason } if reason.contains("source")),
+                "{shown}: {outcome:?}"
+            );
+        }
+    }
 }

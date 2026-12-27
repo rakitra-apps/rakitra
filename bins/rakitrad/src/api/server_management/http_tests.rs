@@ -1735,6 +1735,13 @@ async fn a_pod_or_image_that_does_not_fit_is_refused() {
         assert_eq!(answer.status, 400, "{body}: {answer:?}");
     }
     assert_eq!(rig.asked().len(), 0);
+
+    // Podman is the engine that has pods.
+    drop(rig);
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
+    let body = json!({"engine": "podman", "name": "web", "image": image, "pod": "group"});
+    let answer = rig.call("POST", "containers", Some(&body)).await;
+    assert!(answer.status < 300, "{answer:?}");
 }
 
 #[tokio::test]

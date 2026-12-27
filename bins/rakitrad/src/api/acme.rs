@@ -122,6 +122,11 @@ mod tests {
         let stored = app.database.acme_consent().await.unwrap().unwrap();
         assert_eq!(stored.ca, AcmeCa::Staging);
         assert_eq!(stored.email.as_deref(), Some("ops@example.com"));
+
+        let body = json!({"terms_agreed": true, "staging": false, "email": null});
+        assert_eq!(put(&app, &body).await, 204);
+        let stored = app.database.acme_consent().await.unwrap().unwrap();
+        assert_eq!(stored.ca, AcmeCa::Production);
     }
 
     #[tokio::test]
