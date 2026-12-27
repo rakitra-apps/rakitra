@@ -5,9 +5,12 @@
 //! tested against a plain directory; the check that the root really is a
 //! cgroup v2 mount is separate and only the real launch runs it.
 
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::os::unix::fs::chown;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::plan::{CGROUP_PARENT, Plan};
 
@@ -106,23 +109,105 @@ fn delegate(dir: &Path) -> Result<(), CgroupError> {
 ///
 /// A [`CgroupError`] when a controller is missing or a write fails.
 pub fn apply(root: &Path, plan: &Plan) -> Result<(), CgroupError> {
+    let name = plan.cgroup.file_name().unwrap_or_default();
+    join(root, name, plan.memory_max, &plan.cpu_max, plan.pids_max).map(|_| ())
+}
+
+/// Sets up `rakitra/<name>` under `root` with these limits, moves the calling
+/// process into it, and returns it.
+///
+/// # Errors
+///
+/// A [`CgroupError`] when a controller is missing or a write fails.
+pub fn join(
+    root: &Path,
+    name: &OsStr,
+    memory_max: Option<u64>,
+    cpu_max: &str,
+    pids_max: u32,
+) -> Result<PathBuf, CgroupError> {
     let parent = root.join(CGROUP_PARENT);
     make_dir(&parent)?;
     delegate(root)?;
     delegate(&parent)?;
-    let instance = parent.join(plan.cgroup.file_name().unwrap_or_default());
+    let instance = parent.join(name);
     make_dir(&instance)?;
-    let memory = plan
-        .memory_max
-        .map_or_else(|| "max".to_owned(), |bytes| bytes.to_string());
-    let pids = plan.pids_max.to_string();
+    let memory = memory_max.map_or_else(|| "max".to_owned(), |bytes| bytes.to_string());
+    let pids = pids_max.to_string();
     for (file, text) in [
         ("memory.max", memory.as_str()),
-        ("cpu.max", plan.cpu_max.as_str()),
+        ("cpu.max", cpu_max),
         ("pids.max", pids.as_str()),
         ("cgroup.procs", "0"),
     ] {
         write_control(&instance.join(file), text)?;
+    }
+    Ok(instance)
+}
+
+/// How many times a cgroup is tried to be removed, and how long between
+/// tries: the kernel kills its processes at once, but they leave only when
+/// they next run.
+const REMOVE_TRIES: u32 = 50;
+const REMOVE_WAIT: Duration = Duration::from_millis(100);
+
+/// Kills what an earlier run left in the cgroup `rakitra/<name>` and removes
+/// it with its children, so that processes can join it again. A cgroup with
+/// controllers enabled for its children accepts none itself.
+///
+/// # Errors
+///
+/// [`CgroupError::Io`] when it cannot be emptied or removed.
+pub fn reset(root: &Path, name: &OsStr) -> Result<(), CgroupError> {
+    let dir = root.join(CGROUP_PARENT).join(name);
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let kill = dir.join("cgroup.kill");
+    if kill.exists() {
+        write_control(&kill, "1")?;
+    }
+    let mut tries = REMOVE_TRIES;
+    loop {
+        match remove_tree(&dir) {
+            Ok(()) => return Ok(()),
+            Err(error) if tries == 0 => {
+                return Err(io_error(format!("removing {}", dir.display()))(error));
+            }
+            Err(_) => {
+                tries = tries.saturating_sub(1);
+                std::thread::sleep(REMOVE_WAIT);
+            }
+        }
+    }
+}
+
+/// Removes the cgroup `dir` after its children. Its control files go with it.
+fn remove_tree(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_tree(&entry.path())?;
+        }
+    }
+    fs::remove_dir(dir)
+}
+
+/// Lets the user `uid` make and fill cgroups under `dir`, as systemd's
+/// `Delegate=yes` does. The limits of `dir` stay root's.
+///
+/// # Errors
+///
+/// [`CgroupError::Io`] when an owner cannot be set.
+pub fn hand_over(dir: &Path, uid: u32, gid: u32) -> Result<(), CgroupError> {
+    for path in [
+        dir.to_owned(),
+        dir.join("cgroup.procs"),
+        dir.join("cgroup.subtree_control"),
+        dir.join("cgroup.threads"),
+    ] {
+        chown(&path, Some(uid), Some(gid))
+            .map_err(io_error(format!("handing over {}", path.display())))?;
     }
     Ok(())
 }
@@ -175,6 +260,31 @@ mod tests {
                 fs::write(dir.join(name), "").unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_left_cgroup_is_removed_with_its_children() {
+        let root = tempfile::tempdir().unwrap();
+        let cgroup = root.path().join("rakitra/web--20001");
+        fs::create_dir_all(cgroup.join("runtime/runtime")).unwrap();
+
+        reset(root.path(), OsStr::new("web--20001")).unwrap();
+
+        assert!(!cgroup.exists());
+        reset(root.path(), OsStr::new("web--20001")).unwrap();
+    }
+
+    #[test]
+    fn a_cgroup_is_handed_over_only_when_it_has_its_control_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let uid = rustix::process::getuid().as_raw();
+        let gid = rustix::process::getgid().as_raw();
+
+        assert!(hand_over(dir.path(), uid, gid).is_err());
+        for file in ["cgroup.procs", "cgroup.subtree_control", "cgroup.threads"] {
+            fs::write(dir.path().join(file), "").unwrap();
+        }
+        hand_over(dir.path(), uid, gid).unwrap();
     }
 
     #[test]

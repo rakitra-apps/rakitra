@@ -6,6 +6,9 @@
 //! the internet, never the server's loopback. It holds the build slot, and
 //! is stopped once the app's storage or the free space of the disk passes a
 //! limit: nothing else bounds what a `Dockerfile` writes.
+//!
+//! With `OpenRC` it runs in the app's build cgroup without the sandbox, and
+//! its output is not kept, as for a native build.
 
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -17,12 +20,16 @@ use tracing::warn;
 
 use crate::build::{self, Slot};
 use crate::containers::{self, Podman};
+use crate::manager::Init;
 use crate::runner::{PODMAN, RunError, Runner, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name};
-use crate::{docker, subids, users};
+use crate::{container_openrc, docker, subids, users};
 
 /// The most memory a build may use, as a native build (ADR 0012).
 const MEMORY_MAX: &str = "1G";
+
+/// [`MEMORY_MAX`] in bytes, for the build cgroup of `OpenRC`.
+const MEMORY_MAX_BYTES: u64 = 1 << 30;
 
 /// The most processes and threads a build may have, as a native build.
 const TASKS_MAX: u32 = 1024;
@@ -114,7 +121,26 @@ async fn run_within<R: Runner>(
         Some(service) => format!("localhost/rakitra/{app}/{service}:{deployment}"),
         None => format!("localhost/rakitra/{app}:{deployment}"),
     };
-    let command = command(&podman, app, major, &source, request, &tag);
+    let command = match system.init {
+        Init::Systemd => command(&podman, app, major, &source, request, &tag),
+        Init::OpenRc => {
+            container_openrc::task(
+                system,
+                app,
+                &podman.places,
+                build_args(
+                    &source,
+                    request,
+                    containers::network_flag(Init::OpenRc),
+                    &tag,
+                ),
+                MEMORY_MAX_BYTES,
+                TASKS_MAX,
+                BUILD_TIME_LIMIT,
+            )
+            .await?
+        }
+    };
     let built = tokio::select! {
         outcome = system.runner.run(&command) => outcome.map_err(|error| match error {
             // Podman failed, or systemd stopped it at its limits.
@@ -129,6 +155,7 @@ async fn run_within<R: Runner>(
             build::stop_builds(system, &slot).await.and(Err(failure))
         }
     };
+    podman.finish().await?;
     if let Err(failure) = built {
         // The next build removes them too, so a failure here only warns.
         if let Err(cleanup) = remove_leftovers(&podman).await {
@@ -268,19 +295,25 @@ fn command<R>(
         words.extend(places.podman_options());
         "--network=host"
     };
-    words.extend(
-        [
-            "build",
-            "--layers=false",
-            "--force-rm",
-            network,
-            "--cgroup-manager=cgroupfs",
-            "--tag",
-            tag,
-            "--file",
-        ]
-        .map(str::to_owned),
-    );
+    words.extend(build_args(source, request, network, tag));
+    SystemCommand::new(SYSTEMD_RUN, words).with_timeout(BUILD_TIME_LIMIT.saturating_add(GRACE))
+}
+
+/// The `podman build` of `source` as `tag`, on `network`.
+fn build_args(source: &Path, request: &ImageBuild, network: &str, tag: &str) -> Vec<String> {
+    let mut words: Vec<String> = [
+        "build",
+        "--layers=false",
+        "--force-rm",
+        network,
+        "--cgroup-manager=cgroupfs",
+        "--tag",
+        tag,
+        "--file",
+    ]
+    .iter()
+    .map(|word| (*word).to_owned())
+    .collect();
     words.push(
         source
             .join(request.dockerfile.as_str())
@@ -292,7 +325,7 @@ fn command<R>(
         |context| source.join(context.as_str()),
     );
     words.push(context.display().to_string());
-    SystemCommand::new(SYSTEMD_RUN, words).with_timeout(BUILD_TIME_LIMIT.saturating_add(GRACE))
+    words
 }
 
 /// Looks at the disk every `limits.every` until a limit is passed, then says

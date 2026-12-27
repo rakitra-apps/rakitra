@@ -36,15 +36,17 @@ To pick a version, or to install without starting the services:
 curl -fsSL https://get.rakitra.app | sh -s -- --version 0.2.0 --no-start
 ```
 
-### Container apps (optional, Debian and Ubuntu)
+### Container apps (optional)
 
-Native apps need no container engine. To run [container apps](../02-runtime.md), let the installer add rootless Podman (`podman`, `uidmap`, `slirp4netns` and `catatonit`):
+Native apps need no container engine. To run [container apps](../02-runtime.md), let the installer add rootless Podman (on Debian and Ubuntu: `podman`, `uidmap`, `slirp4netns` and `catatonit`; on Alpine: `podman`, `shadow-subids`, `shadow-uidmap`, `passt` and `catatonit`, plus the `tun` module):
 
 ```sh
 curl -fsSL https://get.rakitra.app | sh -s -- --containers
 ```
 
 It can be run again on a server that is already installed. A worker that runs container apps needs it too, together with `--role worker`. Rakitra does not install Docker; to run apps with it ([ADR 0047](../adr/0047-docker.md)), install it yourself. Their images are still built by Podman, so `--containers` is needed too.
+
+On Alpine a container app has less protection than on systemd. `OpenRC` has no unit sandbox, and rootless Podman cannot start under `no_new_privs`, so no Landlock or seccomp rule of Rakitra surrounds it: the boundary is the app's own user, the container's user namespace and the cgroup limits ([ADR 0045](../adr/0045-containers.md)). Docker is not supported on Alpine.
 
 > **Back up the master key.** The installer prints where the key is when it finishes. Without it, no stored secret can be opened on a new server. Copy it off the server, then delete any temporary copy if the installer asks you to.
 

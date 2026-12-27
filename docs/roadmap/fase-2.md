@@ -21,7 +21,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 
 | Milestone | Contents | Steps | Status |
 |---|---|---|---|
-| M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | 🔄 6/7 |
+| M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
 | M2 | Full authentication: RBAC, API tokens, passkeys | 4 | ⬜ 0/4 |
 | M3 | Managed databases and S3 backups | 7 | ⬜ 0/7 |
 | M4 | Basic web UI | 8 | ⬜ 0/8 |
@@ -46,10 +46,10 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 - [x] **1.4** ✅ 🔒 Dockerfile builds with rootless Podman as `rk-<app>`, with limits on memory, CPU, disk and time. `rakitra.toml` gets its container keys ([amendment 1.4](../adr/0045-container-runtime.md#amendment-14)). Measured by a spike on the four tier 1 distributions; the helper's build command runs in the system test before the release.
 - [x] **1.5** ✅ 🔒 Compose: a strict parser for the accepted subset (`saphyr-parser`), one Podman pod per instance, named volumes, and stop then start for an app with a volume ([ADR 0046](../adr/0046-compose.md)). Tests are written, not run; the helper's pod unit runs in the system test before the release.
 - [x] **1.6** ✅ 🔒 📝 The Docker driver: the helper runs the `docker` command from a typed spec ([ADR 0047](../adr/0047-docker.md)). The unit's design was measured by hand on Docker 29 and 20.10; the helper's code still has to run against a daemon before the release.
-- [ ] **1.7** 🟡 🔒 Containers on workers and on Alpine (OpenRC), and installer support.
+- [x] **1.7** ✅ 🔒 Containers on workers and on Alpine (OpenRC), and installer support.
   - [x] **1.7a** ✅ The installer adds the Podman packages with `--containers` (Debian and Ubuntu, systemd).
   - [x] **1.7b** ✅ 🔒 Container apps on workers ([amendment 1.7b](../adr/0045-container-runtime.md#amendment-17b)). Protocol version 10. Tests are written, not run; a system test with a worker is still to be written.
-  - [ ] **1.7c** ⬜ 🔒 Container mode on Alpine (OpenRC), and `--containers` there.
+  - [x] **1.7c** ✅ 🔒 Container mode on Alpine (OpenRC), and `--containers` there ([amendment 1.7c](../adr/0045-container-runtime.md#amendment-17c)). Tests are written, not run; the launcher and helper code has not run on an Alpine server.
 
 ## M2 · Full authentication
 

@@ -16,6 +16,7 @@ pub mod identity;
 pub mod mounts;
 pub mod passwd;
 pub mod plan;
+pub mod podman;
 pub mod spec;
 
 #[cfg(test)]
@@ -43,6 +44,10 @@ pub struct Options {
     pub check: bool,
     /// The file is a job (a build step or a clone), not an instance's spec.
     pub job: bool,
+    /// The file is a run of `podman` (ADR 0045).
+    pub podman: bool,
+    /// Run the stop commands of a `podman` spec.
+    pub stop: bool,
 }
 
 fn command() -> Command {
@@ -66,6 +71,20 @@ fn command() -> Command {
                 .long("job")
                 .action(ArgAction::SetTrue)
                 .help("The file is a build or clone job, not an instance's spec"),
+        )
+        .arg(
+            Arg::new("podman")
+                .long("podman")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("job")
+                .help("The file is a run of podman, without no_new_privs"),
+        )
+        .arg(
+            Arg::new("stop")
+                .long("stop")
+                .action(ArgAction::SetTrue)
+                .requires("podman")
+                .help("Run the stop commands of a podman spec"),
         )
         .arg(
             Arg::new("check")
@@ -95,6 +114,8 @@ where
         allow_degraded: matches.get_flag("allow-degraded"),
         check: matches.get_flag("check"),
         job: matches.get_flag("job"),
+        podman: matches.get_flag("podman"),
+        stop: matches.get_flag("stop"),
     })
 }
 
@@ -164,11 +185,24 @@ pub enum RunError {
     /// The app could not be started.
     #[error(transparent)]
     Exec(#[from] exec::ExecError),
+    /// `podman` could not be set up or failed.
+    #[error(transparent)]
+    Podman(#[from] podman::PodmanError),
 }
 
 /// Reads the spec and, unless only checking, launches the app. Returns only
 /// on failure: on success the process has become the app.
 fn run(options: &Options) -> Result<(), RunError> {
+    if options.podman {
+        let spec = spec::load_podman(&options.spec)?;
+        let user = plan::user_name(&spec.app);
+        info!(app = %spec.app, cgroup = %spec.cgroup.name(&spec.app), "podman spec accepted");
+        let account = passwd::lookup(Path::new(PASSWD), &user)?;
+        if options.check {
+            return Ok(());
+        }
+        return Ok(podman::run(&spec, &account, options.stop)?);
+    }
     if options.job {
         let job = spec::load_job(&options.spec)?;
         let plan = Plan::job(&job);
@@ -277,6 +311,8 @@ mod tests {
             allow_degraded: false,
             check: false,
             job: true,
+            podman: false,
+            stop: false,
         };
         assert!(matches!(
             run(&options),
@@ -291,6 +327,8 @@ mod tests {
             allow_degraded: true,
             check: false,
             job: false,
+            podman: false,
+            stop: false,
         };
 
         assert!(matches!(

@@ -106,10 +106,9 @@ if "$here/install-files.sh" --release "$release" --root "$scratch/badinit" --ini
     fail "an unknown init system was accepted"
 fi
 
-# OpenRC cannot run container apps yet, so it says so instead of going on.
-if "$here/install-files.sh" --release "$release" --root "$scratch/badinit" --init openrc --containers >/dev/null 2>&1; then
-    fail "--containers was accepted with OpenRC"
-fi
+# Container apps work with OpenRC too. With --root no package is installed.
+"$here/install-files.sh" --release "$release" --root "$scratch/alpine-containers" --init openrc --containers >/dev/null 2>&1 ||
+    fail "--containers was refused with OpenRC"
 
 # Running it again keeps the key.
 before=$(cksum <"$root/etc/rakitra/keys/master-1.key")

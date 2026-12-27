@@ -47,7 +47,7 @@ The init system is detected once, when the helper starts (`/run/systemd/system` 
 
 ## Containers
 
-Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md)): rootless Podman on every tier 1 distribution, so Podman 3.4 (Ubuntu 22.04) is the oldest supported version. Older systemd accepts fewer sandbox directives on a container unit, and Rakitra uses the strongest set each server accepts. Containers on Alpine need their own design, because `rakitra-run` sets `no_new_privs`.
+Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md)): rootless Podman on every tier 1 distribution, so Podman 3.4 (Ubuntu 22.04) is the oldest supported version. Older systemd accepts fewer sandbox directives on a container unit, and Rakitra uses the strongest set each server accepts. On Alpine, `rakitra-run` has a container mode without `no_new_privs`, so the host sandbox is weaker there, and Docker is not supported ([amendment 1.7c](adr/0045-container-runtime.md#amendment-17c)). `rakitra-run --podman` is the exception to the isolation described above.
 
 ## Minimum requirements
 

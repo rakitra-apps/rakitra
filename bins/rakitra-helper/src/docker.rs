@@ -256,11 +256,13 @@ pub(crate) async fn load<R: Runner>(
 ) -> Result<ImageDigest, Failure> {
     mark(system, app).await?;
     // No file in between: nothing running as the app can swap what is loaded.
-    let save = podman.command(
-        &["save", "--quiet", "--format=docker-archive", tag],
-        SAVE_MEMORY,
-        LOAD_TIME_LIMIT,
-    );
+    let save = podman
+        .command(
+            &["save", "--quiet", "--format=docker-archive", tag],
+            SAVE_MEMORY,
+            LOAD_TIME_LIMIT,
+        )
+        .await?;
     system
         .runner
         .pipe(

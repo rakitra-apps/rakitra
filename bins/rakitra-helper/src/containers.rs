@@ -12,6 +12,9 @@
 //!
 //! An image is pulled and removed in a transient unit of the app's user,
 //! with the build slot held, so no two of them run at once.
+//!
+//! With `OpenRC` there are no units: [`crate::container_openrc`] has what
+//! takes their place.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -25,7 +28,7 @@ use rakitra_core::{
     Services,
 };
 use rakitra_ipc::helper::{
-    ContainerRun, ContainerUnitSpec, HelperFailure, PULL_TIME_LIMIT, unit_name,
+    ContainerRun, ContainerUnitSpec, HelperFailure, PULL_TIME_LIMIT, log_pipe_name, unit_name,
 };
 
 use crate::app_dirs::{self, Ids};
@@ -34,7 +37,7 @@ use crate::manager::Init;
 use crate::runner::{Line, OutputLimits, PODMAN, Runner, SYSTEMCTL, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name, write_atomic};
 use crate::unit::{APP_LOG_FIELD, ENV_DIR, exec_word, reload, systemctl};
-use crate::{docker, subids, users};
+use crate::{container_openrc, docker, subids, users};
 
 /// The directory under `/run` that holds the runtime state of every
 /// container app.
@@ -147,15 +150,8 @@ impl Places {
     }
 }
 
-/// Refuses when the server cannot run containers: they need systemd and
-/// Podman.
+/// Refuses when the server cannot run containers: they need Podman.
 pub(crate) fn require_podman<R>(system: &System<R>) -> Result<(), Failure> {
-    if system.init != Init::Systemd {
-        return Err(Failure::new(
-            HelperFailure::NotInstalled,
-            "container apps need systemd",
-        ));
-    }
     if !system.paths.podman.is_file() {
         return Err(Failure::new(
             HelperFailure::NotInstalled,
@@ -244,6 +240,9 @@ pub(crate) async fn start_keeper<R: Runner>(
     app: &AppName,
     version: u32,
 ) -> Result<(), Failure> {
+    if system.init == Init::OpenRc {
+        return container_openrc::start_keeper(system, app).await;
+    }
     let dir = system.paths.units.clone();
     let name = keeper_unit_name(app);
     let text = render_keeper(app, &Places::of(system, app), version);
@@ -273,8 +272,8 @@ pub(crate) async fn remove_keeper<R: Runner>(
     system: &System<R>,
     app: &AppName,
 ) -> Result<(), Failure> {
-    if system.init != Init::Systemd {
-        return Ok(());
+    if system.init == Init::OpenRc {
+        return container_openrc::remove_keeper(system, app).await;
     }
     let name = keeper_unit_name(app);
     let path = system.paths.units.join(&name);
@@ -297,7 +296,7 @@ pub(crate) async fn remove_keeper<R: Runner>(
 
 /// The most processes and threads of an instance, `conmon` and the network
 /// helpers included.
-const INSTANCE_TASKS_MAX: u32 = 512;
+pub(crate) const INSTANCE_TASKS_MAX: u32 = 512;
 
 /// The most processes the container itself may have.
 const CONTAINER_PIDS: u32 = 128;
@@ -324,23 +323,57 @@ pub(crate) fn confinement(spec: &ContainerUnitSpec) -> Vec<String> {
     args
 }
 
+/// The network of a container without a way to the host's loopback:
+/// `slirp4netns` with systemd, `pasta` with `OpenRC`, where Alpine has no
+/// `slirp4netns`.
+pub(crate) const fn network_flag(init: Init) -> &'static str {
+    match init {
+        Init::Systemd => "--network=slirp4netns:allow_host_loopback=false",
+        Init::OpenRc => "--network=pasta:--no-map-gw",
+    }
+}
+
 /// The network of an instance: its own, with one port published on the
 /// host's loopback and no way to it.
-fn network(spec: &ContainerUnitSpec) -> [String; 2] {
+fn network(spec: &ContainerUnitSpec, init: Init) -> [String; 2] {
     [
-        "--network=slirp4netns:allow_host_loopback=false".to_owned(),
+        network_flag(init).to_owned(),
         format!("--publish=127.0.0.1:{}:{}", spec.port, spec.container_port),
     ]
 }
 
-/// The `podman run` arguments of one instance of one image.
-fn run_args(spec: &ContainerUnitSpec, image: &PinnedImage, places: &Places) -> Vec<String> {
+/// Where the output of a container goes: the journal with systemd, the pipe
+/// that `rakitra-run` copies into the app's log with `OpenRC`.
+fn log_args(spec: &ContainerUnitSpec, places: &Places, init: Init) -> Vec<String> {
+    match init {
+        Init::Systemd => vec!["--log-driver=journald".to_owned()],
+        Init::OpenRc => vec![
+            "--log-driver=k8s-file".to_owned(),
+            format!(
+                "--log-opt=path={}",
+                places.run.join(log_pipe_name(spec.port)).display()
+            ),
+        ],
+    }
+}
+
+/// The `podman run` arguments of one instance of one image. With `OpenRC`
+/// Podman restarts it itself, so it cannot remove it when it ends.
+fn run_args(
+    spec: &ContainerUnitSpec,
+    image: &PinnedImage,
+    places: &Places,
+    init: Init,
+) -> Vec<String> {
     let name = container_name(&spec.app, spec.port);
     let pid_file = places.run.join(format!("{}.pid", spec.port));
     let mut args = vec![
         "run".to_owned(),
         "--detach".to_owned(),
-        "--rm".to_owned(),
+        match init {
+            Init::Systemd => "--rm".to_owned(),
+            Init::OpenRc => "--restart=on-failure".to_owned(),
+        },
         "--replace".to_owned(),
         format!("--name={name}"),
         format!("--conmon-pidfile={}", pid_file.display()),
@@ -348,9 +381,9 @@ fn run_args(spec: &ContainerUnitSpec, image: &PinnedImage, places: &Places) -> V
         "--init".to_owned(),
         "--pull=never".to_owned(),
         "--cgroups=split".to_owned(),
-        "--log-driver=journald".to_owned(),
     ];
-    args.extend(network(spec));
+    args.extend(log_args(spec, places, init));
+    args.extend(network(spec, init));
     args.extend(confinement(spec));
     args.push(format!("--pids-limit={CONTAINER_PIDS}"));
     args.push(format!("--env=PORT={}", spec.container_port));
@@ -371,6 +404,7 @@ fn pod_args(
     spec: &ContainerUnitSpec,
     services: &Services<PinnedImage>,
     places: &Places,
+    init: Init,
 ) -> Vec<String> {
     let pod = container_name(&spec.app, spec.port);
     let pid_file = places.run.join(format!("{}.pid", spec.port));
@@ -383,7 +417,7 @@ fn pod_args(
         format!("--infra-name={pod}_infra"),
         format!("--infra-conmon-pidfile={}", pid_file.display()),
     ];
-    args.extend(network(spec));
+    args.extend(network(spec, init));
     args.extend(
         services
             .as_slice()
@@ -397,7 +431,12 @@ fn pod_args(
 ///
 /// The containers stay in the unit's own cgroup, which holds the limits:
 /// with a cgroup each, restarts fail on some systems (ADR 0046).
-fn service_args(spec: &ContainerUnitSpec, service: &Service<PinnedImage>) -> Vec<String> {
+fn service_args(
+    spec: &ContainerUnitSpec,
+    service: &Service<PinnedImage>,
+    places: &Places,
+    init: Init,
+) -> Vec<String> {
     let pod = container_name(&spec.app, spec.port);
     let mut args = vec![
         "create".to_owned(),
@@ -408,8 +447,8 @@ fn service_args(spec: &ContainerUnitSpec, service: &Service<PinnedImage>) -> Vec
         "--pull=never".to_owned(),
         "--cgroups=disabled".to_owned(),
         "--restart=on-failure".to_owned(),
-        "--log-driver=journald".to_owned(),
     ];
+    args.extend(log_args(spec, places, init));
     args.extend(confinement(spec));
     // A volume the image declares and the file does not name is gone with
     // the container, not left behind without a name.
@@ -443,6 +482,54 @@ struct Commands {
     start_seconds: u32,
 }
 
+/// The `podman` commands, each with whether it may fail, that start and that
+/// stop the instance `spec` describes on `OpenRC`.
+#[expect(
+    clippy::type_complexity,
+    reason = "two lists of arguments, used in one place"
+)]
+pub(crate) fn openrc_commands(
+    spec: &ContainerUnitSpec,
+    places: &Places,
+) -> (Vec<(Vec<String>, bool)>, Vec<(Vec<String>, bool)>) {
+    let init = Init::OpenRc;
+    let name = container_name(&spec.app, spec.port);
+    let words =
+        |words: &[&str]| -> Vec<String> { words.iter().map(|word| (*word).to_owned()).collect() };
+    match &spec.run {
+        ContainerRun::Image(image) => (
+            vec![(run_args(spec, image, places, init), false)],
+            vec![
+                (words(&["stop", "--ignore", "--time=10", &name]), true),
+                (words(&["rm", "--ignore", "--force", &name]), true),
+            ],
+        ),
+        ContainerRun::Services(services) => {
+            let remove = words(&["pod", "rm", "--ignore", "--force", &name]);
+            // A pod left behind, by a crash of the server, is removed first.
+            let mut start = vec![
+                (remove.clone(), true),
+                (pod_args(spec, services, places, init), false),
+            ];
+            start.extend(
+                services
+                    .as_slice()
+                    .iter()
+                    .map(|service| (service_args(spec, service, places, init), false)),
+            );
+            start.push((words(&["pod", "start", &name]), false));
+            let stop = vec![
+                (
+                    words(&["pod", "stop", "--ignore", "--time=10", &name]),
+                    true,
+                ),
+                (remove, true),
+            ];
+            (start, stop)
+        }
+    }
+}
+
 /// The commands of the instance `spec` describes.
 fn commands(spec: &ContainerUnitSpec, places: &Places) -> Commands {
     let name = container_name(&spec.app, spec.port);
@@ -462,7 +549,7 @@ fn commands(spec: &ContainerUnitSpec, places: &Places) -> Commands {
     match &spec.run {
         ContainerRun::Image(image) => Commands {
             before: String::new(),
-            start: podman(run_args(spec, image, places)),
+            start: podman(run_args(spec, image, places, Init::Systemd)),
             stop: words(&["stop", "--ignore", "--time=10", &name]),
             remove: words(&["rm", "--ignore", "--force", &name]),
             oom: "",
@@ -472,10 +559,10 @@ fn commands(spec: &ContainerUnitSpec, places: &Places) -> Commands {
             let remove = words(&["pod", "rm", "--ignore", "--force", &name]);
             // A pod left behind, by a crash of the server, is removed first.
             let mut before = format!("ExecStartPre=-{remove}\n");
-            let create = podman(pod_args(spec, services, places));
+            let create = podman(pod_args(spec, services, places, Init::Systemd));
             let _ = writeln!(before, "ExecStartPre={create}");
             for service in services.as_slice() {
-                let create = podman(service_args(spec, service));
+                let create = podman(service_args(spec, service, places, Init::Systemd));
                 let _ = writeln!(before, "ExecStartPre={create}");
             }
             Commands {
@@ -566,14 +653,26 @@ pub(crate) async fn write_unit<R: Runner>(
     }
     require_podman(system)?;
     app_dirs::prepare_private(system, app, user, STORAGE_DIR).await?;
-    let version = systemd_version(system).await?;
+    let version = version(system).await?;
     // The instance requires the keeper, which may not be there yet.
     start_keeper(system, app, version).await?;
+    if system.init == Init::OpenRc {
+        return container_openrc::write_instance(system, spec).await;
+    }
     let dir = system.paths.units.clone();
     let name = unit_name(app, spec.port);
     let text = render_instance(spec, &Places::of(system, app), version);
     blocking(move || write_atomic(&dir, &name, text.as_bytes(), 0o644)).await?;
     reload(system).await
+}
+
+/// The version of systemd, which shapes the sandbox of the units. `OpenRC`
+/// has neither.
+async fn version<R: Runner>(system: &System<R>) -> Result<u32, Failure> {
+    match system.init {
+        Init::Systemd => systemd_version(system).await,
+        Init::OpenRc => Ok(0),
+    }
 }
 
 /// Everything a run of the app's `podman` needs, once set up.
@@ -595,7 +694,7 @@ impl<'a, R: Runner> Podman<'a, R> {
     ) -> Result<Self, Failure> {
         build::stop_builds(system, slot).await?;
         app_dirs::prepare_private(system, app, user, STORAGE_DIR).await?;
-        let version = systemd_version(system).await?;
+        let version = version(system).await?;
         start_keeper(system, app, version).await?;
         Ok(Self {
             system,
@@ -605,10 +704,29 @@ impl<'a, R: Runner> Podman<'a, R> {
         })
     }
 
-    /// The `systemd-run` command that runs `podman` with `args` as the
-    /// app's user. It takes the name of the app's build unit, so
-    /// [`build::stop_builds`] stops one left behind.
-    pub(crate) fn command(&self, args: &[&str], memory: u64, limit: Duration) -> SystemCommand {
+    /// The command that runs `podman` with `args` as the app's user. It
+    /// takes the name of the app's build unit or cgroup, so
+    /// [`build::stop_builds`] stops one left behind. The caller calls
+    /// [`Self::finish`] once it ran.
+    pub(crate) async fn command(
+        &self,
+        args: &[&str],
+        memory: u64,
+        limit: Duration,
+    ) -> Result<SystemCommand, Failure> {
+        if self.system.init == Init::OpenRc {
+            let args = args.iter().map(|arg| (*arg).to_owned()).collect();
+            return container_openrc::task(
+                self.system,
+                self.app,
+                &self.places,
+                args,
+                memory,
+                container_openrc::SMALL_PIDS,
+                limit,
+            )
+            .await;
+        }
         let user = user_name(self.app);
         let mut words: Vec<String> = [
             "--quiet",
@@ -648,21 +766,29 @@ impl<'a, R: Runner> Podman<'a, R> {
         words.push(PODMAN.to_owned());
         words.extend(self.places.podman_options());
         words.extend(args.iter().map(|arg| (*arg).to_owned()));
-        SystemCommand::new(SYSTEMD_RUN, words).with_timeout(limit.saturating_add(GRACE))
+        Ok(SystemCommand::new(SYSTEMD_RUN, words).with_timeout(limit.saturating_add(GRACE)))
+    }
+
+    /// Kills what a run left behind. A transient unit does that by itself.
+    pub(crate) async fn finish(&self) -> Result<(), Failure> {
+        match self.system.init {
+            Init::Systemd => Ok(()),
+            Init::OpenRc => crate::job::kill(self.system, self.app).await,
+        }
     }
 
     pub(crate) async fn run(&self, args: &[&str], what: &str) -> Result<(), Failure> {
-        let command = self.command(args, SMALL_MEMORY, SMALL_TIME_LIMIT);
-        self.system
-            .runner
-            .run(&command)
-            .await
-            .map_err(|error| Failure::run(what, &error))
+        let command = self.command(args, SMALL_MEMORY, SMALL_TIME_LIMIT).await?;
+        let outcome = self.system.runner.run(&command).await;
+        self.finish().await?;
+        outcome.map_err(|error| Failure::run(what, &error))
     }
 
     pub(crate) async fn read(&self, args: &[&str], what: &str) -> Result<Vec<String>, Failure> {
-        let command = self.command(args, SMALL_MEMORY, SMALL_TIME_LIMIT);
-        output(self.system, &command, what).await
+        let command = self.command(args, SMALL_MEMORY, SMALL_TIME_LIMIT).await?;
+        let lines = output(self.system, &command, what).await;
+        self.finish().await?;
+        lines
     }
 }
 
@@ -685,16 +811,16 @@ pub(crate) async fn pull<R: Runner>(
     subids::allocate(system, app).await?;
     let slot = Slot::take(&system.building, &format!("pulling an image of app {app}"))?;
     let podman = Podman::set_up(system, app, user, &slot).await?;
-    let command = podman.command(
-        &["pull", "--quiet", image.as_str()],
-        memory.bytes(),
-        PULL_TIME_LIMIT,
-    );
-    system
-        .runner
-        .run(&command)
-        .await
-        .map_err(|error| Failure::run("podman pull", &error))?;
+    let command = podman
+        .command(
+            &["pull", "--quiet", image.as_str()],
+            memory.bytes(),
+            PULL_TIME_LIMIT,
+        )
+        .await?;
+    let outcome = system.runner.run(&command).await;
+    podman.finish().await?;
+    outcome.map_err(|error| Failure::run("podman pull", &error))?;
     // A reference by digest already says which image it is.
     if let Some((_, digest)) = image.as_str().split_once('@') {
         return parse_digest(digest);
@@ -979,7 +1105,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_podman_or_systemd_nothing_runs() {
+    async fn without_podman_nothing_runs() {
         let fixture = ready();
         std::fs::remove_file(&fixture.system.paths.podman).unwrap();
         for request in [pull_request("docker.io/library/nginx"), remove_request()] {
@@ -988,13 +1114,6 @@ mod tests {
                 failed(HelperFailure::NotInstalled)
             );
         }
-
-        let mut fixture = ready();
-        fixture.system.init = Init::OpenRc;
-        assert_eq!(
-            fixture.ask(pull_request("docker.io/library/nginx")).await,
-            failed(HelperFailure::NotInstalled)
-        );
         assert_eq!(fixture.ran(), Vec::<String>::new());
     }
 

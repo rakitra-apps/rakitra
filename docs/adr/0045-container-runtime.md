@@ -219,3 +219,32 @@ The channel's protocol version is 10. A worker of another version is refused, so
 
 No system test runs a container app on a worker yet; one is needed before the release.
 
+
+## Amendment 1.7c
+
+**Container apps on Alpine (OpenRC).** Accepted 2026-12-27.
+
+### What the spike found
+
+Alpine 3.25.0 with Podman 6.2.1, by hand:
+
+- Rootless Podman needs `podman`, `shadow-subids`, `shadow-uidmap`, `passt` and `catatonit`, cgroup v2 from the `cgroups` service and the `tun` module. There is no `slirp4netns`.
+- `podman run` in the foreground under `supervise-daemon` costs about 13.5 MB of anonymous memory per instance for the waiting client. Detached, with Podman restarting the container, it costs none.
+- A log driver that passes the output through to a file breaks images that open their output again, such as nginx. `k8s-file` writing into a FIFO works, with one `cat` of about 56 kB per instance that appends to the app's log.
+- A Compose pod, its restarts and `podman build` work with `--network=pasta:--no-map-gw`; the host's loopback stays unreachable from the container.
+
+### Decision
+
+`rakitra-run --podman <spec>` takes the place of the systemd unit. It reads a spec that only root can write, makes the instance's cgroup with its memory, CPU and process limits, hands that cgroup to the app's user, becomes that user and runs `podman`. It does **not** set `no_new_privs`, because `newuidmap` needs its set-user-ID bit. Its bounding set keeps `SETUID`, `SETGID`, `SYS_ADMIN` and `DAC_OVERRIDE`, which `newuidmap` and `newgidmap` need.
+
+The helper writes an OpenRC script per instance and one keeper script per app, which holds the user namespace of the app's containers. Containers run detached with `--restart=on-failure`. Pulls and builds run through the same launcher in the app's build cgroup, which the helper kills afterwards.
+
+### Consequences
+
+- **The host sandbox is weaker than on systemd.** There is no unit sandbox, no Landlock or seccomp rule of Rakitra and no `no_new_privs`. A process that escapes the container runs as `rk-<app>` on an otherwise ordinary system. The user namespace, the container's dropped capabilities and seccomp filter, and the cgroup limits remain.
+- Without `--rm`, a stopped container stays until the instance is stopped or started again.
+- The service status says that the instance was started, not that the container runs. The HTTP health check is what shows a container that keeps failing.
+- Lines in the app's log start with the time and stream that `k8s-file` writes. The output of a build is not kept, as for a native build on OpenRC.
+- Docker is not supported on OpenRC.
+
+The launcher and helper code of this amendment has not run on an Alpine server yet; the spike ran the `podman` commands by hand. A system test is needed before the release.

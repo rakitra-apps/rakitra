@@ -72,6 +72,12 @@ pub(crate) async fn kill_at(dir: std::path::PathBuf) -> Result<(), Failure> {
     blocking(move || kill_dir(&dir)).await
 }
 
+/// Whether `name` is a build cgroup. An instance of an app whose name starts
+/// with `build-` is not: its cgroup has `--`, which no app name has.
+fn is_build_cgroup(name: &str) -> bool {
+    name.starts_with("build-") && !name.contains("--")
+}
+
 /// Kills the build cgroups of every app.
 pub(crate) async fn kill_all<R: Runner>(system: &System<R>) -> Result<(), Failure> {
     let root = system.paths.cgroup.clone();
@@ -83,11 +89,7 @@ pub(crate) async fn kill_all<R: Runner>(system: &System<R>) -> Result<(), Failur
         };
         for entry in entries {
             let entry = entry.map_err(Failure::io_with("listing", &root))?;
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with("build-"))
-            {
+            if entry.file_name().to_str().is_some_and(is_build_cgroup) {
                 kill_dir(&entry.path())?;
             }
         }

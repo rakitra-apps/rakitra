@@ -644,6 +644,84 @@ pub struct JobSpec {
     pub pids: u32,
 }
 
+/// Where the runtime state of each container app lives, one directory per
+/// app.
+pub const CONTAINER_RUN_ROOT: &str = "/run/rakitra-containers";
+
+/// The named pipe in an app's runtime directory that the container logs of
+/// one instance are written to, on a host without systemd.
+#[must_use]
+pub fn log_pipe_name(port: AppPort) -> String {
+    format!("{port}.log.fifo")
+}
+
+/// Which cgroup under `rakitra/` a run of Podman belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum PodmanCgroup {
+    /// One instance of the app: `<app>--<port>`.
+    Instance(AppPort),
+    /// The app's pause process, which stays while instances run: `ctr-<app>`.
+    Keeper,
+    /// A pull, a build, or another short task: `build-<app>`.
+    Task,
+}
+
+impl PodmanCgroup {
+    /// The name of the cgroup of `app`, which is also the name of the spec
+    /// file without its `.json`.
+    #[must_use]
+    pub fn name(self, app: &AppName) -> String {
+        match self {
+            Self::Instance(port) => format!("{app}--{port}"),
+            Self::Keeper => format!("ctr-{app}"),
+            Self::Task => format!("build-{app}"),
+        }
+    }
+}
+
+/// One `podman` command of a [`PodmanSpec`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PodmanStep {
+    /// The arguments of `podman`, as they are.
+    pub args: Vec<String>,
+    /// Whether the next step runs even when this one failed.
+    pub ignore_failure: bool,
+}
+
+/// What `rakitra-run --podman` runs, on a host without systemd (ADR 0045).
+///
+/// The helper writes it, root-owned and closed to others, as
+/// `<cgroup name>.json`. The program is always `podman` and runs as
+/// `rk-<app>`, without `no_new_privs` so that rootless containers can map
+/// their users.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PodmanSpec {
+    /// The app whose user runs `podman`.
+    pub app: AppName,
+    /// The cgroup it runs in.
+    pub cgroup: PodmanCgroup,
+    /// `memory.max` of that cgroup.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub memory: Option<MemorySize>,
+    /// `cpu.max` as a percent of one CPU.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub cpu_percent: Option<u32>,
+    /// `pids.max` of that cgroup.
+    pub pids: u32,
+    /// `HOME` and working directory, an absolute path that exists.
+    pub home: String,
+    /// Whether the app's env file is read as root into the environment.
+    pub env_file: bool,
+    /// The commands that start it, run in order. The last one replaces the
+    /// launcher.
+    pub start: Vec<PodmanStep>,
+    /// The commands that stop it, for an instance.
+    pub stop: Vec<PodmanStep>,
+}
+
 /// Where the program an instance starts lives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -1706,5 +1784,36 @@ b""#,
             ContainerEnv::try_from(vec![name; MAX_CONTAINER_ENV + 1]),
             Err(ContainerEnvError::TooMany)
         );
+    }
+
+    fn podman_json(extra: &str) -> String {
+        format!(
+            r#"{{"app":"web","cgroup":{{"instance":20001}},"memory":null,"cpu_percent":null,"pids":512,"home":"/h","env_file":true,"start":[{{"args":["ps"],"ignore_failure":false}}],"stop":[]{extra}}}"#
+        )
+    }
+
+    #[test]
+    fn a_podman_spec_round_trips_and_refuses_what_it_does_not_know() {
+        let spec: PodmanSpec = serde_json::from_str(&podman_json("")).unwrap();
+        let again: PodmanSpec =
+            serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+
+        assert_eq!(spec, again);
+        assert!(serde_json::from_str::<PodmanSpec>(&podman_json(r#","program":"sh""#)).is_err());
+        let missing = podman_json("").replace(r#""memory":null,"#, "");
+        assert!(serde_json::from_str::<PodmanSpec>(&missing).is_err());
+        let low_port = podman_json("").replace("20001", "80");
+        assert!(serde_json::from_str::<PodmanSpec>(&low_port).is_err());
+    }
+
+    #[test]
+    fn a_podman_cgroup_is_named_after_its_use() {
+        let app: AppName = "web".parse().unwrap();
+        let port = AppPort::try_from(20001).unwrap();
+
+        assert_eq!(PodmanCgroup::Instance(port).name(&app), "web--20001");
+        assert_eq!(PodmanCgroup::Keeper.name(&app), "ctr-web");
+        assert_eq!(PodmanCgroup::Task.name(&app), "build-web");
+        assert_eq!(log_pipe_name(port), "20001.log.fifo");
     }
 }

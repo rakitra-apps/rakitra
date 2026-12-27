@@ -18,7 +18,7 @@
 #   --role ROLE    main (default): rakitrad with its master key; worker: the
 #                  agent instead, no master key (ADR 0037)
 #   --containers   also install what container apps need: rootless Podman
-#                  and its helpers (ADR 0045). Debian and Ubuntu only
+#                  and its helpers (ADR 0045)
 #   --no-start     lay everything out but do not enable or start the services
 #
 # It can be run again: users, directories and the master key that exist are
@@ -93,8 +93,6 @@ if [ -z "$init" ]; then
         die "this host runs neither systemd nor OpenRC"
     fi
 fi
-[ "$containers" = no ] || [ "$init" = systemd ] ||
-    die "container apps need systemd: --containers is not supported with OpenRC"
 
 libexec=$root/usr/local/libexec/rakitra
 bindir=$root/usr/local/bin
@@ -217,6 +215,16 @@ if [ -z "$root" ]; then
         if ! grep -q ' /sys/fs/cgroup cgroup2 ' /proc/mounts; then
             echo "  /etc/rc.conf now sets rc_cgroup_mode=\"unified\"; REBOOT this host once so that"
             echo "  apps can start (rakitra-run needs cgroup v2 at /sys/fs/cgroup)."
+        fi
+        # Podman and what a rootless container needs on Alpine: subordinate
+        # ids, pasta for its network, and catatonit for a Compose pod.
+        if [ "$containers" = yes ]; then
+            echo "installing podman shadow-subids shadow-uidmap passt catatonit"
+            apk add --no-cache podman shadow-subids shadow-uidmap passt catatonit >/dev/null ||
+                die "could not install Podman"
+            # pasta opens /dev/net/tun, which needs the module now and at boot.
+            grep -qx tun /etc/modules 2>/dev/null || echo tun >>/etc/modules
+            modprobe tun || echo "warning: cannot load the tun module; reboot before deploying" >&2
         fi
         if [ "$role" = worker ] && [ -e /etc/runlevels/default/rakitrad ]; then
             die "this host runs rakitrad (a main server) and cannot become a worker"

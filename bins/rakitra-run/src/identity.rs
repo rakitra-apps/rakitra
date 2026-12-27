@@ -73,9 +73,55 @@ pub fn drop_privileges(account: &Account) -> Result<(), IdentityError> {
     verify(uid)
 }
 
+/// What `newuidmap` and `newgidmap`, which are setuid, need to map a
+/// rootless container's users, as in the systemd sandbox of `podman`.
+const PODMAN_BOUNDING: CapabilitySet = CapabilitySet::SETUID
+    .union(CapabilitySet::SETGID)
+    .union(CapabilitySet::SYS_ADMIN)
+    .union(CapabilitySet::DAC_OVERRIDE);
+
+/// Becomes `account` to run rootless `podman` (ADR 0045). Unlike
+/// [`drop_privileges`] it leaves `no_new_privs` off, without which the user
+/// namespace could not be mapped, and keeps [`PODMAN_BOUNDING`] in the
+/// bounding set. The process itself has no capability left.
+///
+/// # Errors
+///
+/// An [`IdentityError`] for a failed call, or for anything left over.
+pub fn drop_to_podman_user(account: &Account) -> Result<(), IdentityError> {
+    let gid = Gid::from_raw(account.gid);
+    let uid = Uid::from_raw(account.uid);
+    let steps: [(&'static str, &dyn Fn() -> rustix::io::Result<()>); 5] = [
+        ("dropping a capability from the bounding set", &|| {
+            drop_bounding_except(PODMAN_BOUNDING)
+        }),
+        ("clearing supplementary groups", &|| {
+            thread::set_thread_groups(&[])
+        }),
+        ("setting the group", &|| {
+            thread::set_thread_res_gid(gid, gid, gid)
+        }),
+        ("setting the user", &|| {
+            thread::set_thread_res_uid(uid, uid, uid)
+        }),
+        ("clearing ambient capabilities", &|| {
+            thread::clear_ambient_capability_set()
+        }),
+    ];
+    for (what, step) in steps {
+        call(what, step())?;
+    }
+    verify(uid)
+}
+
 /// Empties the bounding set.
 fn drop_bounding() -> rustix::io::Result<()> {
-    for capability in CapabilitySet::all().iter() {
+    drop_bounding_except(CapabilitySet::empty())
+}
+
+/// Removes from the bounding set every capability not in `keep`.
+fn drop_bounding_except(keep: CapabilitySet) -> rustix::io::Result<()> {
+    for capability in CapabilitySet::all().difference(keep).iter() {
         // A capability the kernel does not know is an error here: skipped.
         if thread::capability_is_in_bounding_set(capability) == Ok(true) {
             thread::remove_capability_from_bounding_set(capability)?;

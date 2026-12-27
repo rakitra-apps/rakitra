@@ -222,6 +222,8 @@ Keep a copy of every key (not the `.cred` file, which opens only on that server)
 
 Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md)). **A container app has a weaker host sandbox than a native app.** Its unit cannot set `NoNewPrivileges`, so a process that escapes the container runs as `rk-<app>` and can still run set-user-ID programs on the host. What protects the host is the user namespace, the dropped capabilities and seccomp filter inside the container, and the unprivileged user.
 
+**On Alpine (OpenRC) the host sandbox is weaker still.** Rootless Podman cannot start under `no_new_privs`, and OpenRC has no unit sandbox, so no Landlock or seccomp rule of Rakitra surrounds a container app there. The user namespace, the confinement inside the container, the unprivileged user and the cgroup limits remain ([amendment 1.7c](adr/0045-container-runtime.md#amendment-17c)).
+
 An image built from a Dockerfile runs the `RUN` steps of the app's own source as `rk-<app>`, in the same sandbox, with the internet and without the host's loopback. The app's environment variables are never passed to the build.
 
 A Compose file is read by Rakitra, never by a Compose tool, and only a small subset is accepted: no host paths, no published ports, no privileges ([ADR 0046](adr/0046-compose.md)). The services of an app share a network. A value written in the file ends up in a unit file that local users can read, so secrets belong in the app's env vars.
