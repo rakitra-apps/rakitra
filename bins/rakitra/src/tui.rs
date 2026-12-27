@@ -30,11 +30,12 @@ use std::time::Duration;
 
 use rakitra_api::ErrorCode;
 use rakitra_client::{Client, Error};
-use ratatui::DefaultTerminal;
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEvent, KeyEventKind,
 };
 use ratatui::crossterm::execute;
+use ratatui::{DefaultTerminal, Terminal};
 
 use self::act::Action;
 use self::load::{load, measure};
@@ -122,17 +123,33 @@ fn waiting() -> io::Result<Option<Typed>> {
     Ok(None)
 }
 
+/// Where keys and pastes come from. `busy` says that a request is under
+/// way.
+trait Keys {
+    fn next(&mut self, busy: bool) -> io::Result<Option<Typed>>;
+}
+
+/// The keys of the terminal.
+struct Keyboard;
+
+impl Keys for Keyboard {
+    fn next(&mut self, _busy: bool) -> io::Result<Option<Typed>> {
+        waiting()
+    }
+}
+
 /// `work`, unless `Ctrl-C` is pressed first: `None` then. What else is
 /// typed meanwhile is kept in `typed`.
 async fn or_interrupted<T>(
     work: impl Future<Output = T>,
+    keys: &mut impl Keys,
     typed: &mut VecDeque<Typed>,
 ) -> io::Result<Option<T>> {
     let mut work = pin!(work);
     let mut interrupted = pin!(async {
         loop {
             tokio::time::sleep(TICK).await;
-            while let Some(input) = waiting()? {
+            while let Some(input) = keys.next(true)? {
                 if matches!(input, Typed::Key(key) if is_interrupt(key)) {
                     return Ok::<(), io::Error>(());
                 }
@@ -154,8 +171,30 @@ async fn or_interrupted<T>(
     .await
 }
 
+/// What the UI is drawn on.
+trait Draw {
+    fn draw(&mut self, state: &mut State, theme: Theme) -> io::Result<()>;
+}
+
+impl<B: Backend> Draw for Terminal<B>
+where
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    fn draw(&mut self, state: &mut State, theme: Theme) -> io::Result<()> {
+        Terminal::draw(self, |frame| view::draw(frame, state, theme))
+            .map(drop)
+            .map_err(io::Error::other)
+    }
+}
+
 /// Gives the terminal back when the UI ends, whatever way it ends.
 struct Screen(DefaultTerminal);
+
+impl Draw for Screen {
+    fn draw(&mut self, state: &mut State, theme: Theme) -> io::Result<()> {
+        Draw::draw(&mut self.0, state, theme)
+    }
+}
 
 impl Screen {
     fn open() -> io::Result<Self> {
@@ -243,25 +282,25 @@ async fn reauth(
 }
 
 /// Runs the UI until the person leaves it.
-async fn session(
+async fn session<S: Draw>(
     client: &mut Client,
     context: &Context,
     target: &Target,
     theme: Theme,
+    open: impl FnOnce() -> io::Result<S>,
+    keys: &mut impl Keys,
 ) -> Result<(), End> {
     let mut state = State::new(target.name.to_string());
     load(client, &mut state).await?;
-    let mut screen = Screen::open()?;
+    let mut screen = open()?;
     let mut typed = VecDeque::new();
     let mut next = None;
     loop {
-        screen
-            .0
-            .draw(|frame| view::draw(frame, &mut state, theme))?;
+        screen.draw(&mut state, theme)?;
         if next.is_none() {
             let input = match typed.pop_front() {
                 Some(input) => Some(input),
-                None => waiting()?,
+                None => keys.next(false)?,
             };
             match input {
                 Some(Typed::Paste(text)) => state.paste(&text),
@@ -315,7 +354,7 @@ async fn session(
                     .map(Job::Act)),
             }
         };
-        let Some(outcome) = or_interrupted(work, &mut typed).await? else {
+        let Some(outcome) = or_interrupted(work, keys, &mut typed).await? else {
             return Ok(());
         };
         next = outcome?;
@@ -349,10 +388,13 @@ pub(crate) fn tui(
         context,
         &target.remote.address,
         target.remote.token.clone(),
-        async |client| match session(client, context, &target, theme).await {
-            Ok(()) => Ok(Ok(())),
-            Err(End::Terminal(error)) => Ok(Err(error)),
-            Err(End::Api(error)) => Err(error),
+        async |client| {
+            let mut keys = Keyboard;
+            match session(client, context, &target, theme, Screen::open, &mut keys).await {
+                Ok(()) => Ok(Ok(())),
+                Err(End::Terminal(error)) => Ok(Err(error)),
+                Err(End::Api(error)) => Err(error),
+            }
         },
     )
     .map_err(|failure| call::signed_out(failure, &target))?
