@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::*;
 use crate::system::tests::Fixture;
+use crate::system::tests::tolerated;
 
 pub(super) fn ready(level: &str) -> Fixture {
     let fixture = Fixture::new();
@@ -1218,4 +1219,200 @@ async fn a_terminal_nobody_reads_is_ended_with_what_it_left_running() {
         *fixture.system.runner.signals.lock().unwrap(),
         ["kill", "kill"]
     );
+}
+
+#[tokio::test]
+async fn a_container_request_survives_only_the_failures_that_answer_a_question() {
+    let container = |state: &'static str| {
+        move || {
+            let fixture = full();
+            fixture
+                .system
+                .runner
+                .print_next("container inspect", plain(state));
+            fixture
+        }
+    };
+    let name = || "web".parse().unwrap();
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        (
+            "start",
+            tolerated(container("exited"), || {
+                request(ContainerAction::Start, ManagementLevel::Full)
+            })
+            .await,
+        ),
+        (
+            "stop",
+            tolerated(container("running"), || {
+                request(ContainerAction::Stop, ManagementLevel::Full)
+            })
+            .await,
+        ),
+        (
+            "usage",
+            tolerated(
+                || {
+                    let fixture = container("running")();
+                    fixture.system.runner.print_next(
+                        "stats",
+                        r#"[{"CPUPerc":"1%","MemUsage":"1MiB","PIDs":"1"}]"#,
+                    );
+                    fixture
+                },
+                || HelperRequest::ContainerUsage {
+                    engine: Engine::Docker,
+                    name: name(),
+                },
+            )
+            .await,
+        ),
+        (
+            "create",
+            tolerated(
+                || {
+                    let fixture = full();
+                    let runner = &fixture.system.runner;
+                    runner.print_next("container inspect", "");
+                    runner.print_next("container inspect", plain("created"));
+                    fixture
+                },
+                || create(spec(|_| {}), ManagementLevel::Full),
+            )
+            .await,
+        ),
+        (
+            "pod",
+            tolerated(
+                || {
+                    let fixture = full();
+                    fixture.system.runner.print_next("pod inspect", "");
+                    fixture
+                },
+                || create_pod(&json!({"name": "web"}), ManagementLevel::Full),
+            )
+            .await,
+        ),
+    ];
+    // A container that cannot be inspected is one that does not exist yet,
+    // and an image that cannot be inspected is pulled.
+    for (case, survived) in cases {
+        let expected: &[&str] = match case {
+            "create" => &["container inspect", "image inspect"],
+            _ => &[],
+        };
+        assert_eq!(survived, expected, "{case}");
+    }
+}
+
+/// Requests about what the server holds, each after the one command it has
+/// to read an answer from.
+fn server_requests() -> Vec<(&'static str, &'static str, String, HelperRequest)> {
+    let name = || "web".parse().unwrap();
+    let engine = Engine::Docker;
+    let nginx = || "docker.io/library/nginx:1".to_owned();
+    let image = json!([{"RepoTags": [nginx()], "Config": {"Labels": {}}}]).to_string();
+    vec![
+        (
+            "inspect",
+            "container inspect",
+            plain("running"),
+            HelperRequest::InspectContainer {
+                engine,
+                name: name(),
+            },
+        ),
+        (
+            "logs",
+            "container inspect",
+            plain("running"),
+            HelperRequest::ContainerLogs {
+                engine,
+                name: name(),
+                lines: 10,
+            },
+        ),
+        (
+            "remove image",
+            "image inspect",
+            image.clone(),
+            HelperRequest::RemoveServerImage {
+                engine,
+                image: nginx().try_into().unwrap(),
+            },
+        ),
+        (
+            "tag",
+            "image inspect",
+            image,
+            HelperRequest::TagServerImage {
+                engine,
+                source: nginx().try_into().unwrap(),
+                target: "docker.io/library/web:2".parse().unwrap(),
+            },
+        ),
+        (
+            "prune images",
+            "image ls",
+            String::new(),
+            HelperRequest::PruneServerImages { engine },
+        ),
+        (
+            "prune volumes",
+            "volume ls",
+            "data\n".to_owned(),
+            HelperRequest::PruneVolumes { engine },
+        ),
+        (
+            "prune networks",
+            "network ls",
+            "shop\n".to_owned(),
+            HelperRequest::PruneNetworks { engine },
+        ),
+        (
+            "services",
+            "list-unit-files",
+            "nginx.service enabled enabled\n".to_owned(),
+            HelperRequest::ListServices {
+                offset: 0,
+                ceiling: ManagementLevel::Full,
+            },
+        ),
+        (
+            "service",
+            "show",
+            "Id=nginx.service\nNames=nginx.service\nLoadState=loaded\n".to_owned(),
+            control("nginx", UnitAction::Restart, ManagementLevel::Full),
+        ),
+        (
+            "service logs",
+            "show",
+            "Id=nginx.service\nNames=nginx.service\nLoadState=loaded\n".to_owned(),
+            HelperRequest::ServiceLogs {
+                name: "nginx".parse().unwrap(),
+                lines: 10,
+                ceiling: ManagementLevel::Full,
+            },
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_server_request_survives_only_the_failures_that_answer_a_question() {
+    let inspected = |matching: &'static str, output: String| {
+        move || {
+            let fixture = full();
+            fixture.system.runner.print_next(matching, output.clone());
+            fixture
+        }
+    };
+    for (case, matching, output, request) in server_requests() {
+        let survived = tolerated(inspected(matching, output), || request.clone()).await;
+        // A network that cannot be inspected is left where it is.
+        let expected: &[&str] = match case {
+            "prune networks" => &["network inspect"],
+            _ => &[],
+        };
+        assert_eq!(survived, expected, "{case}");
+    }
 }

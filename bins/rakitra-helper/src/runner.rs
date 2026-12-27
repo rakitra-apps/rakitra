@@ -774,6 +774,12 @@ pub(crate) mod tests {
             self.failures.lock().unwrap().push((matching, code, skip));
         }
 
+        /// Makes the run after `skip` others fail, whatever it is, also when
+        /// other failures are waiting.
+        pub(crate) fn fail_nth(&self, skip: usize, code: Option<i32>) {
+            self.failures.lock().unwrap().insert(0, ("", code, skip));
+        }
+
         /// Makes the next run whose line contains `matching` never finish.
         pub(crate) fn hold_next(&self, matching: &'static str) {
             self.holds.lock().unwrap().push(matching);

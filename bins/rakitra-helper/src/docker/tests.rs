@@ -4,7 +4,7 @@ use rakitra_core::ContainerEngine;
 use rakitra_ipc::helper::{HelperRequest, HelperResponse, ImageKeep};
 
 use super::*;
-use crate::system::tests::{Fixture, app, user_line};
+use crate::system::tests::{Fixture, app, tolerated, user_line};
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -326,4 +326,50 @@ fn a_bridge_needs_a_hexadecimal_id_and_an_ipv4_gateway() {
     ] {
         assert_eq!(parse_bridge(line), None, "{line}");
     }
+}
+
+#[tokio::test]
+async fn a_release_on_docker_survives_only_the_failures_that_answer_a_question() {
+    let pull = tolerated(
+        || {
+            let fixture = ready();
+            fixture
+                .runner()
+                .fail_next("image inspect --format={{.Id}}", Some(1));
+            fixture
+                .runner()
+                .print_next("RepoDigests", format!("nginx@{DIGEST}\n"));
+            fixture
+        },
+        || pull_request("docker.io/library/nginx:1.27"),
+    )
+    .await;
+    let remove = tolerated(
+        || {
+            let fixture = ready();
+            fixture
+                .runner()
+                .print_next("image ls", format!("old {OTHER}\nnew {OTHER}\n"));
+            fixture
+        },
+        remove_request,
+    )
+    .await;
+    let write = tolerated(
+        || {
+            let fixture = ready();
+            fixture
+                .runner()
+                .print_next("network inspect", "0123456789abcdef0123 172.18.0.1\n");
+            fixture
+        },
+        || write_request(unit_spec()),
+    )
+    .await;
+
+    // An image that cannot be inspected is pulled, and a name that cannot be
+    // removed afterwards stays behind.
+    assert_eq!(pull, ["image inspect", "rmi docker.io/library/nginx:1.27"]);
+    assert_eq!(remove, Vec::<String>::new());
+    assert_eq!(write, Vec::<String>::new());
 }

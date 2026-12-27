@@ -720,6 +720,36 @@ pub(crate) mod tests {
         }
     }
 
+    /// Asks `request` once for each command it runs, with that command failing,
+    /// and tells after which of those failures the answer was still not a
+    /// refusal.
+    pub(crate) async fn tolerated(
+        prepare: impl Fn() -> Fixture,
+        request: impl Fn() -> HelperRequest,
+    ) -> Vec<String> {
+        let mut tolerated = Vec::new();
+        for after in 0..60 {
+            let fixture = prepare();
+            fixture.system.runner.fail_nth(after, Some(1));
+            let answer = fixture.ask(request()).await;
+            let lines = fixture.system.runner.lines();
+            let Some(failed) = lines.get(after) else {
+                assert!(after > 0, "nothing ran: {answer:?}");
+                return tolerated;
+            };
+            if !matches!(answer, HelperResponse::Failed { .. }) {
+                let words: Vec<&str> = failed
+                    .split_whitespace()
+                    .skip(1)
+                    .filter(|word| !word.starts_with('-'))
+                    .take(2)
+                    .collect();
+                tolerated.push(words.join(" "));
+            }
+        }
+        panic!("the request never stops running commands");
+    }
+
     /// A helper whose places are in a temporary directory and whose system
     /// programs are faked.
     pub(crate) struct Fixture {
