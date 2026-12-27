@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 
 use rakitra_core::ManagementState;
+use rakitra_ipc::ContainerSpec;
 use rakitra_ipc::helper::HelperRequest;
 use serde_json::json;
 
@@ -352,4 +353,148 @@ fn times_are_read_with_their_offset() {
     ] {
         assert_eq!(microseconds(text), micros, "{text}");
     }
+}
+
+fn spec(change: impl FnOnce(&mut ContainerSpec)) -> ContainerSpec {
+    let mut spec: ContainerSpec = serde_json::from_value(json!({
+        "name": "web",
+        "image": "docker.io/library/nginx:1.27",
+    }))
+    .unwrap();
+    change(&mut spec);
+    spec
+}
+
+fn create(spec: ContainerSpec, ceiling: ManagementLevel) -> HelperRequest {
+    HelperRequest::CreateContainer {
+        engine: Engine::Docker,
+        spec: Box::new(spec),
+        ceiling,
+    }
+}
+
+/// Answers the creation of `spec`, where `docker` first knows no container
+/// of the name and then inspects the new one as `made`.
+async fn make(fixture: &Fixture, spec: ContainerSpec, made: String) -> HelperResponse {
+    let runner = &fixture.system.runner;
+    runner.fail_next("container inspect", Some(1));
+    runner.print_next("container inspect", "");
+    runner.print_next("container inspect", made);
+    fixture.ask(create(spec, ManagementLevel::Full)).await
+}
+
+fn created() -> HelperResponse {
+    HelperResponse::Created {
+        id: "abc123".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_container_is_created_and_started_without_values_on_argv() {
+    let fixture = ready("manage\n");
+    let spec = spec(|spec| {
+        spec.env = vec![rakitra_ipc::EnvPair {
+            name: "TOKEN".parse().unwrap(),
+            value: "hunter2".to_owned().into(),
+        }];
+        spec.ports = serde_json::from_value(json!([{"host": 8080, "container": 80}])).unwrap();
+        spec.args = vec!["--debug".to_owned()];
+    });
+    assert_eq!(make(&fixture, spec, plain("created")).await, created());
+    assert!(ran(&fixture, "--publish=127.0.0.1:8080:80/tcp"));
+    assert!(ran(&fixture, "--security-opt=no-new-privileges"));
+    assert!(ran(
+        &fixture,
+        "--env=TOKEN docker.io/library/nginx:1.27 --debug"
+    ));
+    assert!(ran(&fixture, "start abc123"));
+    assert!(!ran(&fixture, "hunter2"));
+    assert!(!format!("{:?}", fixture.system.runner.lines()).contains("hunter2"));
+}
+
+#[tokio::test]
+async fn what_reaches_the_host_is_created_only_at_full() {
+    let changes: [fn(&mut ContainerSpec); 5] = [
+        |spec| spec.privileged = true,
+        |spec| spec.host_network = true,
+        |spec| spec.capabilities = vec!["NET_ADMIN".to_owned()],
+        |spec| {
+            spec.volumes =
+                serde_json::from_value(json!([{"source": "/etc", "target": "/etc"}])).unwrap();
+        },
+        |spec| {
+            spec.ports = serde_json::from_value(
+                json!([{"address": "0.0.0.0", "host": 80, "container": 80}]),
+            )
+            .unwrap();
+        },
+    ];
+    for change in changes {
+        let fixture = ready("manage\n");
+        let answer = fixture
+            .ask(create(spec(change), ManagementLevel::Full))
+            .await;
+        assert_eq!(answer, refused(HelperFailure::ReachesHost));
+        assert!(fixture.system.runner.lines().is_empty());
+        // The public panel never acts at full.
+        let fixture = full();
+        let answer = fixture
+            .ask(create(spec(change), ManagementLevel::Manage))
+            .await;
+        assert_eq!(answer, refused(HelperFailure::ReachesHost));
+        assert_eq!(
+            make(&full(), spec(change), plain("created")).await,
+            created()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_name_of_rakitra_is_not_taken_or_joined() {
+    let changes: [fn(&mut ContainerSpec); 3] = [
+        |spec| spec.name = "rakitra-web".parse().unwrap(),
+        |spec| spec.network = Some("rakitra-web".parse().unwrap()),
+        |spec| {
+            spec.volumes =
+                serde_json::from_value(json!([{"source": "rakitra-web", "target": "/data"}]))
+                    .unwrap();
+        },
+    ];
+    for change in changes {
+        let fixture = full();
+        let answer = fixture
+            .ask(create(spec(change), ManagementLevel::Full))
+            .await;
+        assert_eq!(answer, refused(HelperFailure::Protected));
+        assert!(fixture.system.runner.lines().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn what_turns_out_to_reach_the_host_is_removed_again() {
+    let fixture = ready("manage\n");
+    let made = inspected(
+        "/web",
+        "created",
+        &json!({"NetworkMode": "host"}),
+        &json!({}),
+    );
+    let answer = make(&fixture, spec(|_| {}), made).await;
+    assert_eq!(answer, refused(HelperFailure::ReachesHost));
+    assert!(ran(&fixture, "rm --force abc123"));
+    assert!(!ran(&fixture, "start abc123"));
+}
+
+#[tokio::test]
+async fn a_taken_name_is_refused() {
+    let fixture = ready("manage\n");
+    fixture
+        .system
+        .runner
+        .print_next("container inspect", plain("exited"));
+    let answer = fixture
+        .ask(create(spec(|_| {}), ManagementLevel::Full))
+        .await;
+    assert_eq!(answer, refused(HelperFailure::InUse));
+    assert!(!ran(&fixture, " create --name="));
 }

@@ -105,7 +105,8 @@ impl HelperClient {
             | HelperResponse::Inventory { .. }
             | HelperResponse::Inspected { .. }
             | HelperResponse::Usage { .. }
-            | HelperResponse::ContainerLog { .. } => Err(RuntimeError::UnexpectedAnswer),
+            | HelperResponse::ContainerLog { .. }
+            | HelperResponse::Created { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 
@@ -123,7 +124,8 @@ impl HelperClient {
             | HelperResponse::Inventory { .. }
             | HelperResponse::Inspected { .. }
             | HelperResponse::Usage { .. }
-            | HelperResponse::ContainerLog { .. } => Err(RuntimeError::UnexpectedAnswer),
+            | HelperResponse::ContainerLog { .. }
+            | HelperResponse::Created { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 }

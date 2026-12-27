@@ -106,7 +106,9 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | POST | `/v1/projects` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/projects/{id}/environments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/servers` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/containers` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | POST | `/v1/servers/{id}/containers/{engine}/{name}/actions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| POST | `/v1/servers/{id}/pods` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | POST | `/v1/servers/{id}/pods/{name}/actions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/session` | ok | ok | ok | ok | ok | ok | ok | ok |
 | POST | `/v1/session/reauth` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |

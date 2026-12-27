@@ -5765,6 +5765,115 @@
         ]
       }
     },
+    "/v1/servers/{id}/containers": {
+      "post": {
+        "summary": "Creates a container and starts it, from `manage` up. Needs sudo mode",
+        "operationId": "create_server_container",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewServerContainer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedResource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The spec is not one that can be made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level does not allow it, the name is taken or kept by Rakitra, or it reaches the host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/servers/{id}/containers/{engine}/{name}": {
       "get": {
         "summary": "The chosen fields of a container, from `view` up",
@@ -6623,6 +6732,115 @@
           },
           "409": {
             "description": "The level asked for is above the current one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server's helper could not be asked, or its worker is away",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/servers/{id}/pods": {
+      "post": {
+        "summary": "Creates a pod of Podman, from `manage` up. Needs sudo mode",
+        "operationId": "create_server_pod",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewServerPod"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedResource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The spec is not one that can be made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No server has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The level does not allow it, the name is taken or kept by Rakitra, or it reaches the host",
             "content": {
               "application/json": {
                 "schema": {
@@ -8285,6 +8503,20 @@
         },
         "additionalProperties": false
       },
+      "CreatedResource": {
+        "type": "object",
+        "description": "A container or pod that was made.",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The ID the engine gave it."
+          }
+        },
+        "additionalProperties": false
+      },
       "CurrentSession": {
         "type": "object",
         "description": "The answer of `GET /v1/session`.",
@@ -9426,6 +9658,85 @@
         },
         "additionalProperties": false
       },
+      "NewContainerEnv": {
+        "type": "object",
+        "description": "One environment variable of a new container.",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "value": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "Its value, which may be a secret."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewContainerPort": {
+        "type": "object",
+        "description": "A port of the server that leads into a new container or pod.",
+        "required": [
+          "host",
+          "container"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address it listens on; `127.0.0.1` when absent. Any other takes\nthe `full` level."
+          },
+          "container": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port in the container.",
+            "minimum": 0
+          },
+          "host": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port of the server.",
+            "minimum": 0
+          },
+          "protocol": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`tcp` (the default) or `udp`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewContainerVolume": {
+        "type": "object",
+        "description": "Something mounted into a new container.",
+        "required": [
+          "source",
+          "target"
+        ],
+        "properties": {
+          "read_only": {
+            "type": "boolean",
+            "description": "Whether the container may only read it."
+          },
+          "source": {
+            "type": "string",
+            "description": "A volume's name, or an absolute path of the server, which takes the\n`full` level."
+          },
+          "target": {
+            "type": "string",
+            "description": "The absolute path in the container."
+          }
+        },
+        "additionalProperties": false
+      },
       "NewDeploymentRequest": {
         "oneOf": [
           {
@@ -9576,6 +9887,131 @@
           "name": {
             "type": "string",
             "description": "Its name: at most 63 characters."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewServerContainer": {
+        "type": "object",
+        "description": "The body of `POST /v1/servers/{id}/containers`.",
+        "required": [
+          "engine",
+          "name",
+          "image"
+        ],
+        "properties": {
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The arguments after the image. A secret goes in `env`."
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Added capabilities, such as `NET_ADMIN`. Take the `full` level."
+          },
+          "engine": {
+            "type": "string",
+            "description": "`docker` or `podman`."
+          },
+          "env": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NewContainerEnv"
+            },
+            "description": "Its environment variables."
+          },
+          "host_network": {
+            "type": "boolean",
+            "description": "The network of the server. Takes the `full` level."
+          },
+          "image": {
+            "type": "string",
+            "description": "The image with its registry, such as `docker.io/library/nginx:1.27`."
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The most memory it may use, in MiB.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "network": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The network it joins."
+          },
+          "pod": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The pod of Podman it is part of."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NewContainerPort"
+            },
+            "description": "Its published ports."
+          },
+          "privileged": {
+            "type": "boolean",
+            "description": "Every right of the host. Takes the `full` level."
+          },
+          "restart": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`no` (the default), `on_failure`, `unless_stopped` or `always`."
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NewContainerVolume"
+            },
+            "description": "What it mounts."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewServerPod": {
+        "type": "object",
+        "description": "The body of `POST /v1/servers/{id}/pods`.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "network": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The network it joins."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NewContainerPort"
+            },
+            "description": "The published ports of its containers."
           }
         },
         "additionalProperties": false

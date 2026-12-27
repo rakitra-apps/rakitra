@@ -97,10 +97,10 @@ use rakitra_api::{
     PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PASSWORD_PATH,
     PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH,
     SERVER_CONTAINER_ACTIONS_PATH, SERVER_CONTAINER_LOGS_PATH, SERVER_CONTAINER_PATH,
-    SERVER_CONTAINER_USAGE_PATH, SERVER_INVENTORY_PATH, SERVER_MANAGEMENT_PATH, SERVER_PATH,
-    SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
-    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
-    VERSION_PATH, VersionInfo,
+    SERVER_CONTAINER_USAGE_PATH, SERVER_CONTAINERS_PATH, SERVER_INVENTORY_PATH,
+    SERVER_MANAGEMENT_PATH, SERVER_PATH, SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH,
+    SERVER_PODS_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH,
+    USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -369,6 +369,11 @@ fn workload_routes() -> Router<App> {
             get(server_management::level).put(server_management::lower),
         )
         .route(SERVER_INVENTORY_PATH, get(server_management::inventory))
+        .route(
+            SERVER_CONTAINERS_PATH,
+            post(server_management::create_container),
+        )
+        .route(SERVER_PODS_PATH, post(server_management::create_pod))
         .route(
             SERVER_CONTAINER_PATH,
             get(server_management::container).delete(server_management::remove_container),

@@ -20,8 +20,9 @@ use rakitra_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ActionTarget, ContainerAction, ContainerDetail, ContainerLogLine, ContainerUsage, Engine,
-    InventoryItem, InventorySource, Limits, ResourceKind, ResourceName,
+    ActionTarget, ContainerAction, ContainerDetail, ContainerLogLine, ContainerSpec,
+    ContainerUsage, Engine, InventoryItem, InventorySource, Limits, PodSpec, ResourceKind,
+    ResourceName,
 };
 
 pub use crate::build::{
@@ -413,6 +414,23 @@ pub enum HelperRequest {
         /// never acts at `full`.
         ceiling: ManagementLevel,
     },
+    /// Creates a container and starts it, from the `manage` level up. What
+    /// reaches the host takes `full`.
+    CreateContainer {
+        /// With which engine.
+        engine: Engine,
+        /// What to make it from.
+        spec: Box<ContainerSpec>,
+        /// The highest level the caller's way in allows.
+        ceiling: ManagementLevel,
+    },
+    /// Creates a pod of Podman, from the `manage` level up.
+    CreatePod {
+        /// What to make it from.
+        spec: Box<PodSpec>,
+        /// The highest level the caller's way in allows.
+        ceiling: ManagementLevel,
+    },
     /// Answers with the chosen fields of a container, from `view` up.
     InspectContainer {
         /// Whose.
@@ -447,7 +465,9 @@ impl HelperRequest {
             Self::RunBuild { .. } | Self::BuildImage { .. } => build_answer_limits(),
             Self::FetchGit { .. } => fetch_answer_limits(),
             Self::PublishSite { .. } => site_answer_limits(),
-            Self::PullImage { .. } | Self::RemoveImages { .. } => image_answer_limits(),
+            Self::PullImage { .. } | Self::RemoveImages { .. } | Self::CreateContainer { .. } => {
+                image_answer_limits()
+            }
             Self::Ping
             | Self::Version
             | Self::ApplyFirewall { .. }
@@ -457,6 +477,7 @@ impl HelperRequest {
             | Self::LowerServerManagement { .. }
             | Self::Inventory { .. }
             | Self::ContainerAction { .. }
+            | Self::CreatePod { .. }
             | Self::InspectContainer { .. }
             | Self::ContainerUsage { .. }
             | Self::ContainerLogs { .. }
@@ -1015,6 +1036,11 @@ pub enum HelperResponse {
         /// Where the next page starts, when there is one.
         #[serde(deserialize_with = "Option::deserialize")]
         next: Option<u32>,
+    },
+    /// The container or pod was made.
+    Created {
+        /// The ID the engine gave it.
+        id: String,
     },
     /// The answer to [`HelperRequest::InspectContainer`].
     Inspected {

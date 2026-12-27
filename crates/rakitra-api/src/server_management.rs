@@ -11,7 +11,7 @@ use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::openapi::{PathsBuilder, Required};
 
 use super::workloads::{CHANGE_FORBIDDEN, read};
-use super::{NO_SESSION, error, json_response, operation, with_body};
+use super::{NO_SESSION, Secret, error, json_response, operation, with_body};
 
 /// `GET`: the level of a server ([`ManagementInfo`]). `PUT`: lower it
 /// ([`ManagementRequest`]).
@@ -39,6 +39,120 @@ pub const SERVER_POD_PATH: &str = "/v1/servers/{id}/pods/{name}";
 
 /// `POST`: start, stop or restart a pod ([`ContainerActionRequest`]).
 pub const SERVER_POD_ACTIONS_PATH: &str = "/v1/servers/{id}/pods/{name}/actions";
+
+/// `POST`: create a container and start it ([`NewServerContainer`]).
+pub const SERVER_CONTAINERS_PATH: &str = "/v1/servers/{id}/containers";
+
+/// `POST`: create a pod of Podman ([`NewServerPod`]).
+pub const SERVER_PODS_PATH: &str = "/v1/servers/{id}/pods";
+
+/// One environment variable of a new container.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewContainerEnv {
+    /// Its name.
+    pub name: String,
+    /// Its value, which may be a secret.
+    pub value: Secret,
+}
+
+/// A port of the server that leads into a new container or pod.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewContainerPort {
+    /// The address it listens on; `127.0.0.1` when absent. Any other takes
+    /// the `full` level.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// The port of the server.
+    pub host: u16,
+    /// The port in the container.
+    pub container: u16,
+    /// `tcp` (the default) or `udp`.
+    #[serde(default)]
+    pub protocol: Option<String>,
+}
+
+/// Something mounted into a new container.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewContainerVolume {
+    /// A volume's name, or an absolute path of the server, which takes the
+    /// `full` level.
+    pub source: String,
+    /// The absolute path in the container.
+    pub target: String,
+    /// Whether the container may only read it.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// The body of `POST /v1/servers/{id}/containers`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewServerContainer {
+    /// `docker` or `podman`.
+    pub engine: String,
+    /// Its name.
+    pub name: String,
+    /// The image with its registry, such as `docker.io/library/nginx:1.27`.
+    pub image: String,
+    /// The arguments after the image. A secret goes in `env`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Its environment variables.
+    #[serde(default)]
+    pub env: Vec<NewContainerEnv>,
+    /// Its published ports.
+    #[serde(default)]
+    pub ports: Vec<NewContainerPort>,
+    /// What it mounts.
+    #[serde(default)]
+    pub volumes: Vec<NewContainerVolume>,
+    /// The network it joins.
+    #[serde(default)]
+    pub network: Option<String>,
+    /// The pod of Podman it is part of.
+    #[serde(default)]
+    pub pod: Option<String>,
+    /// `no` (the default), `on_failure`, `unless_stopped` or `always`.
+    #[serde(default)]
+    pub restart: Option<String>,
+    /// The most memory it may use, in MiB.
+    #[serde(default)]
+    pub memory_mib: Option<u32>,
+    /// Every right of the host. Takes the `full` level.
+    #[serde(default)]
+    pub privileged: bool,
+    /// Added capabilities, such as `NET_ADMIN`. Take the `full` level.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// The network of the server. Takes the `full` level.
+    #[serde(default)]
+    pub host_network: bool,
+}
+
+/// The body of `POST /v1/servers/{id}/pods`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewServerPod {
+    /// Its name.
+    pub name: String,
+    /// The published ports of its containers.
+    #[serde(default)]
+    pub ports: Vec<NewContainerPort>,
+    /// The network it joins.
+    #[serde(default)]
+    pub network: Option<String>,
+}
+
+/// A container or pod that was made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreatedResource {
+    /// The ID the engine gave it.
+    pub id: String,
+}
 
 /// What to do with a container or a pod.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -399,7 +513,57 @@ fn add_container_paths(paths: PathsBuilder) -> PathsBuilder {
             "ContainerActionRequest",
         )
     };
+    let create = |id, summary, schema| {
+        with_body(
+            parameters(
+                operation(
+                    id,
+                    summary,
+                    server_errors(
+                        Responses::builder()
+                            .response("201", json_response("Made", "CreatedResource"))
+                            .response("400", error("The spec is not one that can be made"))
+                            .response("401", error(NO_SESSION))
+                            .response("403", error(CHANGE_FORBIDDEN)),
+                        "The level does not allow it, the name is taken or kept \
+                         by Rakitra, or it reaches the host",
+                    ),
+                ),
+                &[],
+                &[],
+            ),
+            schema,
+        )
+    };
     paths
+        .path(
+            SERVER_CONTAINERS_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Post,
+                    create(
+                        "create_server_container",
+                        "Creates a container and starts it, from `manage` up. \
+                         Needs sudo mode",
+                        "NewServerContainer",
+                    ),
+                )
+                .build(),
+        )
+        .path(
+            SERVER_PODS_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Post,
+                    create(
+                        "create_server_pod",
+                        "Creates a pod of Podman, from `manage` up. Needs sudo \
+                         mode",
+                        "NewServerPod",
+                    ),
+                )
+                .build(),
+        )
         .path(
             SERVER_CONTAINER_PATH,
             PathItemBuilder::new()

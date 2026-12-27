@@ -5,6 +5,8 @@
 //! with, so what was checked is what runs. What cannot be read counts as
 //! refused.
 
+mod create;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -594,6 +596,8 @@ struct Stats {
     #[serde(alias = "PIDs", default)]
     pids: Value,
 }
+
+pub(crate) use create::{create_container, create_pod};
 
 /// Answers with what a container uses now.
 pub(crate) async fn usage<R: Runner>(

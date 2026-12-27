@@ -10,15 +10,16 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use rakitra_api::{
     ContainerActionName, ContainerActionRequest, ContainerInfo, ContainerLogEntry, ContainerLogs,
-    ContainerUsageInfo, ErrorCode, InventoryEntry, InventoryList, ManagementInfo,
-    ManagementLevelName, ManagementRequest,
+    ContainerUsageInfo, CreatedResource, ErrorCode, InventoryEntry, InventoryList, ManagementInfo,
+    ManagementLevelName, ManagementRequest, NewContainerPort, NewServerContainer, NewServerPod,
 };
 use rakitra_core::{ManagementLevel, ServerId};
 use rakitra_db::{Actor, Server, ServerRole};
-use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
+use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse, IMAGE_ANSWER_TIMEOUT};
 use rakitra_ipc::{
-    ActionTarget, ContainerAction, ContainerDetail, Engine, InventoryItem, InventorySource,
-    MAX_CONTAINER_LOG_LINES, ResourceKind, ResourceName,
+    ActionTarget, ContainerAction, ContainerDetail, ContainerSpec, Engine, EnvPair, EnvValue,
+    InventoryItem, InventorySource, MAX_CONTAINER_LOG_LINES, PodSpec, PortMapping, PortProtocol,
+    ResourceKind, ResourceName, RestartChoice, VolumeMount,
 };
 use rakitra_runtime::RuntimeError;
 use tracing::error;
@@ -38,10 +39,20 @@ async fn ask(
     server: &Server,
     request: HelperRequest,
 ) -> Result<HelperResponse, ErrorCode> {
+    ask_within(app, server, request, WORKER_TIMEOUT).await
+}
+
+/// [`ask`], waiting `timeout` for a worker.
+async fn ask_within(
+    app: &App,
+    server: &Server,
+    request: HelperRequest,
+    timeout: Duration,
+) -> Result<HelperResponse, ErrorCode> {
     let answer = match server.role {
         ServerRole::Worker => app
             .deploys
-            .ask_worker(&server.name, request, WORKER_TIMEOUT)
+            .ask_worker(&server.name, request, timeout)
             .await
             .map_err(|cause| RuntimeError::Remote(cause.to_string())),
         _ => app.helper.ask(request).await,
@@ -465,6 +476,200 @@ const fn verb(action: ContainerAction) -> &'static str {
     }
 }
 
+fn port(found: &NewContainerPort) -> Option<PortMapping> {
+    let address = match &found.address {
+        Some(text) => Some(text.parse().ok()?),
+        None => None,
+    };
+    let protocol = match found.protocol.as_deref() {
+        None | Some("tcp") => PortProtocol::Tcp,
+        Some("udp") => PortProtocol::Udp,
+        Some(_) => return None,
+    };
+    Some(PortMapping {
+        address,
+        host: found.host.try_into().ok()?,
+        container: found.container.try_into().ok()?,
+        protocol,
+    })
+}
+
+fn name_of(text: Option<String>) -> Option<Option<ResourceName>> {
+    match text {
+        Some(text) => ResourceName::try_from(text).ok().map(Some),
+        None => Some(None),
+    }
+}
+
+/// The spec a request asks for, when it is one that can be made.
+fn container_spec(new: NewServerContainer) -> Option<(Engine, ContainerSpec)> {
+    let engine = match new.engine.as_str() {
+        "docker" => Engine::Docker,
+        "podman" => Engine::Podman,
+        _ => return None,
+    };
+    let restart = match new.restart.as_deref() {
+        None | Some("no") => RestartChoice::No,
+        Some("on_failure") => RestartChoice::OnFailure,
+        Some("unless_stopped") => RestartChoice::UnlessStopped,
+        Some("always") => RestartChoice::Always,
+        Some(_) => return None,
+    };
+    let env = new
+        .env
+        .into_iter()
+        .map(|pair| {
+            Some(EnvPair {
+                name: pair.name.parse().ok()?,
+                value: EnvValue::from(pair.value.expose()),
+            })
+        })
+        .collect::<Option<_>>()?;
+    let pod = name_of(new.pod)?;
+    if pod.is_some() && engine != Engine::Podman {
+        return None;
+    }
+    let spec = ContainerSpec {
+        name: ResourceName::try_from(new.name).ok()?,
+        image: new.image.parse().ok()?,
+        args: new.args,
+        env,
+        ports: new.ports.iter().map(port).collect::<Option<_>>()?,
+        volumes: new
+            .volumes
+            .into_iter()
+            .map(|volume| VolumeMount {
+                source: volume.source,
+                target: volume.target,
+                read_only: volume.read_only,
+            })
+            .collect(),
+        network: name_of(new.network)?,
+        pod,
+        restart,
+        memory_mib: new.memory_mib,
+        privileged: new.privileged,
+        capabilities: new.capabilities,
+        host_network: new.host_network,
+    };
+    spec.check().ok()?;
+    Some((engine, spec))
+}
+
+fn pod_spec(new: NewServerPod) -> Option<PodSpec> {
+    let spec = PodSpec {
+        name: ResourceName::try_from(new.name).ok()?,
+        ports: new.ports.iter().map(port).collect::<Option<_>>()?,
+        network: name_of(new.network)?,
+    };
+    spec.check().ok()?;
+    Some(spec)
+}
+
+/// The highest level a way in allows: the public panel never acts at `full`.
+fn ceiling(on_panel: bool) -> ManagementLevel {
+    if on_panel {
+        ManagementLevel::Manage
+    } else {
+        ManagementLevel::Full
+    }
+}
+
+fn engine_word(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Docker => "docker",
+        Engine::Podman => "podman",
+    }
+}
+
+/// Sends a create request and audits how it ended.
+async fn create(
+    app: &App,
+    actor: &Actor,
+    server: &Server,
+    request: HelperRequest,
+    (kind, engine, name): (&str, Engine, &ResourceName),
+) -> Response {
+    let made = match ask_within(app, server, request, IMAGE_ANSWER_TIMEOUT).await {
+        Ok(HelperResponse::Created { id }) => Ok(CreatedResource { id }),
+        Ok(_) => Err(ErrorCode::Internal),
+        Err(code) => Err(code),
+    };
+    let outcome = match &made {
+        Ok(_) => "done",
+        Err(ErrorCode::Conflict | ErrorCode::NotFound) => "refused",
+        Err(_) => "failed",
+    };
+    let engine = engine_word(engine);
+    let target = format!("{} {engine} {name} {outcome}", server.name);
+    let record = format!("server.{kind}.create");
+    // The change is made already; a failed record is logged, not undone.
+    if let Err(cause) = app
+        .database
+        .record_host_change(actor, &record, &target)
+        .await
+    {
+        error!(error = %cause, "recording a creation failed");
+    }
+    match made {
+        Ok(made) => answer(StatusCode::CREATED, &made),
+        Err(code) => failure(code),
+    }
+}
+
+/// `POST /v1/servers/{id}/containers`.
+pub(super) async fn create_container(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::ManageResources);
+    let uri = request.uri().clone();
+    let server = match server(&app, &uri).await {
+        Ok(server) => server,
+        Err(code) => return failure(code),
+    };
+    let new = body!(request, NewServerContainer);
+    let Some((engine, spec)) = container_spec(new) else {
+        return failure(ErrorCode::BadRequest);
+    };
+    let name = spec.name.clone();
+    let request = HelperRequest::CreateContainer {
+        engine,
+        spec: Box::new(spec),
+        ceiling: ceiling(caller.on_panel_socket()),
+    };
+    let what = ("container", engine, &name);
+    create(&app, permit.actor(), &server, request, what).await
+}
+
+/// `POST /v1/servers/{id}/pods`.
+pub(super) async fn create_pod(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::ManageResources);
+    let uri = request.uri().clone();
+    let server = match server(&app, &uri).await {
+        Ok(server) => server,
+        Err(code) => return failure(code),
+    };
+    let new = body!(request, NewServerPod);
+    let Some(spec) = pod_spec(new) else {
+        return failure(ErrorCode::BadRequest);
+    };
+    let name = spec.name.clone();
+    let request = HelperRequest::CreatePod {
+        spec: Box::new(spec),
+        ceiling: ceiling(caller.on_panel_socket()),
+    };
+    let what = ("pod", Engine::Podman, &name);
+    create(&app, permit.actor(), &server, request, what).await
+}
+
 /// Has the helper act on a container or a pod and records it, also when it
 /// was refused or failed (ADR 0048).
 async fn act(
@@ -475,12 +680,7 @@ async fn act(
     (engine, target, name): (Engine, ActionTarget, ResourceName),
     action: ContainerAction,
 ) -> Response {
-    // The public panel never acts at `full`.
-    let ceiling = if on_panel {
-        ManagementLevel::Manage
-    } else {
-        ManagementLevel::Full
-    };
+    let ceiling = ceiling(on_panel);
     let request = HelperRequest::ContainerAction {
         engine,
         target,
@@ -502,10 +702,7 @@ async fn act(
         ActionTarget::Container => "container",
         ActionTarget::Pod => "pod",
     };
-    let engine = match engine {
-        Engine::Docker => "docker",
-        Engine::Podman => "podman",
-    };
+    let engine = engine_word(engine);
     let target = format!("{} {engine} {name} {outcome}", server.name);
     let record = format!("server.{kind}.{}", verb(action));
     // The change is made already; a failed record is logged, not undone.
@@ -686,5 +883,28 @@ mod tests {
             assert_eq!(inventory_query(Some(bad)), None, "{bad}");
         }
         assert_eq!(inventory_query(None), None);
+    }
+
+    #[test]
+    fn a_spec_is_parsed_into_typed_names() {
+        let new = |extra: &str| -> NewServerContainer {
+            let body = format!(
+                r#"{{"engine": "docker", "name": "web",
+                    "image": "docker.io/library/nginx:1.27"{extra}}}"#
+            );
+            serde_json::from_str(&body).unwrap()
+        };
+        assert!(container_spec(new("")).is_some());
+        for bad in [
+            r#", "pod": "p""#,
+            r#", "restart": "sometimes""#,
+            r#", "network": "-x""#,
+            r#", "env": [{"name": "1A", "value": ""}]"#,
+            r#", "ports": [{"host": 0, "container": 80}]"#,
+            r#", "ports": [{"host": 1, "container": 80, "protocol": "sctp"}]"#,
+            r#", "ports": [{"host": 1, "container": 80, "address": "localhost"}]"#,
+        ] {
+            assert!(container_spec(new(bad)).is_none(), "{bad}");
+        }
     }
 }

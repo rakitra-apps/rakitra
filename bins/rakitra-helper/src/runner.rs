@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::net::unix::pipe::Receiver;
+use zeroize::Zeroizing;
 
 /// `useradd`, from the `passwd` package on Debian and Ubuntu.
 pub(crate) const USERADD: &str = "/usr/sbin/useradd";
@@ -86,6 +87,21 @@ pub(crate) struct SystemCommand {
     /// Whether [`Runner::read_lines`] also reads what it writes to stderr,
     /// in the order written.
     pub(crate) merge_stderr: bool,
+    /// Its environment, which is otherwise empty.
+    pub(crate) env: CommandEnv,
+}
+
+/// Environment variables of a program. Their values may be secrets, so
+/// only the names are printed.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct CommandEnv(pub(crate) Vec<(String, Zeroizing<String>)>);
+
+impl fmt::Debug for CommandEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
 }
 
 impl SystemCommand {
@@ -100,6 +116,7 @@ impl SystemCommand {
             args: args.into_iter().map(Into::into).collect(),
             timeout: None,
             merge_stderr: false,
+            env: CommandEnv::default(),
         }
     }
 
@@ -107,6 +124,15 @@ impl SystemCommand {
     #[must_use]
     pub(crate) fn with_stderr(mut self) -> Self {
         self.merge_stderr = true;
+        self
+    }
+
+    /// The same command with `name` set to `value` in its environment.
+    #[must_use]
+    pub(crate) fn with_env(mut self, name: &str, value: &str) -> Self {
+        self.env
+            .0
+            .push((name.to_owned(), Zeroizing::new(value.to_owned())));
         self
     }
 
@@ -329,6 +355,13 @@ impl Runner for ProcessRunner {
         let mut child = tokio::process::Command::new(command.program)
             .args(&command.args)
             .env_clear()
+            .envs(
+                command
+                    .env
+                    .0
+                    .iter()
+                    .map(|(name, value)| (name, value.as_str())),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

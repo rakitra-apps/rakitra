@@ -286,6 +286,20 @@ impl<R: Runner> System<R> {
                 action,
                 ceiling,
             } => manage::act(self, *engine, *target, name, *action, *ceiling).await,
+            HelperRequest::CreateContainer {
+                engine,
+                spec,
+                ceiling,
+            } => {
+                return manage::create_container(self, *engine, spec, *ceiling)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::CreatePod { spec, ceiling } => {
+                return manage::create_pod(self, spec, *ceiling)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
             HelperRequest::InspectContainer { engine, name } => {
                 return manage::inspect(self, *engine, name)
                     .await

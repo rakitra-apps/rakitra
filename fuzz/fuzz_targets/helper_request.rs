@@ -47,7 +47,9 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::ContainerAction { .. }
         | HelperRequest::InspectContainer { .. }
         | HelperRequest::ContainerUsage { .. }
-        | HelperRequest::ContainerLogs { .. } => {}
+        | HelperRequest::ContainerLogs { .. }
+        | HelperRequest::CreateContainer { .. }
+        | HelperRequest::CreatePod { .. } => {}
         HelperRequest::FetchGit { spec } => {
             if let Some(auth) = &spec.auth {
                 // The token is in the JSON, never in what may be logged:

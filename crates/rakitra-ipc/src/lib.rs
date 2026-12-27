@@ -25,6 +25,7 @@
 mod build;
 mod certificate;
 mod challenge;
+mod create;
 mod envelope;
 mod error;
 mod frame;
@@ -36,6 +37,10 @@ pub mod network;
 mod peer;
 pub mod proxy;
 
+pub use create::{
+    BadSpec, ContainerSpec, EnvPair, EnvValue, PodSpec, PortMapping, PortProtocol, RestartChoice,
+    VolumeMount,
+};
 pub use envelope::{Envelope, PROTOCOL_VERSION, Rejection, receive, send, send_rejection};
 pub use error::IpcError;
 pub use frame::{
