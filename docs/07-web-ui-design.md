@@ -1,6 +1,6 @@
 # 07 · Web UI design
 
-The web UI is planned for Phase 2 and does not exist yet. This page is the design it will follow. The design tokens already exist and are already used by the tooling.
+The web UI is being built in Phase 2, in `web/`. This page is the design it follows. The design tokens already exist and are already used by the tooling.
 
 Sources (in `referensi/`, written in Indonesian):
 
@@ -15,7 +15,7 @@ This document turns those three references into implementation rules. If a PDF c
 ## Stack
 
 - SvelteKit (Svelte 5, runes) with `adapter-static`, embedded into `rakitrad` with `rust-embed`, precompressed (gzip and brotli). No Node runtime on the server.
-- **Components follow shadcn/ui**, implemented with **shadcn-svelte** (the Svelte port of shadcn/ui, built on bits-ui). Components are copied into `web/src/lib/components/ui/` (not a runtime dependency), so they can be audited and adjusted.
+- **Components follow shadcn/ui** in look and naming, built on native elements in `web/src/lib/components/ui/` ([ADR 0054](adr/0054-web-ui-delivery.md)). No component needs an inline style, which the content security policy refuses.
 - TypeScript `strict`, Tailwind CSS v4. Colour tokens use shadcn role names as CSS variables, so shadcn-svelte components use Rakitra's colours without changes.
 - Self-hosted fonts (woff2, Latin subset, OFL licence): **Inter** and **IBM Plex Mono**. **Outfit** is only for the wordmark, which is used as SVG (text converted to outlines), so the panel does not need to load Outfit. No font CDN, for privacy, a strict CSP, and so the panel works on a server without internet access.
 - Strict Content Security Policy: no inline scripts (`kit.csp` hash mode), no `unsafe-eval`, `frame-ancestors 'none'`.
@@ -187,4 +187,4 @@ Owner decision: **the UI follows the shadcn/ui and Tailwind CSS standard.** Raki
 
 ## Open items
 
-1. **Logo SVG files** are not in the repository yet. The specification for the 26 files needed is in [design/brand/README.md](../design/brand/README.md) (being prepared by the owner).
+1. The logo files are in [design/brand/](../design/brand/README.md); the pages import them from there.

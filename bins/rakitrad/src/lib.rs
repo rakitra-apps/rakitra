@@ -62,6 +62,7 @@ pub mod session;
 mod socket;
 pub mod throttle;
 pub mod users;
+mod web;
 mod worker_disk;
 #[cfg_attr(
     not(test),

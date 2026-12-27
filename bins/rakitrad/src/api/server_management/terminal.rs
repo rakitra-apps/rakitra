@@ -63,10 +63,12 @@ fn same_origin(headers: &HeaderMap, on_panel: bool) -> bool {
         return !headers.contains_key(COOKIE)
             && (!on_panel || headers.contains_key(axum::http::header::AUTHORIZATION));
     };
-    let origin = origin
-        .to_str()
-        .ok()
-        .and_then(|origin| origin.strip_prefix("https://"));
+    // The panel is served over HTTPS; a tunnel to `api.sock` is not, and
+    // there the router has already refused any name that is not local.
+    let origin = origin.to_str().ok().and_then(|origin| {
+        let secure = origin.strip_prefix("https://");
+        secure.or_else(|| origin.strip_prefix("http://").filter(|_| !on_panel))
+    });
     let host = headers.get(HOST).and_then(|host| host.to_str().ok());
     origin.is_some() && origin == host
 }
@@ -343,8 +345,12 @@ mod tests {
             "null",
         ] {
             let other = [(ORIGIN, origin), (HOST, "panel.example")];
-            assert!(!same_origin(&headers(&other), false), "{origin}");
+            assert!(!same_origin(&headers(&other), true), "{origin}");
         }
+        // The end of an SSH tunnel to `api.sock` is not HTTPS.
+        let tunnel = [(ORIGIN, "http://localhost:8080"), (HOST, "localhost:8080")];
+        assert!(same_origin(&headers(&tunnel), false));
+        assert!(!same_origin(&headers(&tunnel), true));
         assert!(!same_origin(&headers(&[(ORIGIN, "https://a")]), false));
     }
 

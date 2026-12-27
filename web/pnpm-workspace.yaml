@@ -1,0 +1,5 @@
+# Supply chain (docs/dev/coding-standards.md): a version must be a week old
+# before it is installed, and only the packages listed here may run scripts.
+minimumReleaseAge: 10080
+allowBuilds:
+  esbuild: true

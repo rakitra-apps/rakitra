@@ -318,7 +318,15 @@ The TUI uses the same semantic tokens as the web UI ([07-web-ui-design](07-web-u
 
 ## Web UI
 
-Planned (Phase 2). SvelteKit with `adapter-static`, embedded in the `rakitrad` binary. Design details are in [07-web-ui-design](07-web-ui-design.md).
+In development (Phase 2). SvelteKit with `adapter-static`, embedded in the `rakitrad` binary ([ADR 0054](adr/0054-web-ui-delivery.md)). Design details are in [07-web-ui-design](07-web-ui-design.md).
+
+In public mode the pages are on the panel domain. While the panel is private, forward the local socket over SSH and open `http://localhost:8080`:
+
+```
+ssh -L 127.0.0.1:8080:/run/rakitra/api.sock user@server
+```
+
+The SSH user must be in the `rakitra` group. `api.sock` answers only to local names in `Host` and `Origin`.
 
 Pages: server overview, projects with apps and databases, deployments (live build logs), domains and SSL, env and secrets, backups, servers, users and access, VPN devices, audit log and settings.
 

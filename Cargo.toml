@@ -92,6 +92,9 @@ instant-acme = { version = "0.8.6", default-features = false, features = ["aws-l
 # approved by the owner 2026-12-16). Already in the graph through axum.
 http-body-util = { version = "0.1.5", default-features = false }
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
+# The web UI, embedded in rakitrad (ADR 0054). `debug-embed`: a debug build
+# serves what was built into it too.
+rust-embed = { version = "8.14", default-features = false, features = ["debug-embed"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 # The YAML tokenizer of the Compose reader in rakitra-build (ADR 0046, approved by the owner
 # 2026-12-27): events only, so anchors, aliases and tags are seen and refused.

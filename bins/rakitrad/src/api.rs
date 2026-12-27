@@ -278,6 +278,7 @@ impl App {
 pub(crate) fn router(app: App, timeout: Duration) -> Router {
     routes()
         .with_state(app)
+        .layer(middleware::from_fn(local_only))
         .layer(middleware::from_fn_with_state(timeout, guard))
 }
 
@@ -302,7 +303,7 @@ fn routes() -> Router<App> {
         .merge(workload_routes())
         .merge(app_routes())
         .merge(host_routes())
-        .fallback(not_found)
+        .fallback(page_or_not_found)
         .method_not_allowed_fallback(method_not_allowed)
 }
 
@@ -588,8 +589,14 @@ async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next
             }
         }
     };
+    let cacheable = response
+        .extensions()
+        .get::<crate::web::Cacheable>()
+        .is_some();
     let headers = response.headers_mut();
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if !cacheable {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     headers.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
@@ -700,8 +707,61 @@ async fn version() -> Response {
     )
 }
 
-async fn not_found() -> Response {
+/// A path that is no route: a page of the web UI (ADR 0054), or, under
+/// `/v1` and for anything but a read, not found.
+async fn page_or_not_found(method: Method, uri: axum::http::Uri, headers: HeaderMap) -> Response {
+    let path = uri.path();
+    let api = path == "/v1" || path.starts_with("/v1/");
+    if !api && [Method::GET, Method::HEAD].contains(&method) {
+        if let Some(page) = crate::web::serve(path, &headers) {
+            return page;
+        }
+    }
     failure(ErrorCode::NotFound)
+}
+
+/// Refuses on `api.sock` what only a web page sends (ADR 0054). Through an
+/// SSH tunnel a browser reaches this socket, and a request without a session
+/// may be root's: a name that resolves to this machine (DNS rebinding) or
+/// another site's page must not get an answer.
+async fn local_only(request: Request, next: Next) -> Response {
+    if local_request(request.headers()) {
+        next.run(request).await
+    } else {
+        failure(ErrorCode::Forbidden)
+    }
+}
+
+/// The names `api.sock` answers to: the CLI's, and those of a tunnel's end.
+const LOCAL_NAMES: [&str; 4] = ["rakitra", "localhost", "127.0.0.1", "[::1]"];
+
+/// Whether `Host`, when sent, is a local name, and `Origin`, when sent, is
+/// that same place over HTTP.
+fn local_request(headers: &HeaderMap) -> bool {
+    let text = |name| match headers.get(name) {
+        None => Some(None),
+        Some(value) => value.to_str().ok().map(Some),
+    };
+    let (Some(host), Some(origin)) = (
+        text(axum::http::header::HOST),
+        text(axum::http::header::ORIGIN),
+    ) else {
+        return false;
+    };
+    let local = host.is_none_or(|host| LOCAL_NAMES.contains(&without_port(host)));
+    let same = origin.is_none_or(|origin| {
+        let named = origin.strip_prefix("http://");
+        named.is_some() && named == host
+    });
+    local && same
+}
+
+/// `host` without a `:port` at its end.
+fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    }
 }
 
 async fn method_not_allowed() -> Response {
@@ -1347,5 +1407,46 @@ mod tests {
             ("content-length", "0"),
             ("content-length", "5")
         ])));
+    }
+
+    #[test]
+    fn api_sock_answers_to_local_names_only() {
+        use axum::http::header::{HOST, ORIGIN};
+        let with = |host: &str, origin: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(HOST, HeaderValue::from_str(host).unwrap());
+            if let Some(origin) = origin {
+                headers.insert(ORIGIN, HeaderValue::from_str(origin).unwrap());
+            }
+            local_request(&headers)
+        };
+        assert!(local_request(&HeaderMap::new()));
+        for host in [
+            "rakitra",
+            "localhost:8080",
+            "127.0.0.1:1",
+            "[::1]:8080",
+            "[::1]",
+        ] {
+            assert!(with(host, None), "{host}");
+        }
+        for host in [
+            "evil.example",
+            "localhost.evil.example",
+            "localhost:x",
+            "",
+            "127.0.0.2",
+        ] {
+            assert!(!with(host, None), "{host}");
+        }
+        assert!(with("localhost:8080", Some("http://localhost:8080")));
+        for origin in [
+            "http://evil.example",
+            "http://localhost:9",
+            "https://localhost:8080",
+            "null",
+        ] {
+            assert!(!with("localhost:8080", Some(origin)), "{origin}");
+        }
     }
 }

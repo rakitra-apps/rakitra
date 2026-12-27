@@ -27,6 +27,7 @@ rakitra-link.workspace = true
 rakitra-pki.workspace = true
 rakitra-runtime.workspace = true
 rcgen.workspace = true
+rust-embed.workspace = true
 rustls.workspace = true
 rustls-webpki.workspace = true
 secrecy.workspace = true

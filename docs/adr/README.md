@@ -77,3 +77,4 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0051](0051-server-management-owner-changes.md) | Server management: no Swarm, own secrets, configs and logs | Accepted |
 | [0052](0052-server-secrets-and-configs.md) | Server secrets and configs: storage and delivery | Proposed |
 | [0053](0053-native-services.md) | Native services of a server | Proposed |
+| [0054](0054-web-ui-delivery.md) | Web UI: embedding, serving and private access | Proposed |

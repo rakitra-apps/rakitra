@@ -39,6 +39,8 @@ When the tests are run (once per phase, not per pull request) is described in [o
 | Visual | Playwright screenshots | `web/tests/visual/` | Every PR touching the UI |
 | Installer | `shellcheck` and runs in VMs of every distribution | `installer/tests/` | Every PR touching the installer |
 
+The web tests need Node and pnpm (the version `web/package.json` names, through `corepack enable`) and, for the browser tests, `pnpm exec playwright install chromium` in `web/`. `just web` runs the web gates; `just web-build` builds the pages `rakitrad` embeds. The Rust tests need neither.
+
 ### Coverage
 
 - Rust has two gates, both at least 95% per crate and total:

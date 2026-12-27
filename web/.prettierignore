@@ -1,0 +1,6 @@
+build/
+.svelte-kit/
+coverage/
+pnpm-lock.yaml
+src/lib/api/schema.d.ts
+src/lib/styles/tokens.css

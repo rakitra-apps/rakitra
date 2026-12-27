@@ -50,6 +50,22 @@ jobs:
           tool: just@1.59.0
       - run: just fmt clippy doc
 
+  web:
+    name: web lint · test · axe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: corepack enable
+      - run: just web-install
+      - run: cd web && pnpm exec playwright install --with-deps chromium
+      - run: just web
+
   test:
     name: test · coverage
     runs-on: ubuntu-24.04
@@ -155,6 +171,9 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.59.0
+      # The web UI is embedded in rakitrad. pnpm comes through corepack, at
+      # the version web/package.json names.
+      - run: corepack enable
       - run: just build ${{ matrix.arch }}
 
   mutants:
@@ -357,6 +376,9 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.59.0
+      # The web UI is embedded in rakitrad. pnpm comes through corepack, at
+      # the version web/package.json names.
+      - run: corepack enable
       - run: just budget
 
   # The proxy against the HTTP/2 standard, on its static musl release build
