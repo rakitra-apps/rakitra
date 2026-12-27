@@ -18,7 +18,7 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, chown};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use rakitra_ipc::helper::{
     CONTAINER_RUN_ROOT, PodmanCgroup, PodmanSpec, PodmanStep, log_pipe_name,
@@ -188,7 +188,7 @@ fn open_log(spec: &PodmanSpec) -> Result<File, PodmanError> {
 /// Makes the pipe `path` anew and leaves `cat` copying it into `log`. It is
 /// opened for writing too, so that it does not end when a container does.
 /// `cat` outlives the launcher, which becomes `podman`; the cgroup ends it.
-fn forward_logs(path: &Path, log: File) -> Result<(), PodmanError> {
+fn forward_logs(path: &Path, log: File) -> Result<Child, PodmanError> {
     let making = || format!("making the log pipe {}", path.display());
     match fs::remove_file(path) {
         Ok(()) => {}
@@ -214,7 +214,6 @@ fn forward_logs(path: &Path, log: File) -> Result<(), PodmanError> {
         .stdout(log)
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
         .map_err(io_error("starting the log copy"))
 }
 
@@ -263,7 +262,8 @@ pub(crate) fn run(spec: &PodmanSpec, account: &Account, stop: bool) -> Result<()
     }
     identity::drop_to_podman_user(account)?;
     if let Some((port, log)) = log {
-        forward_logs(&runtime.join(log_pipe_name(port)), log)?;
+        // Not waited for: this process becomes podman.
+        drop(forward_logs(&runtime.join(log_pipe_name(port)), log)?);
     }
     if stop {
         for step in &spec.stop {
@@ -341,5 +341,127 @@ mod tests {
             "run"
         );
         assert_eq!(verb(&step(&[], false)), "");
+    }
+
+    fn account() -> Account {
+        Account {
+            uid: 1001,
+            gid: 1001,
+            home: "/".to_owned(),
+        }
+    }
+
+    #[test]
+    fn what_podman_writes_to_the_pipe_reaches_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("web.log.pipe");
+        let log = dir.path().join("web.log");
+        // A pipe left by the last start is replaced.
+        fs::write(&pipe, "stale").unwrap();
+
+        let mut cat = forward_logs(&pipe, File::create(&log).unwrap()).unwrap();
+        fs::write(&pipe, "hello\n").unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while fs::read_to_string(&log).unwrap() != "hello\n" {
+            assert!(std::time::Instant::now() < until, "nothing was copied");
+            std::thread::yield_now();
+        }
+
+        cat.kill().unwrap();
+        cat.wait().unwrap();
+    }
+
+    #[test]
+    fn a_pipe_that_cannot_be_made_stops_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = || File::create(dir.path().join("web.log")).unwrap();
+
+        let inside_a_file = forward_logs(&dir.path().join("web.log/pipe"), log());
+        let nowhere = forward_logs(&dir.path().join("nowhere/pipe"), log());
+
+        for result in [inside_a_file, nowhere] {
+            let error = result.map(|_| ()).unwrap_err().to_string();
+            assert!(error.starts_with("making the log pipe"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_waited_for_and_its_failure_reported() {
+        crate::nstests::in_namespace(
+            "podman::tests::a_command_is_waited_for_and_its_failure_reported",
+            || {
+                // A shell stands in for podman, over an empty /usr/bin.
+                let shell = fs::read("/bin/sh").unwrap();
+                let mut spec = spec();
+                spec.home = "/".to_owned();
+                crate::nstests::tmpfs_on("/usr/bin");
+                let run = |script: &str, ignore| wait(&spec, &step(&["-c", script], ignore), &[]);
+
+                let absent = run("exit 0", false).unwrap_err().to_string();
+                fs::write(PODMAN, shell).unwrap();
+                fs::set_permissions(PODMAN, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                    .unwrap();
+                run("exit 0", false).unwrap();
+                run("exit 3", true).unwrap();
+                let failed = run("exit 3", false).unwrap_err().to_string();
+
+                assert!(absent.starts_with("starting podman: "), "{absent}");
+                assert!(failed.starts_with("podman exit 3 failed: "), "{failed}");
+            },
+        );
+    }
+
+    #[test]
+    fn the_runtime_directory_is_the_users_alone_and_may_be_there_already() {
+        crate::nstests::in_namespace(
+            "podman::tests::the_runtime_directory_is_the_users_alone_and_may_be_there_already",
+            || {
+                use std::os::unix::fs::MetadataExt as _;
+                crate::nstests::tmpfs_on("/run");
+                let dir = runtime_dir(&spec());
+
+                make_runtime_dir(&dir, &account()).unwrap();
+                make_runtime_dir(&dir, &account()).unwrap();
+                let meta = fs::metadata(&dir).unwrap();
+                assert_eq!(
+                    (meta.uid(), meta.gid(), meta.mode() & 0o777),
+                    (1001, 1001, 0o700)
+                );
+
+                let deep = make_runtime_dir(&dir.join("a/b"), &account()).unwrap_err();
+                assert!(deep.to_string().starts_with("making "), "{deep}");
+                let unknown = Account {
+                    uid: 4_000_000_000,
+                    ..account()
+                };
+                let owner = make_runtime_dir(&dir, &unknown).unwrap_err();
+                assert!(owner.to_string().starts_with("handing over "), "{owner}");
+
+                crate::nstests::tmpfs_on("/run");
+                fs::create_dir_all(Path::new(CONTAINER_RUN_ROOT).parent().unwrap()).unwrap();
+                fs::write(CONTAINER_RUN_ROOT, "").unwrap();
+                let root = make_runtime_dir(&dir, &account()).unwrap_err();
+                assert!(root.to_string().contains(CONTAINER_RUN_ROOT), "{root}");
+            },
+        );
+    }
+
+    #[test]
+    fn the_log_is_opened_for_appending_and_closed_to_others() {
+        crate::nstests::in_namespace(
+            "podman::tests::the_log_is_opened_for_appending_and_closed_to_others",
+            || {
+                use std::os::unix::fs::MetadataExt as _;
+                crate::nstests::tmpfs_on("/var/log");
+
+                let missing = open_log(&spec()).unwrap_err().to_string();
+                fs::create_dir(LOG_DIR).unwrap();
+                open_log(&spec()).unwrap();
+                let meta = fs::metadata(Path::new(LOG_DIR).join("web.log")).unwrap();
+
+                assert!(missing.starts_with("opening "), "{missing}");
+                assert_eq!(meta.mode() & 0o777, 0o600);
+            },
+        );
     }
 }
