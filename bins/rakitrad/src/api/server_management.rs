@@ -1058,3 +1058,8 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[path = "server_management/http_tests.rs"]
+mod http_tests;
