@@ -1140,4 +1140,185 @@ mod tests {
             Vec::<u16>::new()
         );
     }
+
+    /// What `docker network inspect` prints for the app's network.
+    const INSPECTED: &str = "0123456789abcdef0123 172.18.0.1\n";
+
+    /// The same after the network was made again.
+    const MOVED: &str = "0123456789abcdef0123 172.19.0.1\n";
+
+    const SOCKET: &str = "rakitra-connect-web-30000.socket";
+
+    fn docker_fixture() -> Fixture {
+        let fixture = fixture();
+        std::fs::write(&fixture.system.paths.docker, "").unwrap();
+        std::fs::create_dir_all(fixture.dir.path().join("etc-rakitra-env")).unwrap();
+        fixture
+    }
+
+    fn docker_network() -> Network {
+        let web = docker_app(true, vec![to_address("db", 30000, "127.0.0.1:5432")]);
+        Network::try_from(vec![web]).unwrap()
+    }
+
+    async fn apply_at(fixture: &Fixture, inspected: &str) -> Result<(), Failure> {
+        fixture
+            .system
+            .runner
+            .print_next("network inspect", inspected);
+        apply(&fixture.system, &docker_network()).await
+    }
+
+    #[tokio::test]
+    async fn a_docker_apps_forwarders_follow_its_bridge_and_leave_with_it() {
+        let fixture = docker_fixture();
+        let socket = fixture.system.paths.units.join(SOCKET);
+
+        apply_at(&fixture, INSPECTED).await.unwrap();
+        let first = std::fs::read_to_string(&socket).unwrap();
+        let before = fixture.system.runner.lines().len();
+        apply_at(&fixture, MOVED).await.unwrap();
+        let moved = fixture.system.runner.lines().split_off(before);
+
+        assert!(first.contains("ListenStream=172.18.0.1:30000"), "{first}");
+        assert!(
+            moved
+                .iter()
+                .any(|line| line.ends_with(&format!("start {SOCKET}"))),
+            "{moved:?}"
+        );
+        assert!(
+            std::fs::read_to_string(&socket)
+                .unwrap()
+                .contains("172.19.0.1:30000")
+        );
+
+        remove_sockets(&fixture.system, &name("web")).await.unwrap();
+        assert!(!socket.exists());
+        // Nothing is left to stop.
+        let before = fixture.system.runner.lines().len();
+        remove_sockets(&fixture.system, &name("web")).await.unwrap();
+        assert_eq!(fixture.system.runner.lines().len(), before);
+
+        apply_at(&fixture, MOVED).await.unwrap();
+        apply(&fixture.system, &Network::default()).await.unwrap();
+        assert!(!socket.exists());
+    }
+
+    #[tokio::test]
+    async fn a_command_that_fails_fails_the_apply_wherever_it_is() {
+        for moved in [false, true] {
+            let mut walked = false;
+            for n in 0..30 {
+                let fixture = docker_fixture();
+                if moved {
+                    apply_at(&fixture, INSPECTED).await.unwrap();
+                }
+                let before = fixture.system.runner.lines().len();
+                fixture.system.runner.fail_after("", n, Some(1));
+
+                let applied = apply_at(&fixture, MOVED).await;
+
+                if fixture.system.runner.lines().len() - before <= n {
+                    applied.unwrap();
+                    walked = true;
+                    break;
+                }
+                assert!(applied.is_err(), "moved {moved}, command {n}");
+            }
+            assert!(walked);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_fails_keeps_the_forwarders_of_an_app() {
+        for n in 0..2 {
+            let fixture = docker_fixture();
+            apply_at(&fixture, INSPECTED).await.unwrap();
+            fixture.system.runner.fail_after("systemctl", n, Some(1));
+
+            let removed = remove_sockets(&fixture.system, &name("web")).await;
+
+            assert!(removed.is_err(), "{n}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bridge_that_docker_does_not_name_is_refused() {
+        for answer in [
+            "",
+            "short 172.18.0.1",
+            "0123456789abXY none",
+            "zzzzzzzzzzzz 1.2.3.4",
+        ] {
+            let fixture = docker_fixture();
+
+            let applied = apply_at(&fixture, answer).await;
+
+            assert_eq!(
+                applied.unwrap_err().reason,
+                HelperFailure::CommandFailed,
+                "{answer:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn openrc_marks_the_apps_it_holds_and_writes_no_units() {
+        let mut fixture = fixture();
+        fixture.system.init = Init::OpenRc;
+        let strict = Network::try_from(vec![app("web", 20000, true, Vec::new())]).unwrap();
+        let mark = fixture
+            .system
+            .paths
+            .connections
+            .join(MARKS_DIR_NAME)
+            .join("web");
+
+        apply(&fixture.system, &strict).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&mark).unwrap(), "app_1001");
+        remove_sockets(&fixture.system, &name("web")).await.unwrap();
+        apply(&fixture.system, &Network::default()).await.unwrap();
+
+        assert!(!mark.exists());
+        let lines = fixture.system.runner.lines();
+        assert!(
+            !lines.iter().any(|line| line.contains("systemctl")),
+            "{lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_saved_state_that_cannot_be_read_is_an_error_not_no_connections() {
+        let fixture = fixture();
+        let state = fixture.system.paths.connections.join(STATE);
+        let web = name("web");
+        assert!(variables(&fixture.system, &web).await.unwrap().is_empty());
+
+        std::fs::create_dir_all(&fixture.system.paths.connections).unwrap();
+        std::fs::write(&state, "not json").unwrap();
+        let broken = variables(&fixture.system, &web).await;
+        std::fs::remove_file(&state).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        let unreadable = loopback_ports(&fixture.system, &web).await;
+
+        assert_eq!(broken.unwrap_err().reason, HelperFailure::Io);
+        assert_eq!(unreadable.unwrap_err().reason, HelperFailure::Io);
+    }
+
+    #[test]
+    fn a_drop_in_directory_someone_else_uses_stays() {
+        let units = tempfile::tempdir().unwrap();
+        let wanted = BTreeMap::from([(drop_in_dir(&name("web")), "x".to_owned())]);
+        assert!(write_drop_ins(units.path(), &wanted).unwrap());
+        assert!(!write_drop_ins(units.path(), &wanted).unwrap());
+        let theirs = units.path().join("rakitra-web--.service.d/theirs.conf");
+        std::fs::write(&theirs, "y").unwrap();
+        std::fs::create_dir(units.path().join("rakitra-api--.service.d")).unwrap();
+
+        assert!(write_drop_ins(units.path(), &BTreeMap::new()).unwrap());
+
+        assert!(theirs.exists());
+        assert!(!theirs.with_file_name(DROP_IN).exists());
+    }
 }
