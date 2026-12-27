@@ -571,6 +571,6 @@ fn a_switch_rakitrad_does_not_answer_is_an_error() {
     let (result, output) = bridged(daemon.path(), Cursor::new(UPGRADE), Vec::new());
 
     assert!(matches!(result, Err(BridgeError::Unanswered)));
-    assert!(output.is_empty());
+    assert_eq!(output.len(), 0);
     daemon.join();
 }

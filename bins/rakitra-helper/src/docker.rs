@@ -173,9 +173,9 @@ fn reference(app: &AppName, image: &PinnedImage) -> String {
 /// The repository of `image` as Docker writes it, without tag or digest.
 fn short_repository(image: &str) -> &str {
     let name = image.split_once('@').map_or(image, |(name, _)| name);
-    let slash = name.rfind('/').map_or(0, |at| at + 1);
+    let slash = name.rfind('/').map_or(0, |at| at.saturating_add(1));
     let name = match name[slash..].find(':') {
-        Some(colon) => &name[..slash + colon],
+        Some(colon) => &name[..slash.saturating_add(colon)],
         None => name,
     };
     name.strip_prefix("docker.io/library/")
@@ -214,29 +214,28 @@ pub(crate) async fn pull<R: Runner>(
         .run(&command)
         .await
         .map_err(|error| Failure::run("docker pull", &error))?;
-    let digest = match image.split_once('@') {
-        Some((_, digest)) => containers::parse_digest(digest)?,
-        None => {
-            let lines = read(
-                system,
-                &[
-                    "image",
-                    "inspect",
-                    "--format={{range .RepoDigests}}{{println .}}{{end}}",
-                    image,
-                ],
-                "docker image inspect",
-            )
-            .await?;
-            let wanted = short_repository(image);
-            let digest = lines
-                .iter()
-                .filter_map(|line| line.trim().split_once('@'))
-                .find(|(name, _)| short_repository(name) == wanted)
-                .map(|(_, digest)| digest)
-                .ok_or_else(unreadable)?;
-            containers::parse_digest(digest)?
-        }
+    let digest = if let Some((_, digest)) = image.split_once('@') {
+        containers::parse_digest(digest)?
+    } else {
+        let lines = read(
+            system,
+            &[
+                "image",
+                "inspect",
+                "--format={{range .RepoDigests}}{{println .}}{{end}}",
+                image,
+            ],
+            "docker image inspect",
+        )
+        .await?;
+        let wanted = short_repository(image);
+        let digest = lines
+            .iter()
+            .filter_map(|line| line.trim().split_once('@'))
+            .find(|(name, _)| short_repository(name) == wanted)
+            .map(|(_, digest)| digest)
+            .ok_or_else(unreadable)?;
+        containers::parse_digest(digest)?
     };
     let tag = pulled_tag(app, digest.as_str());
     run(system, &["tag", image, &tag], "docker tag").await?;

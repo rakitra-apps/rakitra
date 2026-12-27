@@ -120,7 +120,7 @@ impl ManagementState {
     pub const fn at(self, now: u64) -> Self {
         match (self.level, self.full_until) {
             (ManagementLevel::Full, Some(until))
-                if until > now && until - now <= MAX_FULL_SECONDS =>
+                if until > now && until.saturating_sub(now) <= MAX_FULL_SECONDS =>
             {
                 self
             }

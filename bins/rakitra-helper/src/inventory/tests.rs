@@ -88,7 +88,7 @@ async fn nothing_is_listed_below_view() {
             reason: HelperFailure::LevelTooLow
         }
     );
-    assert!(fixture.system.runner.lines().is_empty());
+    assert_eq!(fixture.system.runner.lines().len(), 0);
 }
 
 #[tokio::test]
@@ -135,8 +135,8 @@ async fn docker_containers_are_read_from_its_template() {
 async fn docker_has_no_pods() {
     let fixture = ready("view\n");
     let listed = items(ask(&fixture, InventorySource::Docker, ResourceKind::Pods).await);
-    assert!(listed.is_empty());
-    assert!(fixture.system.runner.lines().is_empty());
+    assert_eq!(listed.len(), 0);
+    assert_eq!(fixture.system.runner.lines().len(), 0);
 }
 
 #[test]
@@ -171,10 +171,11 @@ fn a_network_of_podman_3_takes_its_driver_from_the_plugins() {
 #[test]
 fn an_infra_container_is_not_listed_or_counted() {
     let containers = br#"[{"Id":"i","Names":["x-infra"],"IsInfra":true}]"#;
-    assert!(
+    assert_eq!(
         podman_items(ResourceKind::Containers, containers, false)
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     let pods = br#"[{"Id":"p","Name":"p1","InfraId":"i","Containers":[{"Id":"i"},{"Id":"s"}]}]"#;
     let listed = podman_items(ResourceKind::Pods, pods, false).unwrap();
@@ -187,10 +188,11 @@ fn an_infra_container_is_not_listed_or_counted() {
 #[test]
 fn an_empty_or_unreadable_podman_list() {
     for empty in [&b"[]"[..], b"null"] {
-        assert!(
+        assert_eq!(
             podman_items(ResourceKind::Volumes, empty, false)
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
     for bad in [&b""[..], b"{}", b"[{\"Driver\":\"local\"}]", b"[{"] {
@@ -222,7 +224,7 @@ fn a_page_is_bounded_and_says_where_the_next_starts() {
         driver: "local".to_owned(),
         rakitra: false,
     };
-    let all: Vec<InventoryItem> = (0..MAX_INVENTORY_ITEMS + 1).map(volume).collect();
+    let all: Vec<InventoryItem> = (0..=MAX_INVENTORY_ITEMS).map(volume).collect();
     let HelperResponse::Inventory { items, next } = page(all.clone(), 0) else {
         panic!("not a page");
     };
@@ -255,7 +257,7 @@ async fn an_app_without_a_running_keeper_has_nothing() {
     fixture.system.runner.fail_next("is-active", Some(3));
     let source = InventorySource::App { app: app() };
     let listed = items(ask(&fixture, source, ResourceKind::Containers).await);
-    assert!(listed.is_empty());
+    assert_eq!(listed.len(), 0);
     assert!(
         !fixture
             .system

@@ -426,7 +426,7 @@ mod tests {
     async fn a_keeper_is_removed_with_its_spec_and_only_if_there() {
         let fixture = ready();
         remove_keeper(&fixture.system, &app()).await.unwrap();
-        assert!(fixture.ran().is_empty());
+        assert_eq!(fixture.ran().len(), 0);
         start_keeper(&fixture.system, &app()).await.unwrap();
 
         remove_keeper(&fixture.system, &app()).await.unwrap();

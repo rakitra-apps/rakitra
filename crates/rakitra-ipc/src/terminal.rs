@@ -68,15 +68,12 @@ impl<'de> Deserialize<'de> for TerminalData {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = Zeroizing::new(String::deserialize(deserializer)?);
         let bad = || D::Error::custom("not a chunk of a terminal");
-        if text.len() % 2 != 0 || text.len() > MAX_TERMINAL_CHUNK.saturating_mul(2) {
+        if !text.len().is_multiple_of(2) || text.len() > MAX_TERMINAL_CHUNK.saturating_mul(2) {
             return Err(bad());
         }
         let mut bytes = Zeroizing::new(Vec::with_capacity(text.len() / 2));
         let digit = |byte: u8| char::from(byte).to_digit(16);
-        for pair in text.as_bytes().chunks_exact(2) {
-            let &[high, low] = pair else {
-                return Err(bad());
-            };
+        for &[high, low] in text.as_bytes().as_chunks::<2>().0 {
             let value = digit(high)
                 .zip(digit(low))
                 .and_then(|(high, low)| u8::try_from((high << 4) | low).ok())

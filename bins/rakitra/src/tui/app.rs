@@ -281,7 +281,7 @@ mod tests {
             let super::super::act::Verb::Post(body) = action.verb else {
                 panic!("no body");
             };
-            assert_eq!(body["source"], source, "{body}");
+            assert_eq!(body["kind"], source, "{body}");
         }
     }
 

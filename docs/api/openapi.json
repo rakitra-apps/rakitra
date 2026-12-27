@@ -6025,7 +6025,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/configs/{name}": {
@@ -6113,7 +6121,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       },
       "put": {
         "summary": "Sets a config. Needs sudo mode",
@@ -6222,7 +6238,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       },
       "delete": {
         "summary": "Removes a config. Needs sudo mode",
@@ -6301,7 +6325,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/containers": {
@@ -6410,7 +6442,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/containers/{engine}/{name}": {
@@ -6517,7 +6557,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       },
       "delete": {
         "summary": "Removes a stopped container, from `manage` up. Needs sudo mode",
@@ -6615,7 +6663,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/containers/{engine}/{name}/actions": {
@@ -6735,7 +6791,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/containers/{engine}/{name}/logs": {
@@ -6861,7 +6925,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/containers/{engine}/{name}/terminal": {
@@ -6989,7 +7061,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/containers/{engine}/{name}/usage": {
@@ -7096,7 +7176,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/images/{engine}/build": {
@@ -7207,7 +7295,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/images/{engine}/prune": {
@@ -7308,7 +7404,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/images/{engine}/pull": {
@@ -7419,7 +7523,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/images/{engine}/push": {
@@ -7530,7 +7642,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/images/{engine}/remove": {
@@ -7641,7 +7761,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/images/{engine}/tag": {
@@ -7752,7 +7880,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/inventory": {
@@ -7887,7 +8023,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/management": {
@@ -7976,7 +8120,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       },
       "put": {
         "summary": "Lowers the level of the server. Raising it takes root on the server",
@@ -8083,7 +8235,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/networks/{engine}/create": {
@@ -8194,7 +8354,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/networks/{engine}/prune": {
@@ -8295,7 +8463,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/networks/{engine}/remove": {
@@ -8406,7 +8582,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/pods": {
@@ -8515,7 +8699,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/pods/{name}": {
@@ -8606,7 +8798,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/pods/{name}/actions": {
@@ -8717,7 +8917,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/registries": {
@@ -8806,7 +9014,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/registries/{host}": {
@@ -8917,7 +9133,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       },
       "delete": {
         "summary": "Forgets the login of a registry, from `manage` up. Needs sudo mode",
@@ -9006,7 +9230,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/secrets": {
@@ -9085,7 +9317,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/secrets/{name}": {
@@ -9196,7 +9436,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       },
       "delete": {
         "summary": "Removes a secret. Needs sudo mode",
@@ -9275,7 +9523,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/services": {
@@ -9383,7 +9639,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/services/{name}/actions": {
@@ -9494,7 +9758,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/services/{name}/logs": {
@@ -9611,7 +9883,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/stacks": {
@@ -9720,7 +10000,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/usage": {
@@ -9918,7 +10206,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/volumes/{engine}/prune": {
@@ -10019,7 +10315,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/servers/{id}/volumes/{engine}/remove": {
@@ -10130,7 +10434,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
       }
     },
     "/v1/session": {
@@ -12074,8 +12386,8 @@
           "panel_is_public",
           "panel_not_ready",
           "container_app",
-          "built_from_source",
           "not_container_app",
+          "built_from_source",
           "payload_too_large",
           "unsupported_media_type",
           "password_too_short",

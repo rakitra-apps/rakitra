@@ -357,9 +357,9 @@ pub fn serve(listener: &TcpListener, body: &str, reaches: bool) -> ! {
                 .set_read_timeout(Some(IO_TIMEOUT))
                 .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
                 .and_then(|()| request(&mut stream))
-                .and_then(|(_, target)| {
-                    let reached = reaches.then(|| reach(&target)).flatten();
-                    respond(&mut stream, reached.as_deref().unwrap_or(body))
+                .and_then(|(_, wanted)| {
+                    let other = reaches.then(|| reach(&wanted)).flatten();
+                    respond(&mut stream, other.as_deref().unwrap_or(body))
                 });
         }
     }

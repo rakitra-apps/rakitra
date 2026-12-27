@@ -680,7 +680,8 @@ pub(crate) async fn logs<R: Runner>(
     let mut long = Vec::new();
     let mut keep = |bytes: &[u8]| {
         let Some(line) = log_line(bytes) else { return };
-        let length = serde_json::to_vec(&line).map_or(MAX_INVENTORY_BYTES, |json| json.len() + 1);
+        let length = serde_json::to_vec(&line)
+            .map_or(MAX_INVENTORY_BYTES, |json| json.len().saturating_add(1));
         size = size.saturating_add(length);
         kept.push_back((length, line));
         while size > MAX_INVENTORY_BYTES {
@@ -718,7 +719,7 @@ fn log_line(bytes: &[u8]) -> Option<ContainerLogLine> {
     let (time, message) = text.split_once(' ').unwrap_or((&text, ""));
     let mut clean = String::new();
     for character in message.chars().filter(|c| *c == '\t' || !c.is_control()) {
-        if clean.len() + character.len_utf8() > MAX_MESSAGE {
+        if clean.len().saturating_add(character.len_utf8()) > MAX_MESSAGE {
             break;
         }
         clean.push(character);
@@ -756,7 +757,9 @@ fn microseconds(text: &str) -> Option<u64> {
         let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
         let mut scale = 100_000;
         for byte in fraction.bytes().take(digits.min(6)) {
-            micros += i64::from(byte - b'0') * scale;
+            micros = i64::from(byte.saturating_sub(b'0'))
+                .saturating_mul(scale)
+                .saturating_add(micros);
             scale /= 10;
         }
         rest = fraction.get(digits..)?;
@@ -769,21 +772,40 @@ fn microseconds(text: &str) -> Option<u64> {
             "-" => -1,
             _ => return None,
         };
-        let part = |from: usize| rest.get(from..from + 2)?.parse::<i64>().ok();
+        let part = |from: usize| rest.get(from..from.saturating_add(2))?.parse::<i64>().ok();
         (rest.len() == 6).then_some(())?;
-        sign * (part(1)? * 3600 + part(4)? * 60)
+        let hours = part(1)?.saturating_mul(3600);
+        hours
+            .saturating_add(part(4)?.saturating_mul(60))
+            .saturating_mul(sign)
     };
     // Days since the epoch, counting years from March so that the leap day
     // is the last of its year.
     let (year, month) = if month > 2 {
-        (year, month - 3)
+        (year, month.saturating_sub(3))
     } else {
-        (year - 1, month + 9)
+        (year.saturating_sub(1), month.saturating_add(9))
     };
-    let days =
-        year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + day - 719_469;
-    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset;
-    u64::try_from(seconds * 1_000_000 + micros).ok()
+    // The year and the month are within a few digits of their ranges.
+    let of_year = month
+        .saturating_mul(153)
+        .saturating_add(2)
+        .checked_div(5)?
+        .saturating_add(day)
+        .saturating_sub(1);
+    let days = year
+        .saturating_mul(365)
+        .saturating_add((year / 4).saturating_sub(year / 100))
+        .saturating_add(year / 400)
+        .saturating_add(of_year)
+        .saturating_sub(719_468);
+    let seconds = days
+        .saturating_mul(86_400)
+        .saturating_add(hour.saturating_mul(3600))
+        .saturating_add(minute.saturating_mul(60))
+        .saturating_add(second)
+        .saturating_sub(offset);
+    u64::try_from(seconds.saturating_mul(1_000_000).saturating_add(micros)).ok()
 }
 
 #[cfg(test)]

@@ -11,7 +11,13 @@ use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::openapi::{PathsBuilder, Required};
 
 use super::workloads::{CHANGE_FORBIDDEN, read};
-use super::{NO_SESSION, Secret, error, json_response, operation, with_body};
+use super::{NO_SESSION, Secret, error, json_response, signed_in, with_body};
+
+/// An operation of this module. All of them need a session, so none can be
+/// documented without saying so.
+fn operation(id: &str, summary: &str, responses: ResponsesBuilder) -> Operation {
+    signed_in(super::operation(id, summary, responses))
+}
 
 /// `GET`: the level of a server ([`ManagementInfo`]). `PUT`: lower it
 /// ([`ManagementRequest`]).
@@ -829,22 +835,23 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             ("offset", false, "Where the page starts, from a `next`"),
         ],
     );
-    add_item_paths(add_resource_paths(add_image_paths(add_container_paths(
-        paths,
-    ))))
-    .path(
-        SERVER_MANAGEMENT_PATH,
-        PathItemBuilder::new()
-            .operation(HttpMethod::Get, level)
-            .operation(HttpMethod::Put, lower)
-            .build(),
-    )
-    .path(
-        SERVER_INVENTORY_PATH,
-        PathItemBuilder::new()
-            .operation(HttpMethod::Get, inventory)
-            .build(),
-    )
+    let paths = add_create_paths(add_container_paths(add_terminal_path(paths)));
+    let paths = add_service_paths(add_pod_paths(paths));
+    let paths = add_registry_paths(add_image_paths(paths));
+    add_item_paths(add_resource_paths(paths))
+        .path(
+            SERVER_MANAGEMENT_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Get, level)
+                .operation(HttpMethod::Put, lower)
+                .build(),
+        )
+        .path(
+            SERVER_INVENTORY_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Get, inventory)
+                .build(),
+        )
 }
 
 /// The answer of an operation that changes a container or a pod.
@@ -858,7 +865,7 @@ fn changed(conflict: &str) -> ResponsesBuilder {
     )
 }
 
-/// The paths of the images and registries of a server.
+/// The paths of the images of a server.
 fn add_image_paths(mut paths: PathsBuilder) -> PathsBuilder {
     let engine = ("engine", "`docker` or `podman` (of root)");
     let done = |id, summary, conflict: &str| {
@@ -923,7 +930,19 @@ fn add_image_paths(mut paths: PathsBuilder) -> PathsBuilder {
                 .build(),
         );
     }
+    paths
+}
+
+/// The paths of the registries of a server.
+fn add_registry_paths(paths: PathsBuilder) -> PathsBuilder {
     let closed = "The level of the server does not allow it";
+    let done = |id, summary, conflict: &str| {
+        operation(
+            id,
+            summary,
+            changed(conflict).response("400", error("The body is not what this endpoint takes")),
+        )
+    };
     let registries = with_parameters(
         operation(
             "server_registries",
@@ -1033,29 +1052,8 @@ fn add_resource_paths(mut paths: PathsBuilder) -> PathsBuilder {
     paths
 }
 
-/// The paths of the containers and pods of a server.
-fn add_container_paths(paths: PathsBuilder) -> PathsBuilder {
-    let engine = ("engine", "`docker` or `podman` (of root)");
-    let name = ("name", "Its name or ID");
-    let container = |operation| parameters(operation, &[engine, name], &[]);
-    let pod = |operation| parameters(operation, &[name], &[]);
-    let read_one = |id, summary, description, schema, conflict: &str| {
-        container(operation(
-            id,
-            summary,
-            server_errors(read(description, schema), conflict),
-        ))
-    };
-    let closed = "The level of the server does not allow it, or the engine is \
-                  not installed";
-    let refused = "The level does not allow it, Rakitra made it for an app, \
-                   it reaches the host, or it is still running";
-    let action = |id, summary| {
-        with_body(
-            operation(id, summary, changed(refused)),
-            "ContainerActionRequest",
-        )
-    };
+/// The paths that create containers, stacks and pods.
+fn add_create_paths(paths: PathsBuilder) -> PathsBuilder {
     let create = |id, summary, schema| {
         with_body(
             parameters(
@@ -1139,6 +1137,31 @@ fn add_container_paths(paths: PathsBuilder) -> PathsBuilder {
                 )
                 .build(),
         )
+}
+
+/// The paths of one container.
+fn add_container_paths(paths: PathsBuilder) -> PathsBuilder {
+    let engine = ("engine", "`docker` or `podman` (of root)");
+    let name = ("name", "Its name or ID");
+    let container = |operation| parameters(operation, &[engine, name], &[]);
+    let read_one = |id, summary, description, schema, conflict: &str| {
+        container(operation(
+            id,
+            summary,
+            server_errors(read(description, schema), conflict),
+        ))
+    };
+    let closed = "The level of the server does not allow it, or the engine is \
+                  not installed";
+    let refused = "The level does not allow it, Rakitra made it for an app, \
+                   it reaches the host, or it is still running";
+    let action = |id, summary| {
+        with_body(
+            operation(id, summary, changed(refused)),
+            "ContainerActionRequest",
+        )
+    };
+    paths
         .path(
             SERVER_CONTAINER_PATH,
             PathItemBuilder::new()
@@ -1213,6 +1236,100 @@ fn add_container_paths(paths: PathsBuilder) -> PathsBuilder {
                 )
                 .build(),
         )
+}
+
+/// The path of the terminal of a container.
+fn add_terminal_path(paths: PathsBuilder) -> PathsBuilder {
+    let engine = ("engine", "`docker` or `podman` (of root)");
+    let name = ("name", "Its name or ID");
+    let closed = "The level of the server does not allow it, or the engine is \
+                  not installed";
+    paths.path(
+        SERVER_CONTAINER_TERMINAL_PATH,
+        PathItemBuilder::new()
+            .operation(
+                HttpMethod::Get,
+                parameters(
+                    operation(
+                        "server_container_terminal",
+                        "Opens a terminal inside a running container over a \
+                             WebSocket, from `manage` up. Needs sudo mode",
+                        server_errors(
+                            ResponsesBuilder::new()
+                                .response(
+                                    "101",
+                                    ResponseBuilder::new()
+                                        .description("Switched to the WebSocket")
+                                        .build(),
+                                )
+                                .response(
+                                    "400",
+                                    error("Not a WebSocket, or a query it does not take"),
+                                )
+                                .response("401", error(NO_SESSION))
+                                .response("403", error(CHANGE_FORBIDDEN)),
+                            closed,
+                        ),
+                    ),
+                    &[engine, name],
+                    &[
+                        ("rows", false, "Lines of the window, 1 to 1000"),
+                        ("cols", false, "Columns of the window, 1 to 1000"),
+                    ],
+                ),
+            )
+            .build(),
+    )
+}
+
+/// The paths of one pod.
+fn add_pod_paths(paths: PathsBuilder) -> PathsBuilder {
+    let name = ("name", "Its name or ID");
+    let pod = |operation| parameters(operation, &[name], &[]);
+    let refused = "The level does not allow it, Rakitra made it for an app, \
+                   it reaches the host, or it is still running";
+    let action = |id, summary| {
+        with_body(
+            operation(id, summary, changed(refused)),
+            "ContainerActionRequest",
+        )
+    };
+    paths
+        .path(
+            SERVER_POD_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Delete,
+                    pod(operation(
+                        "remove_server_pod",
+                        "Removes a stopped pod of Podman, from `manage` up. \
+                         Needs sudo mode",
+                        changed(refused),
+                    )),
+                )
+                .build(),
+        )
+        .path(
+            SERVER_POD_ACTIONS_PATH,
+            PathItemBuilder::new()
+                .operation(
+                    HttpMethod::Post,
+                    pod(action(
+                        "act_on_server_pod",
+                        "Starts, stops or restarts a pod of Podman, from \
+                         `manage` up",
+                    )),
+                )
+                .build(),
+        )
+}
+
+/// The paths of the native services of a server.
+fn add_service_paths(paths: PathsBuilder) -> PathsBuilder {
+    let name = ("name", "Its name or ID");
+    let closed = "The level of the server does not allow it, or the engine is \
+                  not installed";
+    paths
         .path(
             SERVER_SERVICES_PATH,
             PathItemBuilder::new()
@@ -1287,69 +1404,6 @@ fn add_container_paths(paths: PathsBuilder) -> PathsBuilder {
                         &[name],
                         &[("lines", false, "How many, 1 to 500; 100 when absent")],
                     ),
-                )
-                .build(),
-        )
-        .path(
-            SERVER_CONTAINER_TERMINAL_PATH,
-            PathItemBuilder::new()
-                .operation(
-                    HttpMethod::Get,
-                    parameters(
-                        operation(
-                            "server_container_terminal",
-                            "Opens a terminal inside a running container over a \
-                             WebSocket, from `manage` up. Needs sudo mode",
-                            server_errors(
-                                ResponsesBuilder::new()
-                                    .response(
-                                        "101",
-                                        ResponseBuilder::new()
-                                            .description("Switched to the WebSocket")
-                                            .build(),
-                                    )
-                                    .response(
-                                        "400",
-                                        error("Not a WebSocket, or a query it does not take"),
-                                    )
-                                    .response("401", error(NO_SESSION))
-                                    .response("403", error(CHANGE_FORBIDDEN)),
-                                closed,
-                            ),
-                        ),
-                        &[engine, name],
-                        &[
-                            ("rows", false, "Lines of the window, 1 to 1000"),
-                            ("cols", false, "Columns of the window, 1 to 1000"),
-                        ],
-                    ),
-                )
-                .build(),
-        )
-        .path(
-            SERVER_POD_PATH,
-            PathItemBuilder::new()
-                .operation(
-                    HttpMethod::Delete,
-                    pod(operation(
-                        "remove_server_pod",
-                        "Removes a stopped pod of Podman, from `manage` up. \
-                         Needs sudo mode",
-                        changed(refused),
-                    )),
-                )
-                .build(),
-        )
-        .path(
-            SERVER_POD_ACTIONS_PATH,
-            PathItemBuilder::new()
-                .operation(
-                    HttpMethod::Post,
-                    pod(action(
-                        "act_on_server_pod",
-                        "Starts, stops or restarts a pod of Podman, from \
-                         `manage` up",
-                    )),
                 )
                 .build(),
         )

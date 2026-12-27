@@ -119,11 +119,11 @@ impl State {
     /// How often the page asks again on its own.
     pub(super) fn refresh(&self) -> Option<Duration> {
         match &self.page {
-            Page::Apps => Some(Duration::from_secs(5)),
-            Page::App(_, Tab::Logs) => Some(Duration::from_secs(2)),
+            Page::Apps | Page::Panel | Page::Servers | Page::Server(..) => {
+                Some(Duration::from_secs(5))
+            }
+            Page::App(_, Tab::Logs) | Page::ServerLog(..) => Some(Duration::from_secs(2)),
             Page::App(..) => Some(Duration::from_secs(3)),
-            Page::Panel | Page::Servers | Page::Server(..) => Some(Duration::from_secs(5)),
-            Page::ServerLog(..) => Some(Duration::from_secs(2)),
             Page::Build(..) if self.build.finished => None,
             Page::Build(..) => Some(Duration::from_secs(1)),
         }

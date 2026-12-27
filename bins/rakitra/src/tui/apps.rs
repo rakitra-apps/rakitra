@@ -80,7 +80,7 @@ pub(super) const fn state_word(state: DeploymentState) -> (&'static str, Tone) {
 fn row(app: &AppListing, stats: Option<&Stats>) -> Row {
     let dash = || ("-".to_owned(), Tone::Muted);
     let usage = stats.and_then(|stats| stats.usage);
-    let status = match usage {
+    let running = match usage {
         None => ("…".to_owned(), Tone::Muted),
         Some(usage) if !usage.measured => ("unknown".to_owned(), Tone::Muted),
         Some(usage) if usage.instances > 0 => ("running".to_owned(), Tone::Good),
@@ -105,7 +105,7 @@ fn row(app: &AppListing, stats: Option<&Stats>) -> Row {
                 Tone::Muted,
             ),
             (app.runtime.clone(), Tone::Muted),
-            status,
+            running,
             cpu,
             memory,
             last,
@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn no_apps_says_how_to_make_one() {
         let content = content(&[], &HashMap::new());
-        assert!(content.rows.is_empty());
+        assert_eq!(content.rows.len(), 0);
         assert!(content.lines[0].0.contains("rakitra app create"));
     }
 }

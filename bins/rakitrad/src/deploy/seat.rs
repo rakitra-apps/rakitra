@@ -1087,7 +1087,7 @@ mod tests {
         let pulled = seat
             .pull_image(&app(), ContainerEngine::Podman, &image)
             .await;
-        let built = seat
+        let made = seat
             .build_image(
                 &app(),
                 ContainerEngine::Podman,
@@ -1097,7 +1097,7 @@ mod tests {
             .await;
 
         assert_eq!(pulled.unwrap(), digest());
-        assert_eq!(built.unwrap(), digest());
+        assert_eq!(made.unwrap(), digest());
         let seen = seen.lock().unwrap();
         assert!(matches!(
             seen[0],

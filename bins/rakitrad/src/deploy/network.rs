@@ -49,11 +49,11 @@ impl Deployer {
     pub(super) async fn sync_network(&self, id: ServerId) -> anyhow::Result<()> {
         let _turn = self.network_turn.acquire().await?;
         let network = wire(self.database.server_network(id).await?)?;
-        let sent = self
+        let unchanged = self
             .networks_sent
             .lock()
             .is_ok_and(|sent| sent.get(&id) == Some(&network));
-        if sent {
+        if unchanged {
             return Ok(());
         }
         let seat = self.seat_on(id).await?;

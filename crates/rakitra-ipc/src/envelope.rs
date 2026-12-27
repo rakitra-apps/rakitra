@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn json_whitespace_before_the_object_is_allowed() {
         let envelope = decode(&format!(
-            " \r\n\t{{\"v\":18,\"id\":\"{ID}\",\"body\":\"ping\"}}"
+            " \r\n\t{{\"v\":21,\"id\":\"{ID}\",\"body\":\"ping\"}}"
         ))
         .unwrap();
 
@@ -467,19 +467,19 @@ mod tests {
     #[test]
     fn other_versions_are_reported_as_a_mismatch_whatever_the_payload() {
         let cases = [
-            (r#"{"v":22,"id":"x","body":"ping"}"#.to_owned(), 22),
+            (r#"{"v":23,"id":"x","body":"ping"}"#.to_owned(), 23),
             (r#"{"v":0}"#.to_owned(), 0),
             (
                 r#"{"v":65535,"future":{"shape":[1,2,3]}}"#.to_owned(),
                 65535,
             ),
-            (format!(r#"{{"body":"ping","id":"{ID}","v":22}}"#), 22),
-            (r#"{"v":22,"rejected":"something_new"}"#.to_owned(), 22),
+            (format!(r#"{{"body":"ping","id":"{ID}","v":23}}"#), 23),
+            (r#"{"v":23,"rejected":"something_new"}"#.to_owned(), 23),
         ];
         for (json, theirs) in cases {
             let result = decode(&json);
             assert!(
-                matches!(result, Err(IpcError::VersionMismatch { ours: 20, theirs: t }) if t == theirs),
+                matches!(result, Err(IpcError::VersionMismatch { ours: PROTOCOL_VERSION, theirs: t }) if t == theirs),
                 "{json}: {result:?}"
             );
         }

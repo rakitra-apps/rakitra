@@ -215,7 +215,12 @@ pub(crate) async fn build<R: Runner>(
     let tag = format!("--tag={}", new_name(tag)?);
     let context = match branch {
         // Without `.git` the engine takes the URL for an archive.
-        Some(branch) if url.as_str().ends_with(".git") => {
+        Some(branch)
+            if url
+                .as_str()
+                .rsplit_once('.')
+                .is_some_and(|(_, end)| end == "git") =>
+        {
             format!("{}#{}", url.as_str(), branch.as_str())
         }
         Some(_) => {

@@ -371,30 +371,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 "The environment's id",
             ),
         )
-        .path(
-            ENVIRONMENT_APPS_PATH,
-            collection(
-                ("apps", "Every app of an environment, by name", "Apps"),
-                (
-                    "create_app",
-                    "Creates an app in an environment, on the main server unless \
-                     server_id names another",
-                    "AppInfo",
-                ),
-                Body {
-                    schema: "NewAppRequest",
-                    invalid: "name_invalid, memory_invalid, cpu_invalid, \
-                              container_image_invalid, container_port_invalid or \
-                              container_engine_unsupported",
-                    taken: "name_taken",
-                },
-                Some(Parent {
-                    id: "The environment's id",
-                    missing: "No such environment",
-                    missing_on_create: "No such environment, or no such server",
-                }),
-            ),
-        )
+        .path(ENVIRONMENT_APPS_PATH, environment_apps_item())
         .path(
             APP_PATH,
             item(
@@ -410,6 +387,31 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
         )
         .path(APPS_PATH, app_listings_item())
         .path(APP_CONTAINER_PATH, app_container_item())
+}
+
+/// The apps of an environment.
+fn environment_apps_item() -> PathItem {
+    collection(
+        ("apps", "Every app of an environment, by name", "Apps"),
+        (
+            "create_app",
+            "Creates an app in an environment, on the main server unless \
+                     server_id names another",
+            "AppInfo",
+        ),
+        Body {
+            schema: "NewAppRequest",
+            invalid: "name_invalid, memory_invalid, cpu_invalid, \
+                              container_image_invalid, container_port_invalid or \
+                              container_engine_unsupported",
+            taken: "name_taken",
+        },
+        Some(Parent {
+            id: "The environment's id",
+            missing: "No such environment",
+            missing_on_create: "No such environment, or no such server",
+        }),
+    )
 }
 
 /// `PUT /v1/apps/{id}/container`.
@@ -790,7 +792,7 @@ mod tests {
         let (names, required) = properties("NewContainer");
         assert_eq!(
             (names, required),
-            (set(&["compose", "image", "port"]), set(&["port"]))
+            (set(&["compose", "engine", "image", "port"]), set(&["port"]))
         );
     }
 

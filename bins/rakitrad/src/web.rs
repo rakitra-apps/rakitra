@@ -12,6 +12,7 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use rust_embed::{EmbeddedFile, RustEmbed};
+use std::fmt::Write as _;
 
 #[derive(RustEmbed)]
 #[folder = "../../web/build"]
@@ -138,7 +139,11 @@ fn accepts(headers: &HeaderMap, encoding: &str) -> bool {
 /// A strong validator from the first half of the content's hash.
 fn entity_tag(hash: &[u8; 32]) -> String {
     let (half, _) = hash.split_at(16);
-    let hex: String = half.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = half.iter().fold(String::new(), |mut hex, byte| {
+        // Writing to a string cannot fail.
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
     format!("\"{hex}\"")
 }
 

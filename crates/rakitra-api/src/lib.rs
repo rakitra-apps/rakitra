@@ -183,6 +183,8 @@ pub const PATHS: &[&str] = &[
     AGENT_JOIN_PATH,
     APPS_PATH,
     APP_PATH,
+    APP_CONNECTIONS_PATH,
+    APP_CONNECTION_PATH,
     APP_CONTAINER_PATH,
     APP_DEPLOYMENTS_PATH,
     APP_DOMAINS_PATH,
@@ -194,8 +196,11 @@ pub const PATHS: &[&str] = &[
     APP_LOGS_PATH,
     APP_LOG_STREAM_PATH,
     APP_RELEASES_PATH,
+    APP_STRICT_PATH,
+    APP_USAGE_PATH,
     AUDIT_PATH,
     DEPLOYMENT_PATH,
+    DEPLOYMENT_BUILD_LOG_PATH,
     DNS_PROVIDERS_PATH,
     DNS_PROVIDER_PATH,
     DOMAIN_PATH,
@@ -218,39 +223,40 @@ pub const PATHS: &[&str] = &[
     PROJECT_ENVIRONMENTS_PATH,
     SERVERS_PATH,
     SERVER_PATH,
-    SERVER_MANAGEMENT_PATH,
-    SERVER_INVENTORY_PATH,
+    SERVER_CONFIGS_PATH,
+    SERVER_CONFIG_PATH,
+    SERVER_CONTAINERS_PATH,
     SERVER_CONTAINER_PATH,
     SERVER_CONTAINER_ACTIONS_PATH,
-    SERVER_CONTAINER_USAGE_PATH,
     SERVER_CONTAINER_LOGS_PATH,
     SERVER_CONTAINER_TERMINAL_PATH,
+    SERVER_CONTAINER_USAGE_PATH,
+    SERVER_IMAGE_BUILD_PATH,
+    SERVER_IMAGE_PRUNE_PATH,
+    SERVER_IMAGE_PULL_PATH,
+    SERVER_IMAGE_PUSH_PATH,
+    SERVER_IMAGE_REMOVE_PATH,
+    SERVER_IMAGE_TAG_PATH,
+    SERVER_INVENTORY_PATH,
+    SERVER_MANAGEMENT_PATH,
+    SERVER_NETWORK_CREATE_PATH,
+    SERVER_NETWORK_PRUNE_PATH,
+    SERVER_NETWORK_REMOVE_PATH,
+    SERVER_PODS_PATH,
     SERVER_POD_PATH,
     SERVER_POD_ACTIONS_PATH,
-    SERVER_CONTAINERS_PATH,
-    SERVER_PODS_PATH,
-    SERVER_STACKS_PATH,
+    SERVER_REGISTRIES_PATH,
+    SERVER_REGISTRY_PATH,
+    SERVER_SECRETS_PATH,
+    SERVER_SECRET_PATH,
     SERVER_SERVICES_PATH,
     SERVER_SERVICE_ACTIONS_PATH,
     SERVER_SERVICE_LOGS_PATH,
-    SERVER_IMAGE_PULL_PATH,
-    SERVER_IMAGE_TAG_PATH,
-    SERVER_IMAGE_PUSH_PATH,
-    SERVER_IMAGE_REMOVE_PATH,
-    SERVER_IMAGE_PRUNE_PATH,
-    SERVER_IMAGE_BUILD_PATH,
-    SERVER_REGISTRIES_PATH,
-    SERVER_REGISTRY_PATH,
+    SERVER_STACKS_PATH,
+    SERVER_USAGE_PATH,
     SERVER_VOLUME_CREATE_PATH,
-    SERVER_VOLUME_REMOVE_PATH,
     SERVER_VOLUME_PRUNE_PATH,
-    SERVER_NETWORK_CREATE_PATH,
-    SERVER_NETWORK_REMOVE_PATH,
-    SERVER_NETWORK_PRUNE_PATH,
-    SERVER_SECRETS_PATH,
-    SERVER_SECRET_PATH,
-    SERVER_CONFIGS_PATH,
-    SERVER_CONFIG_PATH,
+    SERVER_VOLUME_REMOVE_PATH,
     SESSION_PATH,
     REAUTH_PATH,
     USERS_PATH,
@@ -558,6 +564,15 @@ pub struct ErrorDetail {
     pub message: String,
 }
 
+const CONTAINER_IMAGE_RULE: &str = "an image is named with its registry, such as docker.io/library/nginx:1.27, at most 255 characters";
+const CONTAINER_CAPABILITY_RULE: &str =
+    "a container app may get CHOWN, NET_BIND_SERVICE, SETGID and SETUID";
+const CONTAINER_ENGINE_RULE: &str =
+    "the engine is podman or docker; Docker runs no Compose file and relaxes no default";
+const CONNECTION_RULE: &str = "a connection reaches another app on the same server, or one loopback or private ip:port outside 20000 to 30999";
+const PANEL_PATH_RULE: &str = "use the other path: the server's own socket to go private or to confirm that, the panel domain to confirm going public";
+const PANEL_READY_RULE: &str = "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public";
+
 /// Why a request failed. Each code has one HTTP status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -643,10 +658,10 @@ pub enum ErrorCode {
     PanelNotReady,
     /// A container app with an image takes no Git source or upload (409).
     ContainerApp,
-    /// A container app built from its source takes no image (409).
-    BuiltFromSource,
     /// Only a container app is deployed from an image (409).
     NotContainerApp,
+    /// A container app built from its source takes no image (409).
+    BuiltFromSource,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
@@ -934,28 +949,16 @@ impl ErrorCode {
             Self::PanelIsPublic => {
                 "the panel is public; make it private before changing its domain"
             }
-            Self::PanelNotReady => {
-                "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public"
-            }
+            Self::PanelNotReady => PANEL_READY_RULE,
             Self::ContainerApp => "a container app is deployed from its image",
             Self::NotContainerApp => "only a container app has an image and container options",
             Self::BuiltFromSource => "the app is built from its source, so it takes no image",
-            Self::ContainerImageInvalid => {
-                "an image is named with its registry, such as docker.io/library/nginx:1.27, at most 255 characters"
-            }
+            Self::ContainerImageInvalid => CONTAINER_IMAGE_RULE,
             Self::ContainerPortInvalid => "a container port is a number from 1 to 65535",
-            Self::ContainerCapabilityInvalid => {
-                "a container app may get CHOWN, NET_BIND_SERVICE, SETGID and SETUID"
-            }
-            Self::ContainerEngineUnsupported => {
-                "the engine is podman or docker; Docker runs no Compose file and relaxes no default"
-            }
-            Self::ConnectionInvalid => {
-                "a connection reaches another app on the same server, or one loopback or private ip:port outside 20000 to 30999"
-            }
-            Self::PanelWrongPath => {
-                "use the other path: the server's own socket to go private or to confirm that, the panel domain to confirm going public"
-            }
+            Self::ContainerCapabilityInvalid => CONTAINER_CAPABILITY_RULE,
+            Self::ContainerEngineUnsupported => CONTAINER_ENGINE_RULE,
+            Self::ConnectionInvalid => CONNECTION_RULE,
+            Self::PanelWrongPath => PANEL_PATH_RULE,
             Self::DomainRedirectTarget => "another domain redirects to it; delete that one first",
             Self::CertificateNotDue => {
                 "the certificate is valid for more than 30 days; it is renewed then"
@@ -1863,7 +1866,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..22],
+            error_table()[..23],
             [
                 (
                     400,
@@ -1959,7 +1962,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages_continued() {
         assert_eq!(
-            error_table()[22..30],
+            error_table()[23..34],
             [
                 (
                     409,
@@ -2006,6 +2009,16 @@ mod tests {
                     "container_app",
                     "a container app is deployed from its image"
                 ),
+                (
+                    409,
+                    "not_container_app",
+                    "only a container app has an image and container options"
+                ),
+                (
+                    409,
+                    "built_from_source",
+                    "the app is built from its source, so it takes no image"
+                ),
             ]
         );
     }
@@ -2013,7 +2026,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[32..38],
+            error_table()[34..40],
             [
                 (
                     413,
@@ -2048,7 +2061,7 @@ mod tests {
     #[test]
     fn errors_from_422_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[38..],
+            error_table()[40..42],
             [
                 (
                     422,
@@ -2060,6 +2073,15 @@ mod tests {
                     "name_invalid",
                     "a name is lowercase letters, digits and single hyphens, starting with a letter and not ending with a hyphen; at most 29 characters for an app, 63 for the rest"
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn errors_of_app_settings_map_to_fixed_statuses_and_messages() {
+        assert_eq!(
+            error_table()[42..],
+            [
                 (
                     422,
                     "memory_invalid",
@@ -2223,108 +2245,118 @@ mod tests {
         names.iter().map(|&name| name.to_owned()).collect()
     }
 
+    /// The paths and methods up to the servers, in the order of the document.
+    fn paths_before_servers() -> Vec<(String, BTreeSet<String>)> {
+        vec![
+            (PASSWORD_PATH.to_owned(), set(&["put"])),
+            (RECOVERY_CODES_PATH.to_owned(), set(&["post"])),
+            (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
+            (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
+            (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
+            (AGENT_JOIN_PATH.to_owned(), set(&["post"])),
+            (APPS_PATH.to_owned(), set(&["get"])),
+            (APP_PATH.to_owned(), set(&["get", "delete"])),
+            (APP_CONNECTIONS_PATH.to_owned(), set(&["get", "post"])),
+            (APP_CONNECTION_PATH.to_owned(), set(&["delete"])),
+            (APP_CONTAINER_PATH.to_owned(), set(&["put"])),
+            (APP_DEPLOYMENTS_PATH.to_owned(), set(&["get", "post"])),
+            (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
+            (APP_ENV_PATH.to_owned(), set(&["get"])),
+            (APP_ENV_VAR_PATH.to_owned(), set(&["get", "put", "delete"])),
+            (APP_GIT_PATH.to_owned(), set(&["get", "put", "delete"])),
+            (APP_GIT_TOKEN_PATH.to_owned(), set(&["put", "delete"])),
+            (APP_GIT_WEBHOOK_PATH.to_owned(), set(&["post", "delete"])),
+            (APP_LOGS_PATH.to_owned(), set(&["get"])),
+            (APP_LOG_STREAM_PATH.to_owned(), set(&["get"])),
+            (APP_RELEASES_PATH.to_owned(), set(&["get"])),
+            (APP_STRICT_PATH.to_owned(), set(&["put"])),
+            (APP_USAGE_PATH.to_owned(), set(&["get"])),
+            (AUDIT_PATH.to_owned(), set(&["get"])),
+            (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
+            (DEPLOYMENT_BUILD_LOG_PATH.to_owned(), set(&["get"])),
+            (DNS_PROVIDERS_PATH.to_owned(), set(&["get", "post"])),
+            (DNS_PROVIDER_PATH.to_owned(), set(&["delete"])),
+            (DOMAIN_PATH.to_owned(), set(&["get", "delete"])),
+            (DOMAIN_RENEW_PATH.to_owned(), set(&["post"])),
+            (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
+            (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
+            (HEALTH_PATH.to_owned(), set(&["get"])),
+            (GITHUB_HOOK_PATH.to_owned(), set(&["post"])),
+            (GITLAB_HOOK_PATH.to_owned(), set(&["post"])),
+            (HOST_ACME_PATH.to_owned(), set(&["get", "put"])),
+            (HOST_FIREWALL_PATH.to_owned(), set(&["post"])),
+            (HOST_FIREWALL_CONFIRM_PATH.to_owned(), set(&["post"])),
+            (HOST_HARDEN_PATH.to_owned(), set(&["post"])),
+            (PANEL_PATH.to_owned(), set(&["get"])),
+            (PANEL_CONFIRM_PATH.to_owned(), set(&["post"])),
+            (PANEL_DOMAIN_PATH.to_owned(), set(&["get", "put"])),
+            (PANEL_MODE_PATH.to_owned(), set(&["put"])),
+            (PROJECTS_PATH.to_owned(), set(&["get", "post"])),
+            (PROJECT_PATH.to_owned(), set(&["get", "delete"])),
+            (PROJECT_ENVIRONMENTS_PATH.to_owned(), set(&["get", "post"])),
+        ]
+    }
+
+    /// The paths and methods from the servers on, in the order of the document.
+    fn paths_from_servers() -> Vec<(String, BTreeSet<String>)> {
+        vec![
+            (SERVERS_PATH.to_owned(), set(&["get", "post"])),
+            (SERVER_PATH.to_owned(), set(&["delete"])),
+            (SERVER_CONFIGS_PATH.to_owned(), set(&["get"])),
+            (
+                SERVER_CONFIG_PATH.to_owned(),
+                set(&["get", "put", "delete"]),
+            ),
+            (SERVER_CONTAINERS_PATH.to_owned(), set(&["post"])),
+            (SERVER_CONTAINER_PATH.to_owned(), set(&["get", "delete"])),
+            (SERVER_CONTAINER_ACTIONS_PATH.to_owned(), set(&["post"])),
+            (SERVER_CONTAINER_LOGS_PATH.to_owned(), set(&["get"])),
+            (SERVER_CONTAINER_TERMINAL_PATH.to_owned(), set(&["get"])),
+            (SERVER_CONTAINER_USAGE_PATH.to_owned(), set(&["get"])),
+            (SERVER_IMAGE_BUILD_PATH.to_owned(), set(&["post"])),
+            (SERVER_IMAGE_PRUNE_PATH.to_owned(), set(&["post"])),
+            (SERVER_IMAGE_PULL_PATH.to_owned(), set(&["post"])),
+            (SERVER_IMAGE_PUSH_PATH.to_owned(), set(&["post"])),
+            (SERVER_IMAGE_REMOVE_PATH.to_owned(), set(&["post"])),
+            (SERVER_IMAGE_TAG_PATH.to_owned(), set(&["post"])),
+            (SERVER_INVENTORY_PATH.to_owned(), set(&["get"])),
+            (SERVER_MANAGEMENT_PATH.to_owned(), set(&["get", "put"])),
+            (SERVER_NETWORK_CREATE_PATH.to_owned(), set(&["post"])),
+            (SERVER_NETWORK_PRUNE_PATH.to_owned(), set(&["post"])),
+            (SERVER_NETWORK_REMOVE_PATH.to_owned(), set(&["post"])),
+            (SERVER_PODS_PATH.to_owned(), set(&["post"])),
+            (SERVER_POD_PATH.to_owned(), set(&["delete"])),
+            (SERVER_POD_ACTIONS_PATH.to_owned(), set(&["post"])),
+            (SERVER_REGISTRIES_PATH.to_owned(), set(&["get"])),
+            (SERVER_REGISTRY_PATH.to_owned(), set(&["put", "delete"])),
+            (SERVER_SECRETS_PATH.to_owned(), set(&["get"])),
+            (SERVER_SECRET_PATH.to_owned(), set(&["put", "delete"])),
+            (SERVER_SERVICES_PATH.to_owned(), set(&["get"])),
+            (SERVER_SERVICE_ACTIONS_PATH.to_owned(), set(&["post"])),
+            (SERVER_SERVICE_LOGS_PATH.to_owned(), set(&["get"])),
+            (SERVER_STACKS_PATH.to_owned(), set(&["post"])),
+            (SERVER_USAGE_PATH.to_owned(), set(&["get"])),
+            (SERVER_VOLUME_CREATE_PATH.to_owned(), set(&["post"])),
+            (SERVER_VOLUME_PRUNE_PATH.to_owned(), set(&["post"])),
+            (SERVER_VOLUME_REMOVE_PATH.to_owned(), set(&["post"])),
+            (SESSION_PATH.to_owned(), set(&["get", "post", "delete"])),
+            (REAUTH_PATH.to_owned(), set(&["post"])),
+            (USERS_PATH.to_owned(), set(&["get", "post"])),
+            (USER_PATH.to_owned(), set(&["delete"])),
+            (USER_PASSWORD_PATH.to_owned(), set(&["put"])),
+            (USER_SECOND_FACTOR_PATH.to_owned(), set(&["delete"])),
+            (USER_SESSIONS_PATH.to_owned(), set(&["delete"])),
+            (VERSION_PATH.to_owned(), set(&["get"])),
+        ]
+    }
+
     #[test]
     fn document_lists_every_path_with_its_methods() {
         let document = document();
 
-        assert_eq!(
-            methods(&document),
-            [
-                (PASSWORD_PATH.to_owned(), set(&["put"])),
-                (RECOVERY_CODES_PATH.to_owned(), set(&["post"])),
-                (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
-                (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
-                (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
-                (AGENT_JOIN_PATH.to_owned(), set(&["post"])),
-                (APPS_PATH.to_owned(), set(&["get"])),
-                (APP_PATH.to_owned(), set(&["get", "delete"])),
-                (APP_CONTAINER_PATH.to_owned(), set(&["put"])),
-                (APP_CONNECTIONS_PATH.to_owned(), set(&["get", "post"])),
-                (APP_CONNECTION_PATH.to_owned(), set(&["delete"])),
-                (APP_STRICT_PATH.to_owned(), set(&["put"])),
-                (APP_DEPLOYMENTS_PATH.to_owned(), set(&["get", "post"])),
-                (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
-                (APP_ENV_PATH.to_owned(), set(&["get"])),
-                (APP_ENV_VAR_PATH.to_owned(), set(&["get", "put", "delete"])),
-                (APP_GIT_PATH.to_owned(), set(&["get", "put", "delete"])),
-                (APP_GIT_TOKEN_PATH.to_owned(), set(&["put", "delete"])),
-                (APP_GIT_WEBHOOK_PATH.to_owned(), set(&["post", "delete"])),
-                (APP_LOGS_PATH.to_owned(), set(&["get"])),
-                (APP_LOG_STREAM_PATH.to_owned(), set(&["get"])),
-                (APP_RELEASES_PATH.to_owned(), set(&["get"])),
-                (APP_USAGE_PATH.to_owned(), set(&["get"])),
-                (DEPLOYMENT_BUILD_LOG_PATH.to_owned(), set(&["get"])),
-                (SERVER_USAGE_PATH.to_owned(), set(&["get"])),
-                (AUDIT_PATH.to_owned(), set(&["get"])),
-                (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
-                (DNS_PROVIDERS_PATH.to_owned(), set(&["get", "post"])),
-                (DNS_PROVIDER_PATH.to_owned(), set(&["delete"])),
-                (DOMAIN_PATH.to_owned(), set(&["get", "delete"])),
-                (DOMAIN_RENEW_PATH.to_owned(), set(&["post"])),
-                (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
-                (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
-                (HEALTH_PATH.to_owned(), set(&["get"])),
-                (GITHUB_HOOK_PATH.to_owned(), set(&["post"])),
-                (GITLAB_HOOK_PATH.to_owned(), set(&["post"])),
-                (HOST_ACME_PATH.to_owned(), set(&["get", "put"])),
-                (HOST_FIREWALL_PATH.to_owned(), set(&["post"])),
-                (HOST_FIREWALL_CONFIRM_PATH.to_owned(), set(&["post"])),
-                (HOST_HARDEN_PATH.to_owned(), set(&["post"])),
-                (PANEL_PATH.to_owned(), set(&["get"])),
-                (PANEL_CONFIRM_PATH.to_owned(), set(&["post"])),
-                (PANEL_DOMAIN_PATH.to_owned(), set(&["get", "put"])),
-                (PANEL_MODE_PATH.to_owned(), set(&["put"])),
-                (PROJECTS_PATH.to_owned(), set(&["get", "post"])),
-                (PROJECT_PATH.to_owned(), set(&["get", "delete"])),
-                (PROJECT_ENVIRONMENTS_PATH.to_owned(), set(&["get", "post"])),
-                (SERVERS_PATH.to_owned(), set(&["get", "post"])),
-                (SERVER_PATH.to_owned(), set(&["delete"])),
-                (SERVER_MANAGEMENT_PATH.to_owned(), set(&["get", "put"])),
-                (SERVER_INVENTORY_PATH.to_owned(), set(&["get"])),
-                (SERVER_CONTAINER_PATH.to_owned(), set(&["get", "delete"])),
-                (SERVER_CONTAINER_ACTIONS_PATH.to_owned(), set(&["post"])),
-                (SERVER_CONTAINER_USAGE_PATH.to_owned(), set(&["get"])),
-                (SERVER_CONTAINER_LOGS_PATH.to_owned(), set(&["get"])),
-                (SERVER_CONTAINER_TERMINAL_PATH.to_owned(), set(&["get"])),
-                (SERVER_POD_PATH.to_owned(), set(&["delete"])),
-                (SERVER_POD_ACTIONS_PATH.to_owned(), set(&["post"])),
-                (SERVER_CONTAINERS_PATH.to_owned(), set(&["post"])),
-                (SERVER_PODS_PATH.to_owned(), set(&["post"])),
-                (SERVER_STACKS_PATH.to_owned(), set(&["post"])),
-                (SERVER_SERVICES_PATH.to_owned(), set(&["get"])),
-                (SERVER_SERVICE_ACTIONS_PATH.to_owned(), set(&["post"])),
-                (SERVER_SERVICE_LOGS_PATH.to_owned(), set(&["get"])),
-                (SERVER_IMAGE_PULL_PATH.to_owned(), set(&["post"])),
-                (SERVER_IMAGE_TAG_PATH.to_owned(), set(&["post"])),
-                (SERVER_IMAGE_PUSH_PATH.to_owned(), set(&["post"])),
-                (SERVER_IMAGE_REMOVE_PATH.to_owned(), set(&["post"])),
-                (SERVER_IMAGE_PRUNE_PATH.to_owned(), set(&["post"])),
-                (SERVER_IMAGE_BUILD_PATH.to_owned(), set(&["post"])),
-                (SERVER_REGISTRIES_PATH.to_owned(), set(&["get"])),
-                (SERVER_SECRETS_PATH.to_owned(), set(&["get"])),
-                (SERVER_SECRET_PATH.to_owned(), set(&["put", "delete"])),
-                (SERVER_CONFIGS_PATH.to_owned(), set(&["get"])),
-                (
-                    SERVER_CONFIG_PATH.to_owned(),
-                    set(&["get", "put", "delete"])
-                ),
-                (SERVER_REGISTRY_PATH.to_owned(), set(&["put", "delete"])),
-                (SERVER_VOLUME_CREATE_PATH.to_owned(), set(&["post"])),
-                (SERVER_VOLUME_REMOVE_PATH.to_owned(), set(&["post"])),
-                (SERVER_VOLUME_PRUNE_PATH.to_owned(), set(&["post"])),
-                (SERVER_NETWORK_CREATE_PATH.to_owned(), set(&["post"])),
-                (SERVER_NETWORK_REMOVE_PATH.to_owned(), set(&["post"])),
-                (SERVER_NETWORK_PRUNE_PATH.to_owned(), set(&["post"])),
-                (SESSION_PATH.to_owned(), set(&["get", "post", "delete"])),
-                (REAUTH_PATH.to_owned(), set(&["post"])),
-                (USERS_PATH.to_owned(), set(&["get", "post"])),
-                (USER_PATH.to_owned(), set(&["delete"])),
-                (USER_PASSWORD_PATH.to_owned(), set(&["put"])),
-                (USER_SECOND_FACTOR_PATH.to_owned(), set(&["delete"])),
-                (USER_SESSIONS_PATH.to_owned(), set(&["delete"])),
-                (VERSION_PATH.to_owned(), set(&["get"])),
-            ]
-        );
+        let mut expected = paths_before_servers();
+        expected.extend(paths_from_servers());
+        assert_eq!(methods(&document), expected);
         let listed: Vec<String> = methods(&document)
             .into_iter()
             .map(|(path, _)| path)
@@ -2333,10 +2365,14 @@ mod tests {
         for (path, item) in document["paths"].as_object().unwrap() {
             for (method, operation) in item.as_object().unwrap() {
                 let responses = keys(&operation["responses"]);
+                // A terminal answers by switching to a WebSocket.
+                let success: &[&str] = if path == SERVER_CONTAINER_TERMINAL_PATH {
+                    &["101"]
+                } else {
+                    &["200", "201", "202", "204"]
+                };
                 assert!(
-                    ["200", "201", "202", "204"]
-                        .iter()
-                        .any(|status| responses.contains(*status)),
+                    success.iter().any(|status| responses.contains(*status)),
                     "{method} {path}"
                 );
                 assert!(responses.contains("default"), "{method} {path}");
@@ -2426,7 +2462,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (56, 12));
+        assert_eq!((signed, by_root), (103, 12));
     }
 
     #[test]
@@ -2473,7 +2509,9 @@ mod tests {
             assert_eq!(parameters[0]["in"], "path");
             assert_eq!(parameters[0]["required"], true);
             assert_eq!(parameters[0]["schema"]["type"], "string");
-            assert_eq!(parameters.as_array().unwrap().len(), 1);
+            // A connection is also named in the path.
+            let count = if path == APP_CONNECTION_PATH { 2 } else { 1 };
+            assert_eq!(parameters.as_array().unwrap().len(), count);
         }
     }
 

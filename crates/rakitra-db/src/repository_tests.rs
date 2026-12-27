@@ -537,7 +537,7 @@ async fn container_options_are_replaced_and_audited() {
         [
             Some(
                 "edge writable_root=true \
-                 capabilities=CHOWN,NET_BIND_SERVICE,SETGID,SETUID"
+                 capabilities=CHOWN,SETGID,SETUID,NET_BIND_SERVICE"
             ),
             Some("edge writable_root=false capabilities=none"),
         ]
@@ -1179,7 +1179,7 @@ fn corruptions() -> Vec<(&'static str, String, &'static str)> {
         "d".repeat(60)
     );
     assert_eq!(long_base.len(), 252);
-    vec![
+    let mut all = vec![
         ("servers", "id = 'not-a-uuid'".to_owned(), "server id"),
         ("servers", "name = 'Main'".to_owned(), "server name"),
         ("servers", "role = 'boss'".to_owned(), "server role"),
@@ -1196,6 +1196,29 @@ fn corruptions() -> Vec<(&'static str, String, &'static str)> {
             "environment project id",
         ),
         ("environments", "name = ''".to_owned(), "environment name"),
+        ("domains", "id = 'not-a-uuid'".to_owned(), "domain id"),
+        (
+            "domains",
+            "app_id = 'not-a-uuid'".to_owned(),
+            "domain app id",
+        ),
+        ("domains", "host = 'Example.com'".to_owned(), "domain host"),
+        ("domains", "host = 'example.com.'".to_owned(), "domain host"),
+        ("domains", "host = 'localhost'".to_owned(), "domain host"),
+        ("domains", "wildcard = 2".to_owned(), "domain host"),
+        ("domains", "wildcard = -1".to_owned(), "domain host"),
+        (
+            "domains",
+            format!("wildcard = 1, host = '{long_base}'"),
+            "domain host",
+        ),
+    ];
+    all.extend(app_corruptions());
+    all
+}
+
+fn app_corruptions() -> Vec<(&'static str, String, &'static str)> {
+    vec![
         ("apps", "id = 'not-a-uuid'".to_owned(), "app id"),
         (
             "apps",
@@ -1245,43 +1268,27 @@ fn corruptions() -> Vec<(&'static str, String, &'static str)> {
         ),
         (
             "apps",
-            "runtime = 'podman', image = 'a.io/app', container_port = 80, \\
+            "runtime = 'podman', image = 'a.io/app', container_port = 80, \
              capabilities = 'ALL'"
                 .to_owned(),
             "app capabilities",
         ),
         (
             "apps",
-            "runtime = 'podman', image = 'a.io/app', container_port = 80, \\
+            "runtime = 'podman', image = 'a.io/app', container_port = 80, \
              capabilities = 'SETUID,CHOWN'"
                 .to_owned(),
             "app capabilities",
         ),
         (
             "apps",
-            "runtime = 'podman', image = 'a.io/app', container_port = 80, \\
+            "runtime = 'podman', image = 'a.io/app', container_port = 80, \
              capabilities = 'CHOWN,CHOWN'"
                 .to_owned(),
             "app capabilities",
         ),
         ("apps", "capabilities = 'CHOWN'".to_owned(), "app runtime"),
         ("apps", "writable_root = 1".to_owned(), "app runtime"),
-        ("domains", "id = 'not-a-uuid'".to_owned(), "domain id"),
-        (
-            "domains",
-            "app_id = 'not-a-uuid'".to_owned(),
-            "domain app id",
-        ),
-        ("domains", "host = 'Example.com'".to_owned(), "domain host"),
-        ("domains", "host = 'example.com.'".to_owned(), "domain host"),
-        ("domains", "host = 'localhost'".to_owned(), "domain host"),
-        ("domains", "wildcard = 2".to_owned(), "domain host"),
-        ("domains", "wildcard = -1".to_owned(), "domain host"),
-        (
-            "domains",
-            format!("wildcard = 1, host = '{long_base}'"),
-            "domain host",
-        ),
     ]
 }
 

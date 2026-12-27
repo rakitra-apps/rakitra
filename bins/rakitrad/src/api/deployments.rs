@@ -399,7 +399,7 @@ mod tests {
         archive: &[u8],
     ) -> crate::server::tests::Answer {
         let mut raw = format!(
-            "POST {} HTTP/1.1\r\nHost: rakitrad\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\n",
+            "POST {} HTTP/1.1\r\nHost: rakitra\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\n",
             at(APP_DEPLOYMENTS_PATH, app),
             archive.len()
         );

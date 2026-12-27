@@ -161,9 +161,7 @@ fn the_services_are_counted() {
         Err(ComposeError::Services(ServicesError::Count))
     ));
     let mut nine = "services:\n".to_owned();
-    for i in 0..9 {
-        nine.push_str(&format!("  s{i}: {{image: docker.io/library/redis}}\n"));
-    }
+    nine.extend((0..9).map(|i| format!("  s{i}: {{image: docker.io/library/redis}}\n")));
     assert!(matches!(
         read(&nine),
         Err(ComposeError::Services(ServicesError::Count))

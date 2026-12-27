@@ -136,7 +136,7 @@ mod tests {
         body: Option<&Value>,
     ) -> Answer {
         use std::fmt::Write as _;
-        let mut raw = format!("{method} {target} HTTP/1.1\r\nHost: panel\r\n");
+        let mut raw = format!("{method} {target} HTTP/1.1\r\nHost: rakitra\r\n");
         for (name, value) in headers {
             write!(raw, "{name}: {value}\r\n").unwrap();
         }

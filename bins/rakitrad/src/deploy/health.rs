@@ -36,9 +36,8 @@ pub(crate) async fn check_published(address: SocketAddr) -> Result<(), String> {
             .map_err(|e| format!("connecting to {address}: {e}"))?;
         let closed = || Err(format!("nothing listens behind {address}"));
         match tokio::time::timeout(STAYS_OPEN, stream.peek(&mut [0])).await {
-            Err(_) => Ok(()),
             Ok(Ok(0) | Err(_)) => closed(),
-            Ok(Ok(_)) => Ok(()),
+            _ => Ok(()),
         }
     })
     .await

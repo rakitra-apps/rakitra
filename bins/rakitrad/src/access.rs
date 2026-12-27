@@ -666,6 +666,7 @@ mod tests {
                 Operation::RelaxNetwork,
                 Operation::ViewSecret,
                 Operation::ManageServers,
+                Operation::ManageResources,
                 Operation::ManageUsers,
                 Operation::ChangeOwnCredentials,
                 Operation::ResetPassword,

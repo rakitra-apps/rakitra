@@ -37,9 +37,15 @@ fn schema() -> Schema {
          INSERT INTO environments VALUES
              ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e01', 'e', 0);
          INSERT INTO servers VALUES ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 's', 'main', 0);
-         INSERT INTO apps VALUES ('{APP}', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02',
+         INSERT INTO apps
+             (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at,
+              runtime, image, container_port)
+             VALUES ('{APP}', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02',
              '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 'web', NULL, NULL, 0, 'native', NULL, NULL);
-         INSERT INTO apps VALUES ('{OTHER_APP}', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02',
+         INSERT INTO apps
+             (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at,
+              runtime, image, container_port)
+             VALUES ('{OTHER_APP}', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02',
              '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 'api', NULL, NULL, 0, 'native', NULL, NULL);"
     ))
     .unwrap();

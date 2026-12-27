@@ -293,7 +293,7 @@ mod support {
     pub(crate) fn get(socket: &Path, path: &str) -> (String, String) {
         let mut stream = UnixStream::connect(socket).unwrap();
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
-        write!(stream, "GET {path} HTTP/1.1\r\nHost: rakitrad\r\n\r\n").unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: rakitra\r\n\r\n").unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
         let (head, body) = answer.split_once("\r\n\r\n").unwrap();

@@ -595,8 +595,11 @@ fn bytes(size: u64) -> String {
     UNITS.iter().find(|(unit, _)| size >= *unit).map_or_else(
         || format!("{size} B"),
         |(unit, name)| {
-            let whole = size / unit;
-            let hundredths = (size % unit) / (unit / 100);
+            let whole = size.checked_div(*unit).unwrap_or_default();
+            let hundredths = size
+                .checked_rem(*unit)
+                .and_then(|rest| rest.checked_div(unit / 100))
+                .unwrap_or_default();
             format!("{whole}.{hundredths:02} {name}")
         },
     )
@@ -606,7 +609,7 @@ fn bytes(size: u64) -> String {
 pub(crate) fn clean(text: &str) -> String {
     let mut clean = String::new();
     for character in text.trim().chars().filter(|c| !c.is_control()) {
-        if clean.len() + character.len_utf8() > MAX_TEXT {
+        if clean.len().saturating_add(character.len_utf8()) > MAX_TEXT {
             break;
         }
         clean.push(character);

@@ -175,8 +175,8 @@ async fn refuses_itself_another_server_and_unknown_apps() {
     }
     let missing = f.db.remove_connection(&owner(), f.web.id, &name("x")).await;
     assert!(matches!(missing, Err(DbError::NotFound { .. })));
-    assert!(events(&f.db, "app.connect").await.is_empty());
-    assert!(events(&f.db, "app.disconnect").await.is_empty());
+    assert_eq!(events(&f.db, "app.connect").await.len(), 0);
+    assert_eq!(events(&f.db, "app.disconnect").await.len(), 0);
 }
 
 #[tokio::test]

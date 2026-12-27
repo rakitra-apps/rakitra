@@ -176,7 +176,7 @@ fn switched(
     let _ = socket.write_all(&head.bytes);
     let mut start = Vec::with_capacity(SWITCHED.len());
     socket
-        .take(SWITCHED.len() as u64)
+        .take(u64::try_from(SWITCHED.len()).unwrap_or(u64::MAX))
         .read_to_end(&mut start)
         .map_err(BridgeError::Socket)?;
     if start.is_empty() {

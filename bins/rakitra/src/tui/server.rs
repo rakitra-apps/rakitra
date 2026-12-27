@@ -379,7 +379,7 @@ pub(super) fn power(
     let (word, done, ask) = match action {
         ContainerActionName::Start => ("Start", "Started", false),
         ContainerActionName::Stop => ("Stop", "Stopped", true),
-        _ => ("Restart", "Restarted", true),
+        ContainerActionName::Restart => ("Restart", "Restarted", true),
     };
     let path = if pod {
         address(SERVER_POD_ACTIONS_PATH, server, &[("{name}", checked)])?
@@ -415,7 +415,7 @@ pub(super) fn service(
         ServiceActionName::Stop => ("Stop", "Stopped", true),
         ServiceActionName::Restart => ("Restart", "Restarted", true),
         ServiceActionName::Enable => ("Enable", "Enabled", false),
-        _ => ("Disable", "Disabled", true),
+        ServiceActionName::Disable => ("Disable", "Disabled", true),
     };
     let action = post(
         path,

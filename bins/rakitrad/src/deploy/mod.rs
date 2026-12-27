@@ -17,8 +17,8 @@ use crate::proxy_routes::RoutesChanged;
 use anyhow::Context as _;
 use rakitra_build::{CopyLimits, Toolchain, Toolchains};
 use rakitra_core::{
-    AppId, AppName, AppPort, ContainerEngine, DeploymentId, HealthPath, ImageDigest, ImageRef,
-    LogCursor, LogLines, ReleaseId, ReleasePath, ServerId, ServerName,
+    AppId, AppName, AppPort, ContainerEngine, DeploymentId, EnvVarName, HealthPath, ImageDigest,
+    ImageRef, LogCursor, LogLines, ReleaseId, ReleasePath, ServerId, ServerName,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{
@@ -503,6 +503,27 @@ where
 {
     let layout = layout.clone();
     tokio::task::spawn_blocking(move || work(&layout)).await?
+}
+
+/// Removes a unit left on `port`, of this app or of one since deleted. It
+/// may still run there when removing it failed after the database let the
+/// port go, and starting would reuse it.
+async fn clear_port(seat: &seat::Seat<'_>, port: AppPort) -> Result<(), Failure> {
+    let units = seat.units().await.map_err(|e| {
+        (
+            DeploymentFailure::StartFailed,
+            format!("listing units: {e:#}"),
+        )
+    })?;
+    for (owner, port) in units.into_iter().filter(|(_, used)| *used == port) {
+        seat.remove_instance(&owner, port).await.map_err(|e| {
+            (
+                DeploymentFailure::HelperFailed,
+                format!("removing a unit left on the port: {e}"),
+            )
+        })?;
+    }
+    Ok(())
 }
 
 impl Deployer {
@@ -1023,6 +1044,41 @@ impl Deployer {
         );
     }
 
+    /// Writes the env vars as they are now into the env file every start
+    /// reads, rollbacks too (ADR 0015), and answers with their names: a
+    /// container gets each by name.
+    async fn install_env_file(
+        &self,
+        seat: &seat::Seat<'_>,
+        app: &App,
+    ) -> Result<Vec<EnvVarName>, Failure> {
+        let start_failed = |what: &str, error: &dyn std::fmt::Display| {
+            (DeploymentFailure::StartFailed, format!("{what}: {error}"))
+        };
+        let vars = self
+            .database
+            .env_values(&self.keyring, app.id)
+            .await
+            .map_err(|e| start_failed("opening the env vars", &e))?;
+        let names = vars.iter().map(|(name, _)| name.clone()).collect();
+        seat.stage_env(&app.name, vars)
+            .await
+            .map_err(|e| start_failed("staging the env file", &format!("{e:#}")))?;
+        let installed = seat.install_env(&app.name).await;
+        // The values stay open only in the file the helper installed.
+        log_failure(
+            &format!("removing {}'s staged env file", app.name),
+            seat.remove_env(&app.name).await,
+        );
+        installed.map_err(|e| {
+            (
+                DeploymentFailure::HelperFailed,
+                format!("installing the env file: {e}"),
+            )
+        })?;
+        Ok(names)
+    }
+
     /// Starts the next instance and switches to it.
     async fn start(&self, deployment: &Deployment) -> Result<(App, Live), Failure> {
         let start_failed = |what: &str, error: &dyn std::fmt::Display| {
@@ -1071,42 +1127,13 @@ impl Deployer {
         seat.prepare_app(&app.name)
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
-        // The env vars as they are now go into the env file every start
-        // reads, rollbacks too (ADR 0015).
-        let vars = self
-            .database
-            .env_values(&self.keyring, app.id)
-            .await
-            .map_err(|e| start_failed("opening the env vars", &e))?;
-        // The names as they are now too: a container gets each by name.
-        let names = vars.iter().map(|(name, _)| name.clone()).collect();
-        seat.stage_env(&app.name, vars)
-            .await
-            .map_err(|e| start_failed("staging the env file", &format!("{e:#}")))?;
-        let installed = seat.install_env(&app.name).await;
-        // The values stay open only in the file the helper installed.
-        log_failure(
-            &format!("removing {}'s staged env file", app.name),
-            seat.remove_env(&app.name).await,
-        );
-        installed.map_err(|e| helper_failed("installing the env file", &e))?;
+        let names = self.install_env_file(&seat, &app).await?;
         let next = self
             .database
             .open_next_instance(deployment.id)
             .await
             .map_err(|e| start_failed("giving the instance a port", &e))?;
-        // A unit left on the port, of this app or of one since deleted,
-        // may still run there when removing it failed after the database
-        // let the port go: remove it first, or starting would reuse it.
-        let units = seat
-            .units()
-            .await
-            .map_err(|e| start_failed("listing units", &format!("{e:#}")))?;
-        for (owner, port) in units.into_iter().filter(|(_, port)| *port == next.port) {
-            seat.remove_instance(&owner, port)
-                .await
-                .map_err(|e| helper_failed("removing a unit left on the port", &e))?;
-        }
+        clear_port(&seat, next.port).await?;
         // The rules come before the unit: an app that has some never
         // starts without them.
         let guarded = self

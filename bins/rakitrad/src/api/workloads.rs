@@ -806,6 +806,20 @@ mod tests {
         }
         let kept = f.send("GET", &at(APP_PATH, &app), &auth, None).await;
         assert_eq!(kept.json()["container"]["image"], "ghcr.io/me/web:2");
+    }
+
+    #[tokio::test]
+    async fn the_options_of_a_container_app_are_changed_and_those_of_a_native_one_are_not() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let (_, production) = shop(&f, &auth).await;
+        let container = json!({"image": "docker.io/library/nginx:1.27", "port": 80});
+        let web = json!({"name": "web", "container": container});
+        let made = create_app(&f, &auth, &production, &web).await;
+        let app = id_of(&made);
         let native = create_app(&f, &auth, &production, &json!({"name": "plain"})).await;
         let options_of = |id: &str| at(APP_CONTAINER_PATH, id);
         let relaxed = json!({
@@ -844,6 +858,21 @@ mod tests {
             )
             .await;
         assert_error(&refused, ErrorCode::NotContainerApp);
+    }
+
+    #[tokio::test]
+    async fn a_container_app_that_cannot_be_made_is_refused() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let (_, production) = shop(&f, &auth).await;
+        let relaxed = json!({
+            "writable_root": true,
+            "capabilities": ["SETUID", "CHOWN", "SETUID"],
+        });
+        let options_of = |id: &str| at(APP_CONTAINER_PATH, id);
 
         let cases = [
             ("nginx:1.27", 80, ErrorCode::ContainerImageInvalid),

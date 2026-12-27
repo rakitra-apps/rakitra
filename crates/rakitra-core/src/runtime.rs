@@ -650,7 +650,7 @@ mod tests {
     fn only_a_repository_with_a_digest_is_pinned() {
         let digest = format!("sha256:{}", "a".repeat(64));
         for text in [
-            "".to_owned(),
+            String::new(),
             digest.clone(),
             "a.io/app".to_owned(),
             "a.io/app:1".to_owned(),

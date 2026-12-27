@@ -585,7 +585,10 @@ impl Runner for ProcessRunner {
                 None
             };
             let mut child = builder.spawn().map_err(RunError::Spawn)?;
-            let read = read.or_else(|| child.stdout.take().map(|stdout| Box::new(stdout) as _));
+            let read = read.or_else(|| {
+                let stdout: Box<dyn AsyncRead + Send + Unpin> = Box::new(child.stdout.take()?);
+                Some(stdout)
+            });
             (child, read)
         };
         let timeout = command.timeout.unwrap_or(self.timeout);
@@ -629,45 +632,47 @@ pub(crate) mod tests {
 
     use super::*;
 
-    #[tokio::test]
-    async fn a_recorded_program_writes_both_streams_to_its_log() {
-        let _forking = forking();
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("build.log");
-        std::fs::write(&log, "before\n").unwrap();
-        // The background sleep holds the pipe open past the shell's end.
-        let script = "echo out; echo err >&2; sleep 5 & exit 3";
-        let command = SystemCommand::new("/bin/sh", ["-c", script]);
-        let outcome = ProcessRunner::default().record(&command, &log).await;
-        assert!(matches!(outcome, Err(RunError::Exit(Some(3)))));
-        let written = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(written, "before\nout\nerr\n");
+    #[test]
+    fn a_recorded_program_writes_both_streams_to_its_log() {
+        while_forking(async {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("build.log");
+            std::fs::write(&log, "before\n").unwrap();
+            // The background sleep holds the pipe open past the shell's end.
+            let script = "echo out; echo err >&2; sleep 5 & exit 3";
+            let command = SystemCommand::new("/bin/sh", ["-c", script]);
+            let outcome = ProcessRunner::default().record(&command, &log).await;
+            assert!(matches!(outcome, Err(RunError::Exit(Some(3)))));
+            let written = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(written, "before\nout\nerr\n");
+        });
     }
 
-    #[tokio::test]
-    async fn stderr_is_read_only_when_asked_for() {
-        let _forking = forking();
-        for (merge, expected) in [(false, vec!["out"]), (true, vec!["err", "out"])] {
-            let mut command = SystemCommand::new("/bin/sh", ["-c", "echo err >&2; echo out"]);
-            if merge {
-                command = command.with_stderr();
+    #[test]
+    fn stderr_is_read_only_when_asked_for() {
+        while_forking(async {
+            for (merge, expected) in [(false, vec!["out"]), (true, vec!["err", "out"])] {
+                let mut command = SystemCommand::new("/bin/sh", ["-c", "echo err >&2; echo out"]);
+                if merge {
+                    command = command.with_stderr();
+                }
+                let limits = OutputLimits {
+                    total: 1024,
+                    line: 64,
+                };
+                let mut lines = Vec::new();
+                ProcessRunner::default()
+                    .read_lines(&command, limits, |line| {
+                        if let Line::Whole(bytes) = line {
+                            lines.push(String::from_utf8_lossy(bytes).into_owned());
+                        }
+                        ControlFlow::Continue(())
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(lines, expected);
             }
-            let limits = OutputLimits {
-                total: 1024,
-                line: 64,
-            };
-            let mut lines = Vec::new();
-            ProcessRunner::default()
-                .read_lines(&command, limits, |line| {
-                    if let Line::Whole(bytes) = line {
-                        lines.push(String::from_utf8_lossy(bytes).into_owned());
-                    }
-                    ControlFlow::Continue(())
-                })
-                .await
-                .unwrap();
-            assert_eq!(lines, expected);
-        }
+        });
     }
 
     #[test]

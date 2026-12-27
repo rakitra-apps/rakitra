@@ -181,9 +181,9 @@ pub(super) async fn measure(client: &mut Client, state: &mut State) -> Result<()
             path(APP_DEPLOYMENTS_PATH, &listing.id)?
         ))
         .await?;
-    let stats = state.stats.entry(listing.id).or_default();
-    stats.read(usage);
-    stats.deployed(newest.deployments.first());
+    let seen = state.stats.entry(listing.id).or_default();
+    seen.read(usage);
+    seen.deployed(newest.deployments.first());
     if state.page == Page::Apps {
         let content = apps::content(&state.apps, &state.stats);
         state.show(content);

@@ -130,9 +130,9 @@ fn level_of(name: ManagementLevelName) -> ManagementLevel {
 }
 
 /// The helper's level as the API writes it.
-fn info(response: HelperResponse) -> Result<ManagementInfo, ErrorCode> {
+fn info(response: &HelperResponse) -> Result<ManagementInfo, ErrorCode> {
     match response {
-        HelperResponse::ServerManagement { level, full_until } => Ok(ManagementInfo {
+        &HelperResponse::ServerManagement { level, full_until } => Ok(ManagementInfo {
             level: level_name(level),
             full_until_unix_ms: full_until
                 .and_then(|seconds| i64::try_from(seconds).ok())
@@ -154,7 +154,7 @@ pub(super) async fn level(
     let _permit = permit!(caller, app, ops::Read);
     let found = async {
         let server = server(&app, &uri).await?;
-        info(ask(&app, &server, HelperRequest::ServerManagement).await?)
+        info(&ask(&app, &server, HelperRequest::ServerManagement).await?)
     };
     match found.await {
         Ok(found) => answer(StatusCode::OK, &found),
@@ -177,7 +177,9 @@ pub(super) async fn lower(
     };
     let level = level_of(body!(request, ManagementRequest).level);
     let request = HelperRequest::LowerServerManagement { level };
-    let lowered = ask(&app, &server, request).await.and_then(info);
+    let lowered = ask(&app, &server, request)
+        .await
+        .and_then(|response| info(&response));
     let action = match &lowered {
         Ok(_) => "server.management",
         // A refused change is audited too (ADR 0048).
@@ -511,11 +513,10 @@ fn port(found: &NewContainerPort) -> Option<PortMapping> {
     })
 }
 
-fn name_of(text: Option<String>) -> Option<Option<ResourceName>> {
-    match text {
-        Some(text) => ResourceName::try_from(text).ok().map(Some),
-        None => Some(None),
-    }
+fn name_of(
+    text: Option<String>,
+) -> Result<Option<ResourceName>, <ResourceName as TryFrom<String>>::Error> {
+    text.map(ResourceName::try_from).transpose()
 }
 
 /// The spec a request asks for, when it is one that can be made.
@@ -542,7 +543,7 @@ fn container_spec(new: NewServerContainer) -> Option<(Engine, ContainerSpec)> {
             })
         })
         .collect::<Option<_>>()?;
-    let pod = name_of(new.pod)?;
+    let pod = name_of(new.pod).ok()?;
     if pod.is_some() && engine != Engine::Podman {
         return None;
     }
@@ -575,7 +576,7 @@ fn container_spec(new: NewServerContainer) -> Option<(Engine, ContainerSpec)> {
                 read_only: volume.read_only,
             })
             .collect(),
-        network: name_of(new.network)?,
+        network: name_of(new.network).ok()?,
         alias: None,
         pod,
         restart,
@@ -592,7 +593,7 @@ fn pod_spec(new: NewServerPod) -> Option<PodSpec> {
     let spec = PodSpec {
         name: ResourceName::try_from(new.name).ok()?,
         ports: new.ports.iter().map(port).collect::<Option<_>>()?,
-        network: name_of(new.network)?,
+        network: name_of(new.network).ok()?,
     };
     spec.check().ok()?;
     Some(spec)

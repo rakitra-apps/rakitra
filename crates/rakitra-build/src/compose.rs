@@ -172,9 +172,8 @@ impl<'a> Events<'a> {
                     if matches!(event, Event::MappingEnd) {
                         break;
                     }
-                    let key = match self.node(event, line, depth)?.value {
-                        Value::Text { text, .. } => text,
-                        _ => return Err(refused(line, "a key must be a word")),
+                    let Value::Text { text: key, .. } = self.node(event, line, depth)?.value else {
+                        return Err(refused(line, "a key must be a word"));
                     };
                     if key == "<<" {
                         return Err(refused(line, marked));

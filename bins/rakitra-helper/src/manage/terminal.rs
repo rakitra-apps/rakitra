@@ -35,7 +35,7 @@ use crate::system::{Failure, System, blocking};
 pub(crate) const MAX_TERMINALS: usize = 4;
 
 /// A terminal that nothing was typed into for this long ends.
-const IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
+const IDLE_LIMIT: Duration = Duration::from_mins(10);
 
 /// A terminal that nobody read for this long ends: its reader is gone.
 const UNREAD_LIMIT: Duration = Duration::from_secs(60);
@@ -383,7 +383,10 @@ mod tests {
             found.iter().map(|pid| pid.as_raw_pid()).collect::<Vec<_>>(),
             [40]
         );
-        assert!(marked(&dir.path().join("missing"), "RAKITRA_TERMINAL=x").is_empty());
+        assert_eq!(
+            marked(&dir.path().join("missing"), "RAKITRA_TERMINAL=x").len(),
+            0
+        );
     }
 
     #[test]

@@ -99,10 +99,10 @@ fn encode(bytes: &[u8]) -> Zeroizing<String> {
 fn decode(text: &str) -> Option<Zeroizing<Vec<u8>>> {
     let symbols = text.trim_end_matches('=');
     let padding = text.len().saturating_sub(symbols.len());
-    if text.len() % 4 != 0 || padding > 2 {
+    if !text.len().is_multiple_of(4) || padding > 2 {
         return None;
     }
-    let mut out = Zeroizing::new(Vec::with_capacity(text.len() / 4 * 3));
+    let mut out = Zeroizing::new(Vec::with_capacity((text.len() / 4).saturating_mul(3)));
     let (mut held, mut bits) = (0_u32, 0_u32);
     for symbol in symbols.bytes() {
         let six = ALPHABET.iter().position(|known| *known == symbol)?;

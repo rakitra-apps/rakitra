@@ -42,12 +42,22 @@ pub struct Options {
     pub allow_degraded: bool,
     /// Only read and check the spec, without launching anything.
     pub check: bool,
-    /// The file is a job (a build step or a clone), not an instance's spec.
-    pub job: bool,
-    /// The file is a run of `podman` (ADR 0045).
-    pub podman: bool,
-    /// Run the stop commands of a `podman` spec.
-    pub stop: bool,
+    /// What the file describes.
+    pub kind: Kind,
+}
+
+/// What a spec file describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// An instance of an app.
+    Instance,
+    /// A job: a build step or a clone.
+    Job,
+    /// A run of `podman` (ADR 0045), or of its stop commands.
+    Podman {
+        /// Run the stop commands.
+        stop: bool,
+    },
 }
 
 fn command() -> Command {
@@ -113,9 +123,16 @@ where
             .unwrap_or_default(),
         allow_degraded: matches.get_flag("allow-degraded"),
         check: matches.get_flag("check"),
-        job: matches.get_flag("job"),
-        podman: matches.get_flag("podman"),
-        stop: matches.get_flag("stop"),
+        // clap refuses --podman with --job, and --stop without --podman.
+        kind: if matches.get_flag("podman") {
+            Kind::Podman {
+                stop: matches.get_flag("stop"),
+            }
+        } else if matches.get_flag("job") {
+            Kind::Job
+        } else {
+            Kind::Instance
+        },
     })
 }
 
@@ -193,7 +210,7 @@ pub enum RunError {
 /// Reads the spec and, unless only checking, launches the app. Returns only
 /// on failure: on success the process has become the app.
 fn run(options: &Options) -> Result<(), RunError> {
-    if options.podman {
+    if let Kind::Podman { stop } = options.kind {
         let spec = spec::load_podman(&options.spec)?;
         let user = plan::user_name(&spec.app);
         info!(app = %spec.app, cgroup = %spec.cgroup.name(&spec.app), "podman spec accepted");
@@ -201,9 +218,9 @@ fn run(options: &Options) -> Result<(), RunError> {
         if options.check {
             return Ok(());
         }
-        return Ok(podman::run(&spec, &account, options.stop)?);
+        return podman::run(&spec, &account, stop);
     }
-    if options.job {
+    if options.kind == Kind::Job {
         let job = spec::load_job(&options.spec)?;
         let plan = Plan::job(&job);
         info!(
@@ -292,7 +309,7 @@ mod tests {
         );
         assert!(!options.allow_degraded);
         assert!(!options.check);
-        assert!(!options.job);
+        assert_eq!(options.kind, Kind::Instance);
         assert!(parse_args(args(&[])).is_err());
     }
 
@@ -309,14 +326,12 @@ mod tests {
     #[test]
     fn job_is_a_flag_and_a_missing_job_is_refused() {
         let options = parse_args(args(&["--job", "/etc/rakitra/run/build-web.json"])).unwrap();
-        assert!(options.job);
+        assert_eq!(options.kind, Kind::Job);
         let options = Options {
             spec: PathBuf::from("/nonexistent/build-web.json"),
             allow_degraded: false,
             check: false,
-            job: true,
-            podman: false,
-            stop: false,
+            kind: Kind::Job,
         };
         assert!(matches!(
             run(&options),
@@ -330,9 +345,7 @@ mod tests {
             spec: PathBuf::from("/nonexistent/web--20001.json"),
             allow_degraded: true,
             check: false,
-            job: false,
-            podman: false,
-            stop: false,
+            kind: Kind::Instance,
         };
 
         assert!(matches!(

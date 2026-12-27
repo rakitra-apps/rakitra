@@ -99,7 +99,7 @@ async fn actions_start_at_manage_and_act_on_the_inspected_id() {
                 .await,
             refused(HelperFailure::LevelTooLow)
         );
-        assert!(fixture.system.runner.lines().is_empty());
+        assert_eq!(fixture.system.runner.lines().len(), 0);
     }
     for (action, verb) in [
         (ContainerAction::Start, "start"),
@@ -303,7 +303,7 @@ async fn inspect_shows_env_names_and_no_values() {
     assert_eq!(container.env_names, ["TOKEN", "EMPTY"]);
     assert_eq!(container.name, "web");
     assert_eq!(container.image, "nginx:1");
-    assert!(container.host_access.is_empty());
+    assert_eq!(container.host_access.len(), 0);
     assert!(!format!("{container:?}").contains("hunter2"));
 }
 
@@ -322,7 +322,15 @@ async fn logs_take_manage_and_keep_the_newest_lines() {
     let fixture = ready("manage\n");
     let message = "x".repeat(4000);
     let output: String = (0..60)
-        .map(|second| format!("1970-01-01T00:00:{second:02}Z {message}\n"))
+        .map(|second| {
+            [
+                "1970-01-01T00:00:",
+                &format!("{second:02}Z "),
+                &message,
+                "\n",
+            ]
+            .concat()
+        })
         .collect();
     fixture
         .system
@@ -448,7 +456,7 @@ async fn what_reaches_the_host_is_created_only_at_full() {
             .ask(create(spec(change), ManagementLevel::Full))
             .await;
         assert_eq!(answer, refused(HelperFailure::ReachesHost));
-        assert!(fixture.system.runner.lines().is_empty());
+        assert_eq!(fixture.system.runner.lines().len(), 0);
         // The public panel never acts at full.
         let fixture = full();
         let answer = fixture
@@ -479,7 +487,7 @@ async fn a_name_of_rakitra_is_not_taken_or_joined() {
             .ask(create(spec(change), ManagementLevel::Full))
             .await;
         assert_eq!(answer, refused(HelperFailure::Protected));
-        assert!(fixture.system.runner.lines().is_empty());
+        assert_eq!(fixture.system.runner.lines().len(), 0);
     }
 }
 
@@ -643,7 +651,7 @@ async fn native_services_need_the_full_level() {
 
 #[tokio::test]
 async fn a_service_is_judged_by_what_its_name_stands_for() {
-    let fixture = ready("full\n");
+    let fixture = full();
     fixture.system.runner.print_next(
         "show",
         "Id=ssh.service\nNames=ssh.service sshd.service\nLoadState=loaded\n",

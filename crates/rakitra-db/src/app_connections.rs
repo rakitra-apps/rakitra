@@ -240,7 +240,12 @@ fn insert(
     let port = ports.into_iter().next().ok_or(DbError::Full {
         what: "installation",
         of: "connections",
-        max: usize::from(ConnectionPort::MAX.get() - ConnectionPort::MIN.get()) + 1,
+        max: usize::from(
+            ConnectionPort::MAX
+                .get()
+                .abs_diff(ConnectionPort::MIN.get()),
+        )
+        .saturating_add(1),
     })?;
     let (target_id, address) = stored;
     let row = params![key, name.as_str(), target_id, address, port.get(), now];

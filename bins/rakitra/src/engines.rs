@@ -732,8 +732,7 @@ fn variables(file: &SecretString) -> Result<Vec<NewContainerEnv>, Failure> {
 fn many(matches: &ArgMatches, id: &str) -> Vec<String> {
     matches
         .get_many::<String>(id)
-        .map(|values| values.cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|values| values.cloned().collect())
 }
 
 fn container(
@@ -1107,7 +1106,7 @@ fn stack(target: &mut Target<'_, '_, '_>, sub: &ArgMatches) -> Result<Vec<u8>, F
     let made: CreatedStack = decode(&raw)?;
     let mut out = format!("Created network {}.\n", sanitize(&made.network));
     for container in made.containers {
-        out.push_str(&format!("Created container {}.\n", sanitize(&container)));
+        out.push_str(&["Created container ", &sanitize(&container), ".\n"].concat());
     }
     Ok(out.into_bytes())
 }

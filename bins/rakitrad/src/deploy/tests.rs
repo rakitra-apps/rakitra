@@ -140,15 +140,12 @@ impl RuntimeDriver for FakeDriver {
     ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
         let mut failing = self.failing.lock().unwrap();
         let failed = failing.iter().position(|call| *call == "apply_connections");
-        ready(match failed {
-            Some(at) => {
-                failing.remove(at);
-                Err(RuntimeError::UnexpectedAnswer)
-            }
-            None => {
-                self.networks.lock().unwrap().push(network);
-                Ok(())
-            }
+        ready(if let Some(at) = failed {
+            failing.remove(at);
+            Err(RuntimeError::UnexpectedAnswer)
+        } else {
+            self.networks.lock().unwrap().push(network);
+            Ok(())
         })
     }
 
@@ -3034,7 +3031,9 @@ async fn an_env_var_that_steers_podman_fails_the_deployment_before_the_pull() {
     let stored = f.stored(&deployment).await;
     assert_eq!(stored.state, DeploymentState::Failed);
     assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
-    assert_eq!(f.driver().calls(), Vec::<String>::new());
+    // Nothing is pulled or started; a failed deployment only clears the app's
+    // unused images, of which it keeps none.
+    assert_eq!(f.driver().calls(), ["images box "]);
 }
 
 #[tokio::test]

@@ -117,9 +117,8 @@ fn set<T: std::fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
 /// Docker app's chain is empty: it shows that the table has the app's rules.
 fn has_chain(app: &NetworkApp) -> bool {
     match app.engine {
-        None => app.strict,
         Some(ContainerEngine::Podman) => app.strict || !app.connections.is_empty(),
-        Some(ContainerEngine::Docker) => app.strict,
+        None | Some(ContainerEngine::Docker) => app.strict,
     }
 }
 

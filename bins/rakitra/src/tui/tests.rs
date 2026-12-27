@@ -36,7 +36,11 @@ pub(super) fn screen(state: &mut State, theme: Theme) -> String {
     buffer
         .content
         .chunks(usize::from(buffer.area.width))
-        .map(|line| line.iter().map(|cell| cell.symbol()).collect::<String>())
+        .map(|line| {
+            line.iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

@@ -102,18 +102,15 @@ pub(super) async fn after_action(
 ) {
     for record in records {
         let (server, engine, container) = (record.server, &record.engine, &record.container);
-        let noted = match action {
-            ContainerAction::Remove => {
-                app.database
-                    .forget_container_items(server, engine, container)
-                    .await
-            }
-            _ => {
-                let stopped = action == ContainerAction::Stop;
-                app.database
-                    .set_container_stopped(server, engine, container, stopped)
-                    .await
-            }
+        let noted = if action == ContainerAction::Remove {
+            app.database
+                .forget_container_items(server, engine, container)
+                .await
+        } else {
+            let stopped = action == ContainerAction::Stop;
+            app.database
+                .set_container_stopped(server, engine, container, stopped)
+                .await
         };
         if let Err(cause) = noted {
             error!(error = %cause, "recording what a container uses failed");

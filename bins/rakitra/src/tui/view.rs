@@ -109,7 +109,6 @@ fn keys(page: &Page) -> &'static str {
         Page::Servers => "↑↓ move  enter open  esc back  q quit",
         // Room is short: esc, tab and q work here too.
         Page::Server(_, kind, _) => kind.keys(),
-        Page::ServerLog(..) => "↑↓ scroll  esc back  q quit",
         Page::Apps => "↑↓ move  enter open  d deploy  p panel  v servers  r refresh  q quit",
         Page::App(_, Tab::Logs) => "↑↓ scroll  tab next  d deploy  esc back  q quit",
         Page::App(_, Tab::Deployments) => {
@@ -121,7 +120,7 @@ fn keys(page: &Page) -> &'static str {
         Page::App(_, Tab::Domains) => "a add  x remove  c renew  tab next  esc back  q quit",
         Page::App(_, Tab::Env) => "a add  e set  enter show  x remove  tab next  esc back  q quit",
         Page::App(_, Tab::Connections) => "a add  x remove  s strict  tab next  esc back  q quit",
-        Page::Build(..) => "↑↓ scroll  esc back  q quit",
+        Page::ServerLog(..) | Page::Build(..) => "↑↓ scroll  esc back  q quit",
         Page::Panel => "m switch mode  c confirm  h set domain  esc back  q quit",
     }
 }

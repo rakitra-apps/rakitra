@@ -152,7 +152,9 @@ impl Writer {
         let room = usize::try_from(LOG_CAP.saturating_sub(self.written)).unwrap_or(usize::MAX);
         let (now, later) = bytes.split_at(room.min(bytes.len()));
         if self.file.write_all(now).is_ok() {
-            self.written = self.written.saturating_add(now.len() as u64);
+            self.written = self
+                .written
+                .saturating_add(u64::try_from(now.len()).unwrap_or(u64::MAX));
         }
         self.tail.extend(later);
         let extra = self.tail.len().saturating_sub(TAIL);
@@ -213,12 +215,12 @@ pub(crate) async fn read<R>(
         log.seek(SeekFrom::Start(offset))
             .map_err(Failure::io_with("reading", &path))?;
         let mut chunk = Vec::with_capacity(BUILD_LOG_CHUNK);
-        log.take(BUILD_LOG_CHUNK as u64)
+        log.take(u64::try_from(BUILD_LOG_CHUNK).unwrap_or(u64::MAX))
             .read_to_end(&mut chunk)
             .map_err(Failure::io_with("reading", &path))?;
         chunk.truncate(whole_characters(&chunk));
         Ok(HelperResponse::BuildLog {
-            next: offset.saturating_add(chunk.len() as u64),
+            next: offset.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX)),
             text: String::from_utf8_lossy(&chunk).into_owned(),
         })
     })

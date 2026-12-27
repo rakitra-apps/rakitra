@@ -639,10 +639,7 @@ async fn serve(
         .await
         .context("failing the uploads a stop cut short")?;
     let deploys = deployer.handle();
-    socket::prepare_dir(&config.socket_dir, uid, || {
-        socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
-    })?;
-    let (bound, panel, agent) = bind_sockets(config, uid)?;
+    let (bound, panel, agent) = open_sockets(config, uid)?;
     retention::purge(&database, config.audit_retention).await;
     ready();
     let deploying = tokio::spawn(Arc::clone(&deployer).work());
@@ -733,6 +730,14 @@ async fn serve(
     let panel = panel.map_or(Ok(()), |(panel, _)| panel.close());
     let api = bound.close();
     panel.and(api)
+}
+
+/// Makes the socket directory ready, then binds the sockets in it.
+fn open_sockets(config: &Config, uid: u32) -> Result<Bound3> {
+    socket::prepare_dir(&config.socket_dir, uid, || {
+        socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
+    })?;
+    bind_sockets(config, uid)
 }
 
 /// The API socket, and with a proxy to reach them the panel's and the
@@ -1371,7 +1376,8 @@ mod tests {
         );
         let asking = async {
             let answer =
-                server::tests::exchange(&path, b"GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n").await;
+                server::tests::exchange(&path, b"GET /v1/health HTTP/1.1\r\nHost: rakitra\r\n\r\n")
+                    .await;
             stop.send(()).unwrap();
             answer
         };

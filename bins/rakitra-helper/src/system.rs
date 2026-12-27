@@ -218,308 +218,329 @@ impl<R: Runner> System<R> {
     /// Answers an allowlisted request, carrying it out if it changes the
     /// system.
     pub(crate) async fn answer(&self, request: &HelperRequest) -> HelperResponse {
-        let outcome = match request {
-            HelperRequest::Ping => return HelperResponse::Pong,
-            HelperRequest::Version => {
-                return HelperResponse::Version {
-                    version: env!("CARGO_PKG_VERSION").to_owned(),
-                    protocol: PROTOCOL_VERSION,
-                };
-            }
-            HelperRequest::CreateAppUser { app } => match users::create(self, app).await {
+        match request {
+            HelperRequest::Ping => HelperResponse::Pong,
+            HelperRequest::Version => HelperResponse::Version {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                protocol: PROTOCOL_VERSION,
+            },
+            HelperRequest::CreateAppUser { .. }
+            | HelperRequest::DeleteAppUser { .. }
+            | HelperRequest::AllocateSubIds { .. }
+            | HelperRequest::WriteContainerUnit { .. }
+            | HelperRequest::WriteUnit { .. }
+            | HelperRequest::RemoveUnit { .. }
+            | HelperRequest::Service { .. }
+            | HelperRequest::InstallEnvFile { .. }
+            | HelperRequest::RemoveAppData { .. }
+            | HelperRequest::ApplyConnections { .. }
+            | HelperRequest::ReadLogs { .. }
+            | HelperRequest::AppUsage { .. } => self.answer_apps(request).await,
+            HelperRequest::PullImage { .. }
+            | HelperRequest::BuildImage { .. }
+            | HelperRequest::RemoveImages { .. }
+            | HelperRequest::RunBuild { .. }
+            | HelperRequest::FetchGit { .. }
+            | HelperRequest::PublishSite { .. }
+            | HelperRequest::RemoveSite { .. }
+            | HelperRequest::PruneSites { .. }
+            | HelperRequest::ReadBuildLog { .. } => self.answer_releases(request).await,
+            HelperRequest::ServerManagement
+            | HelperRequest::LowerServerManagement { .. }
+            | HelperRequest::Inventory { .. }
+            | HelperRequest::HostUsage
+            | HelperRequest::ApplyFirewall { .. }
+            | HelperRequest::ConfirmFirewall
+            | HelperRequest::Harden { .. }
+            | HelperRequest::ListServices { .. }
+            | HelperRequest::ControlService { .. }
+            | HelperRequest::ServiceLogs { .. } => self.answer_host(request).await,
+            HelperRequest::ContainerAction { .. }
+            | HelperRequest::CreateContainer { .. }
+            | HelperRequest::WriteContainerItem { .. }
+            | HelperRequest::ContainerItems { .. }
+            | HelperRequest::CreatePod { .. }
+            | HelperRequest::OpenTerminal { .. }
+            | HelperRequest::ReadTerminal { .. }
+            | HelperRequest::WriteTerminal { .. }
+            | HelperRequest::CloseTerminal { .. }
+            | HelperRequest::InspectContainer { .. }
+            | HelperRequest::ContainerUsage { .. }
+            | HelperRequest::ContainerLogs { .. } => self.answer_containers(request).await,
+            HelperRequest::PullServerImage { .. }
+            | HelperRequest::TagServerImage { .. }
+            | HelperRequest::PushServerImage { .. }
+            | HelperRequest::RemoveServerImage { .. }
+            | HelperRequest::CreateVolume { .. }
+            | HelperRequest::RemoveVolume { .. }
+            | HelperRequest::PruneVolumes { .. }
+            | HelperRequest::CreateNetwork { .. }
+            | HelperRequest::RemoveNetwork { .. }
+            | HelperRequest::PruneNetworks { .. }
+            | HelperRequest::PruneServerImages { .. }
+            | HelperRequest::BuildServerImage { .. }
+            | HelperRequest::RegistryLogin { .. }
+            | HelperRequest::RegistryLogout { .. }
+            | HelperRequest::Registries => self.answer_resources(request).await,
+        }
+    }
+
+    /// Answers a request about an app's user, unit or data.
+    async fn answer_apps(&self, request: &HelperRequest) -> HelperResponse {
+        match request {
+            HelperRequest::CreateAppUser { app } => done(match users::create(self, app).await {
                 Ok(user) => app_dirs::prepare(self, app, user).await,
                 Err(failure) => Err(failure),
-            },
-            HelperRequest::DeleteAppUser { app } => users::delete(self, app).await,
-            HelperRequest::AllocateSubIds { app } => subids::allocate(self, app).await,
+            }),
+            HelperRequest::DeleteAppUser { app } => done(users::delete(self, app).await),
+            HelperRequest::AllocateSubIds { app } => done(subids::allocate(self, app).await),
+            HelperRequest::WriteContainerUnit { spec } => {
+                done(containers::write_unit(self, spec).await)
+            }
+            HelperRequest::WriteUnit { spec } => done(self.init.write(self, spec).await),
+            HelperRequest::RemoveUnit { app, port } => {
+                done(self.init.remove(self, app, *port).await)
+            }
+            HelperRequest::Service { app, port, action } => {
+                done({ self.init.service(self, app, *port, *action).await })
+            }
+            HelperRequest::InstallEnvFile { app } => done(env_file::install(self, app).await),
+            HelperRequest::RemoveAppData { app } => {
+                done(match build_log::remove(self, app).await {
+                    Ok(()) => env_file::remove_app_data(self, app).await,
+                    Err(failure) => Err(failure),
+                })
+            }
+            HelperRequest::ApplyConnections { network } => {
+                done(connections::apply(self, network).await)
+            }
+            HelperRequest::ReadLogs { app, after, max } => {
+                answered(logs::read(self, app, after.as_ref(), *max).await)
+            }
+            HelperRequest::AppUsage { app } => answered(usage::app(self, app).await),
+            _ => unrouted(),
+        }
+    }
+
+    /// Answers a request that fetches, builds or publishes what an app runs.
+    async fn answer_releases(&self, request: &HelperRequest) -> HelperResponse {
+        match request {
             HelperRequest::PullImage {
                 app,
                 engine,
                 image,
                 memory,
-            } => {
-                return containers::pull(self, app, *engine, image, *memory)
+            } => answered(
+                containers::pull(self, app, *engine, image, *memory)
                     .await
-                    .map_or_else(
-                        |failure| failed(&failure),
-                        |digest| HelperResponse::Image { digest },
-                    );
-            }
+                    .map(|digest| HelperResponse::Image { digest }),
+            ),
             HelperRequest::BuildImage {
                 app,
                 engine,
                 deployment,
                 build,
-            } => {
-                return image_build::run(self, app, *engine, *deployment, build)
+            } => answered(
+                image_build::run(self, app, *engine, *deployment, build)
                     .await
-                    .map_or_else(
-                        |failure| failed(&failure),
-                        |digest| HelperResponse::Image { digest },
-                    );
-            }
+                    .map(|digest| HelperResponse::Image { digest }),
+            ),
             HelperRequest::RemoveImages { app, engine, keep } => {
-                containers::remove_images(self, app, *engine, keep.as_slice()).await
+                done({ containers::remove_images(self, app, *engine, keep.as_slice()).await })
             }
-            HelperRequest::WriteContainerUnit { spec } => containers::write_unit(self, spec).await,
-            HelperRequest::WriteUnit { spec } => self.init.write(self, spec).await,
-            HelperRequest::RemoveUnit { app, port } => self.init.remove(self, app, *port).await,
-            HelperRequest::Service { app, port, action } => {
-                self.init.service(self, app, *port, *action).await
-            }
-            HelperRequest::InstallEnvFile { app } => env_file::install(self, app).await,
-            HelperRequest::RemoveAppData { app } => match build_log::remove(self, app).await {
-                Ok(()) => env_file::remove_app_data(self, app).await,
-                Err(failure) => Err(failure),
-            },
-            HelperRequest::RunBuild { spec } => build::run(self, spec).await,
-            HelperRequest::FetchGit { spec } => fetch::run(self, spec).await,
+            HelperRequest::RunBuild { spec } => done(build::run(self, spec).await),
+            HelperRequest::FetchGit { spec } => done(fetch::run(self, spec).await),
             HelperRequest::PublishSite {
                 app,
                 deployment,
                 release,
                 dir,
-            } => site::publish(self, app, deployment, release, dir.as_ref()).await,
-            HelperRequest::RemoveSite { release } => site::remove(self, release).await,
-            HelperRequest::PruneSites { keep } => site::prune(self, keep).await,
-            HelperRequest::ApplyConnections { network } => connections::apply(self, network).await,
-            HelperRequest::ServerManagement => return inventory::level(self).await,
+            } => done(site::publish(self, app, deployment, release, dir.as_ref()).await),
+            HelperRequest::RemoveSite { release } => done(site::remove(self, release).await),
+            HelperRequest::PruneSites { keep } => done(site::prune(self, keep).await),
+            HelperRequest::ReadBuildLog {
+                app,
+                deployment,
+                offset,
+            } => answered(build_log::read(self, app, *deployment, *offset).await),
+            _ => unrouted(),
+        }
+    }
+
+    /// Answers a request about the server itself and its services.
+    async fn answer_host(&self, request: &HelperRequest) -> HelperResponse {
+        match request {
+            HelperRequest::ServerManagement => inventory::level(self).await,
             HelperRequest::LowerServerManagement { level } => {
-                return inventory::lower(self, *level)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
+                answered(inventory::lower(self, *level).await)
             }
             HelperRequest::Inventory {
                 source,
                 kind,
                 offset,
-            } => {
-                return inventory::list(self, source, *kind, *offset)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
+            } => answered(inventory::list(self, source, *kind, *offset).await),
+            HelperRequest::HostUsage => answered(usage::host(self).await),
+            HelperRequest::ApplyFirewall { ssh_port } => {
+                done({ hardening::apply_firewall(self, *ssh_port).await })
             }
+            HelperRequest::ConfirmFirewall => done(hardening::confirm_firewall(self).await),
+            HelperRequest::Harden { step } => done(hardening::harden(self, *step).await),
+            HelperRequest::ListServices { offset, ceiling } => {
+                answered(manage::list_services(self, *offset, *ceiling).await)
+            }
+            HelperRequest::ControlService {
+                name,
+                action,
+                ceiling,
+            } => done(manage::control_service(self, name, *action, *ceiling).await),
+            HelperRequest::ServiceLogs {
+                name,
+                lines,
+                ceiling,
+            } => answered(manage::service_logs(self, name, *lines, *ceiling).await),
+            _ => unrouted(),
+        }
+    }
+
+    /// Answers a request about the server's containers and pods.
+    async fn answer_containers(&self, request: &HelperRequest) -> HelperResponse {
+        match request {
             HelperRequest::ContainerAction {
                 engine,
                 target,
                 name,
                 action,
                 ceiling,
-            } => manage::act(self, *engine, *target, name, *action, *ceiling).await,
+            } => done(manage::act(self, *engine, *target, name, *action, *ceiling).await),
             HelperRequest::CreateContainer {
                 engine,
                 spec,
                 ceiling,
-            } => {
-                return manage::create_container(self, *engine, spec, *ceiling)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
+            } => answered(manage::create_container(self, *engine, spec, *ceiling).await),
             HelperRequest::WriteContainerItem {
                 engine,
                 container,
                 item,
                 data,
-            } => manage::write_item(self, *engine, container, item, data).await,
+            } => done(manage::write_item(self, *engine, container, item, data).await),
             HelperRequest::ContainerItems {
                 engine,
                 container,
                 items,
-            } => {
-                return manage::items_present(self, *engine, container, items)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
+            } => answered(manage::items_present(self, *engine, container, items).await),
             HelperRequest::CreatePod { spec, ceiling } => {
-                return manage::create_pod(self, spec, *ceiling)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::PullServerImage { engine, image } => {
-                return manage::pull_image(self, *engine, image)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::TagServerImage {
-                engine,
-                source,
-                target,
-            } => {
-                return manage::tag_image(self, *engine, source, target)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::PushServerImage { engine, image } => {
-                return manage::push_image(self, *engine, image)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::RemoveServerImage { engine, image } => {
-                return manage::remove_image(self, *engine, image)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::CreateVolume { engine, name } => {
-                return manage::create_volume(self, *engine, name)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::RemoveVolume { engine, name } => {
-                return manage::remove_volume(self, *engine, name)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::PruneVolumes { engine } => {
-                return manage::prune_volumes(self, *engine)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::CreateNetwork {
-                engine,
-                name,
-                internal,
-            } => {
-                return manage::create_network(self, *engine, name, *internal)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::ListServices { offset, ceiling } => {
-                return manage::list_services(self, *offset, *ceiling)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::ControlService {
-                name,
-                action,
-                ceiling,
-            } => manage::control_service(self, name, *action, *ceiling).await,
-            HelperRequest::ServiceLogs {
-                name,
-                lines,
-                ceiling,
-            } => {
-                return manage::service_logs(self, name, *lines, *ceiling)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::RemoveNetwork { engine, name } => {
-                return manage::remove_network(self, *engine, name)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::PruneNetworks { engine } => {
-                return manage::prune_networks(self, *engine)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::PruneServerImages { engine } => {
-                return manage::prune_images(self, *engine)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::BuildServerImage {
-                engine,
-                url,
-                branch,
-                tag,
-            } => {
-                return manage::build_image(self, *engine, url, branch.as_ref(), tag)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::RegistryLogin {
-                registry,
-                username,
-                password,
-            } => {
-                return manage::registry_login(self, registry, username, password)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::RegistryLogout { registry } => {
-                return manage::registry_logout(self, registry)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::Registries => {
-                return manage::registries(self)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
+                answered(manage::create_pod(self, spec, *ceiling).await)
             }
             HelperRequest::OpenTerminal {
                 engine,
                 name,
                 size,
                 ceiling,
-            } => {
-                return manage::open_terminal(self, *engine, name, *size, *ceiling)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
+            } => answered(manage::open_terminal(self, *engine, name, *size, *ceiling).await),
             HelperRequest::ReadTerminal { session } => {
-                return manage::read_terminal(self, *session)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
+                answered(manage::read_terminal(self, *session).await)
             }
             HelperRequest::WriteTerminal {
                 session,
                 data,
                 size,
-            } => manage::write_terminal(self, *session, data, *size).await,
+            } => done(manage::write_terminal(self, *session, data, *size).await),
             HelperRequest::CloseTerminal { session } => {
                 manage::close_terminal(self, *session).await;
-                Ok(())
+                HelperResponse::Done
             }
             HelperRequest::InspectContainer { engine, name } => {
-                return manage::inspect(self, *engine, name)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::HostUsage => {
-                return usage::host(self)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::AppUsage { app } => {
-                return usage::app(self, app)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::ReadBuildLog {
-                app,
-                deployment,
-                offset,
-            } => {
-                return build_log::read(self, app, *deployment, *offset)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
+                answered(manage::inspect(self, *engine, name).await)
             }
             HelperRequest::ContainerUsage { engine, name } => {
-                return manage::usage(self, *engine, name)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
+                answered(manage::usage(self, *engine, name).await)
             }
             HelperRequest::ContainerLogs {
                 engine,
                 name,
                 lines,
-            } => {
-                return manage::logs(self, *engine, name, *lines)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-            HelperRequest::ApplyFirewall { ssh_port } => {
-                hardening::apply_firewall(self, *ssh_port).await
-            }
-            HelperRequest::ConfirmFirewall => hardening::confirm_firewall(self).await,
-            HelperRequest::Harden { step } => hardening::harden(self, *step).await,
-            HelperRequest::ReadLogs { app, after, max } => {
-                return logs::read(self, app, after.as_ref(), *max)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-        };
-        outcome.map_or_else(|failure| failed(&failure), |()| HelperResponse::Done)
+            } => answered(manage::logs(self, *engine, name, *lines).await),
+            _ => unrouted(),
+        }
     }
+
+    /// Answers a request about images, volumes, networks and registries.
+    async fn answer_resources(&self, request: &HelperRequest) -> HelperResponse {
+        match request {
+            HelperRequest::PullServerImage { engine, image } => {
+                answered(manage::pull_image(self, *engine, image).await)
+            }
+            HelperRequest::TagServerImage {
+                engine,
+                source,
+                target,
+            } => answered(manage::tag_image(self, *engine, source, target).await),
+            HelperRequest::PushServerImage { engine, image } => {
+                answered(manage::push_image(self, *engine, image).await)
+            }
+            HelperRequest::RemoveServerImage { engine, image } => {
+                answered(manage::remove_image(self, *engine, image).await)
+            }
+            HelperRequest::CreateVolume { engine, name } => {
+                answered(manage::create_volume(self, *engine, name).await)
+            }
+            HelperRequest::RemoveVolume { engine, name } => {
+                answered(manage::remove_volume(self, *engine, name).await)
+            }
+            HelperRequest::PruneVolumes { engine } => {
+                answered(manage::prune_volumes(self, *engine).await)
+            }
+            HelperRequest::CreateNetwork {
+                engine,
+                name,
+                internal,
+            } => answered(manage::create_network(self, *engine, name, *internal).await),
+            HelperRequest::RemoveNetwork { engine, name } => {
+                answered(manage::remove_network(self, *engine, name).await)
+            }
+            HelperRequest::PruneNetworks { engine } => {
+                answered(manage::prune_networks(self, *engine).await)
+            }
+            HelperRequest::PruneServerImages { engine } => {
+                answered(manage::prune_images(self, *engine).await)
+            }
+            HelperRequest::BuildServerImage {
+                engine,
+                url,
+                branch,
+                tag,
+            } => answered(manage::build_image(self, *engine, url, branch.as_ref(), tag).await),
+            HelperRequest::RegistryLogin {
+                registry,
+                username,
+                password,
+            } => answered(manage::registry_login(self, registry, username, password).await),
+            HelperRequest::RegistryLogout { registry } => {
+                answered(manage::registry_logout(self, registry).await)
+            }
+            HelperRequest::Registries => answered(manage::registries(self).await),
+            _ => unrouted(),
+        }
+    }
+}
+
+/// The answer of a request that changes something and returns nothing.
+fn done(outcome: Result<(), Failure>) -> HelperResponse {
+    answered(outcome.map(|()| HelperResponse::Done))
+}
+
+/// The answer of a request, carried out or not.
+fn answered(outcome: Result<HelperResponse, Failure>) -> HelperResponse {
+    outcome.unwrap_or_else(|failure| failed(&failure))
+}
+
+/// [`System::answer`] sends each request to the function that handles it, so
+/// this answer is never given.
+fn unrouted() -> HelperResponse {
+    failed(&Failure::new(
+        HelperFailure::CommandFailed,
+        "the request has no handler",
+    ))
 }
 
 /// The answer to a request that was not carried out.

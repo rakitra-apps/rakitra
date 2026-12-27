@@ -275,12 +275,12 @@ impl ContainerSpec {
         if self.items.len() > MAX_CONTAINER_ITEMS {
             return Err(BadSpec::TooLarge);
         }
-        if self
-            .items
-            .iter()
-            .enumerate()
-            .any(|(index, item)| self.items.iter().skip(index + 1).any(|other| other == item))
-        {
+        if self.items.iter().enumerate().any(|(index, item)| {
+            self.items
+                .iter()
+                .skip(index.saturating_add(1))
+                .any(|other| other == item)
+        }) {
             return Err(BadSpec::ItemTwice);
         }
         let joins = self.network.is_some() && self.pod.is_none() && !self.host_network;
@@ -342,7 +342,7 @@ impl ContainerSpec {
             if self
                 .env
                 .iter()
-                .skip(at + 1)
+                .skip(at.saturating_add(1))
                 .any(|other| other.name == pair.name)
             {
                 return Err(BadSpec::EnvTwice);
@@ -406,8 +406,11 @@ mod tests {
 
     fn spec(extra: Value) -> ContainerSpec {
         let mut all = json!({"name": "web", "image": "docker.io/library/nginx:1.27"});
-        for (key, value) in extra.as_object().unwrap() {
-            all[key] = value.clone();
+        let Value::Object(extra) = extra else {
+            panic!("not an object");
+        };
+        for (key, value) in extra {
+            all[key] = value;
         }
         serde_json::from_value(all).unwrap()
     }

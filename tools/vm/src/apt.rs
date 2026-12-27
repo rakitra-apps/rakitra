@@ -286,12 +286,23 @@ pub fn install(
                 download(vm, &curl, &format!("{}/{file}", archive.url), &local)?;
                 send(vm, &local, &relative)?;
             }
-            sources.push_str(&format!(
-                "deb [signed-by={}] file:{GUEST}/{} {suite} {}\n",
-                distro.keyring,
-                archive.dir,
-                archive.components.join(" "),
-            ));
+            let components = archive.components.join(" ");
+            sources.push_str(
+                &[
+                    "deb [signed-by=",
+                    distro.keyring,
+                    "] file:",
+                    GUEST,
+                    "/",
+                    archive.dir,
+                    " ",
+                    suite,
+                    " ",
+                    &components,
+                    "\n",
+                ]
+                .concat(),
+            );
         }
     }
     let list = format!("{GUEST}/sources.list");

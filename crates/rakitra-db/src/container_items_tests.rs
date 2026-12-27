@@ -61,7 +61,7 @@ async fn a_record_is_replaced_stopped_and_forgotten() {
     f.db.record_container_items(record(server, "worker", &[]))
         .await
         .unwrap();
-    assert!(f.db.container_items().await.unwrap().is_empty());
+    assert_eq!(f.db.container_items().await.unwrap(), []);
 }
 
 #[tokio::test]

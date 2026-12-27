@@ -46,14 +46,14 @@ pub(super) async fn server(
     };
     match server_management::ask(&app, &server, HelperRequest::HostUsage).await {
         Ok(HelperResponse::HostUsage { host }) => {
-            let [load_1m_milli, load_5m_milli, load_15m_milli] = host.load_milli;
+            let [minute, five_minutes, quarter] = host.load_milli;
             answer(
                 StatusCode::OK,
                 &ServerUsage {
                     cpus: host.cpus,
-                    load_1m_milli,
-                    load_5m_milli,
-                    load_15m_milli,
+                    load_1m_milli: minute,
+                    load_5m_milli: five_minutes,
+                    load_15m_milli: quarter,
                     memory_total_bytes: host.memory_total,
                     memory_available_bytes: host.memory_available,
                     disk_total_bytes: host.disk_total,

@@ -356,9 +356,7 @@ fn an_app_user_that_is_not_in_the_passwd_file_is_refused() {
                 spec,
                 allow_degraded: false,
                 check: true,
-                job: false,
-                podman: false,
-                stop: false,
+                kind: crate::Kind::Instance,
             })
             .unwrap_err();
 
@@ -388,9 +386,7 @@ fn a_launch_stops_at_the_first_step_that_fails() {
             spec,
             allow_degraded: false,
             check: false,
-            job: false,
-            podman: false,
-            stop: false,
+            kind: crate::Kind::Instance,
         })
         .unwrap_err();
 
@@ -417,9 +413,7 @@ fn a_job_launch_reads_its_variables_and_env_file_and_stops_at_the_cgroup() {
                 spec: job,
                 allow_degraded: false,
                 check: false,
-                job: true,
-                podman: false,
-                stop: false,
+                kind: crate::Kind::Job,
             })
             .unwrap_err();
 
@@ -443,9 +437,7 @@ fn an_env_file_that_is_refused_stops_the_launch_before_the_cgroup() {
                 spec,
                 allow_degraded: false,
                 check: false,
-                job: false,
-                podman: false,
-                stop: false,
+                kind: crate::Kind::Instance,
             })
             .unwrap_err();
 
@@ -534,9 +526,7 @@ fn a_job_without_an_env_file_launches_without_reading_one() {
                 spec: job,
                 allow_degraded: false,
                 check: false,
-                job: true,
-                podman: false,
-                stop: false,
+                kind: crate::Kind::Job,
             })
             .unwrap_err();
 

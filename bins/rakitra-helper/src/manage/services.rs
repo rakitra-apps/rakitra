@@ -243,8 +243,8 @@ pub(crate) async fn list_services<R: Runner>(
             boot: boot.clone(),
             protected: kept(name).is_some(),
         };
-        let length =
-            serde_json::to_vec(&service).map_or(MAX_INVENTORY_BYTES, |json| json.len() + 1);
+        let length = serde_json::to_vec(&service)
+            .map_or(MAX_INVENTORY_BYTES, |json| json.len().saturating_add(1));
         size = size.saturating_add(length);
         if services.len() >= MAX_INVENTORY_ITEMS || size > MAX_INVENTORY_BYTES {
             break;
@@ -367,7 +367,7 @@ fn journal_line(line: &str) -> Option<ContainerLogLine> {
     let message = rest.split_once(' ').map_or(rest, |(_, message)| message);
     let mut clean = String::new();
     for character in message.chars().filter(|c| *c == '\t' || !c.is_control()) {
-        if clean.len() + character.len_utf8() > MAX_MESSAGE {
+        if clean.len().saturating_add(character.len_utf8()) > MAX_MESSAGE {
             break;
         }
         clean.push(character);
@@ -412,14 +412,14 @@ pub(crate) async fn service_logs<R: Runner>(
         .iter()
         .rev()
         .take_while(|line| {
-            let length =
-                serde_json::to_vec(line).map_or(MAX_INVENTORY_BYTES, |json| json.len() + 1);
+            let length = serde_json::to_vec(line)
+                .map_or(MAX_INVENTORY_BYTES, |json| json.len().saturating_add(1));
             size = size.saturating_add(length);
             size <= MAX_INVENTORY_BYTES
         })
         .count();
     Ok(HelperResponse::ContainerLog {
-        lines: kept.split_off(kept.len() - fits),
+        lines: kept.split_off(kept.len().saturating_sub(fits)),
     })
 }
 

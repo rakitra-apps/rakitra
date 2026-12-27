@@ -82,7 +82,7 @@ const PODMAN_BOUNDING: CapabilitySet = CapabilitySet::SETUID
 
 /// Becomes `account` to run rootless `podman` (ADR 0045). Unlike
 /// [`drop_privileges`] it leaves `no_new_privs` off, without which the user
-/// namespace could not be mapped, and keeps [`PODMAN_BOUNDING`] in the
+/// namespace could not be mapped, and keeps `PODMAN_BOUNDING` in the
 /// bounding set. The process itself has no capability left.
 ///
 /// # Errors

@@ -178,14 +178,14 @@ async fn read_both<R: Runner>(
     uid: u32,
 ) -> Result<[Table; 2], Failure> {
     let subuid = system.paths.subuid.clone();
-    let subgid = system.paths.subgid.clone();
+    let group_ids = system.paths.subgid.clone();
     let user = user.to_owned();
     blocking(move || {
         create_missing(&subuid)?;
-        create_missing(&subgid)?;
+        create_missing(&group_ids)?;
         let uid = uid.to_string();
         let owners = [user.as_str(), uid.as_str()];
-        Ok([read(&subuid, &owners)?, read(&subgid, &owners)?])
+        Ok([read(&subuid, &owners)?, read(&group_ids, &owners)?])
     })
     .await
 }
@@ -224,7 +224,7 @@ async fn usermod<R: Runner>(
     user: &str,
 ) -> Result<(), Failure> {
     let range = format!("{start}-{}", start.saturating_add(COUNT - 1));
-    let mut args: Vec<String> = Vec::with_capacity(flags.len() * 2 + 1);
+    let mut args: Vec<String> = Vec::with_capacity(flags.len().saturating_mul(2).saturating_add(1));
     for flag in flags {
         args.push((*flag).to_owned());
         args.push(range.clone());
@@ -288,7 +288,7 @@ pub(crate) async fn allocate<R: Runner>(system: &System<R>, app: &AppName) -> Re
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use rakitra_ipc::helper::{HelperRequest, HelperResponse};
 
@@ -305,32 +305,32 @@ mod tests {
         HelperResponse::Failed { reason }
     }
 
-    fn with(subuid: &str, subgid: &str) -> Fixture {
+    fn with(users: &str, groups: &str) -> Fixture {
         let fixture = Fixture::new();
         fixture.passwd(WEB);
-        std::fs::write(&fixture.system.paths.subuid, subuid).unwrap();
-        std::fs::write(&fixture.system.paths.subgid, subgid).unwrap();
+        std::fs::write(&fixture.system.paths.subuid, users).unwrap();
+        std::fs::write(&fixture.system.paths.subgid, groups).unwrap();
         fixture
     }
 
-    fn append(path: PathBuf, line: String) {
-        let mut text = std::fs::read_to_string(&path).unwrap();
-        text.push_str(&line);
+    fn append(path: &Path, line: &str) {
+        let mut text = std::fs::read_to_string(path).unwrap();
+        text.push_str(line);
         std::fs::write(path, text).unwrap();
     }
 
     /// Makes the next `usermod` add `line` to both files, as the real one does.
     fn usermod_adds(fixture: &Fixture, line: &'static str) {
         let subuid = fixture.system.paths.subuid.clone();
-        let subgid = fixture.system.paths.subgid.clone();
+        let group_ids = fixture.system.paths.subgid.clone();
         fixture.runner().during_next(USERMOD, move || {
-            append(subuid, line.to_owned());
-            append(subgid, line.to_owned());
+            append(&subuid, line);
+            append(&group_ids, line);
         });
     }
 
     fn adds(start: u64) -> String {
-        let range = format!("{start}-{}", start + 65_535);
+        let range = format!("{start}-{}", start.saturating_add(65_535));
         format!("/usr/sbin/usermod --add-subuids {range} --add-subgids {range} rk-web")
     }
 
@@ -402,7 +402,7 @@ mod tests {
         let fixture = with("rk-web:100000:65536\n", "");
         let subgid = fixture.system.paths.subgid.clone();
         fixture.runner().during_next(USERMOD, move || {
-            append(subgid, "rk-web:100000:65536\n".to_owned());
+            append(&subgid, "rk-web:100000:65536\n");
         });
 
         assert_eq!(fixture.ask(request()).await, HelperResponse::Done);

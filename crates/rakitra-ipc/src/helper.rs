@@ -1489,17 +1489,17 @@ mod tests {
     }
 
     #[test]
-    fn builds_are_awaited_for_their_limit_and_150_seconds() {
+    fn builds_are_awaited_for_the_build_the_load_and_the_answer() {
         let limits = build_answer_limits();
         assert_eq!(limits.max_len(), 65_536);
-        assert_eq!(limits.timeout(), Duration::from_secs(1950));
+        assert_eq!(limits.timeout(), Duration::from_secs(2250));
         let build = HelperRequest::RunBuild {
             spec: serde_json::from_str(&format!(
                 r#"{{"app":"web","deployment":"{RELEASE}","toolchain":"go@1.27.5","steps":["npm_ci"]}}"#
             ))
             .unwrap(),
         };
-        assert_eq!(build.answer_limits().timeout(), Duration::from_secs(1950));
+        assert_eq!(build.answer_limits().timeout(), Duration::from_secs(2250));
         for other in [
             HelperRequest::Ping,
             HelperRequest::RemoveAppData { app: app() },
@@ -2207,10 +2207,10 @@ b""#,
     }
 
     const CONTAINER_UNIT: &str = concat!(
-        r#"{"write_container_unit":{"spec":{"app":"web","port":20001,"#,
+        r#"{"write_container_unit":{"spec":{"app":"web","engine":"podman","port":20001,"#,
         r#""release":"0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d","#,
-        r#""image":"docker.io/library/nginx@sha256:"#,
-        r#"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
+        r#""run":{"image":"docker.io/library/nginx@sha256:"#,
+        r#"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"#,
         r#""container_port":80,"memory":null,"cpu":null,"env":["DATABASE_URL"],"#,
         r#""writable_root":false,"capabilities":["NET_BIND_SERVICE"]}}}"#
     );

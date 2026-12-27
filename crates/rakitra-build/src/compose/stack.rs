@@ -202,8 +202,7 @@ pub fn stack(text: &str) -> Result<Vec<StackService>, ComposeError> {
             let extra = extras
                 .iter()
                 .position(|(name, _)| name == &service.name)
-                .map(|at| extras.swap_remove(at).1)
-                .unwrap_or_default();
+                .map_or_default(|at| extras.swap_remove(at).1);
             let ImageSource::Pull(image) = &service.image else {
                 return Err(refused(1, "a stack builds nothing"));
             };

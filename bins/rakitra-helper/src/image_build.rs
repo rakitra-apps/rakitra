@@ -377,7 +377,7 @@ fn used(top: &Path, most: u64) -> u64 {
             continue;
         };
         for entry in listing.flatten() {
-            entries += 1;
+            entries = entries.saturating_add(1);
             // `DirEntry::metadata` does not follow a link.
             let Ok(meta) = entry.metadata() else {
                 continue;

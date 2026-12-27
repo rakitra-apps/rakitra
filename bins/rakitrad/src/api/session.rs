@@ -337,7 +337,7 @@ pub(super) mod tests {
             headers: &[(&str, String)],
             body: Option<&Value>,
         ) -> Answer {
-            let mut raw = format!("{method} {target} HTTP/1.1\r\nHost: rakitrad\r\n");
+            let mut raw = format!("{method} {target} HTTP/1.1\r\nHost: rakitra\r\n");
             for (name, value) in headers {
                 write!(raw, "{name}: {value}\r\n").unwrap();
             }
@@ -813,7 +813,7 @@ pub(super) mod tests {
         let signed = f.signed_in("bearer").await;
         let nothing: &[(&str, String)] = &[];
         let garbage = [("Authorization", "Bearer rks1_nope".to_owned())];
-        let broken = b"POST /v1/session/reauth HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{";
+        let broken = b"POST /v1/session/reauth HTTP/1.1\r\nHost: rakitra\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{";
 
         for headers in [nothing, &garbage[..]] {
             for (method, path, body) in [
@@ -833,7 +833,7 @@ pub(super) mod tests {
         // The session is checked before the body is read: a body that
         // never comes is not waited for.
         assert_error(&f.raw(broken).await, ErrorCode::Unauthorized);
-        let never = b"POST /v1/session/reauth HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n";
+        let never = b"POST /v1/session/reauth HTTP/1.1\r\nHost: rakitra\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n";
         assert_error(&f.raw(never).await, ErrorCode::Unauthorized);
         // Two sessions at once are no session.
         let both = [
@@ -858,7 +858,7 @@ pub(super) mod tests {
             )
             .await;
         let plain = format!(
-            "POST {REAUTH_PATH} HTTP/1.1\r\nHost: x\r\n{}: {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            "POST {REAUTH_PATH} HTTP/1.1\r\nHost: rakitra\r\n{}: {}\r\nContent-Length: 2\r\n\r\n{{}}",
             auth.0, auth.1
         );
 
@@ -874,7 +874,7 @@ pub(super) mod tests {
         let f = fixture().await;
         let post = |headers: &str, body: &str| {
             format!(
-                "POST {SESSION_PATH} HTTP/1.1\r\nHost: x\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+                "POST {SESSION_PATH} HTTP/1.1\r\nHost: rakitra\r\n{headers}Content-Length: {}\r\n\r\n{body}",
                 body.len()
             )
         };
@@ -920,12 +920,12 @@ pub(super) mod tests {
     async fn a_body_over_the_limit_is_refused() {
         let f = fixture().await;
         let declared = format!(
-            "POST {SESSION_PATH} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            "POST {SESSION_PATH} HTTP/1.1\r\nHost: rakitra\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             MAX_BODY_BYTES + 1
         );
         let chunk = "a".repeat(MAX_BODY_BYTES + 1);
         let chunked = format!(
-            "POST {SESSION_PATH} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{chunk}\r\n0\r\n\r\n",
+            "POST {SESSION_PATH} HTTP/1.1\r\nHost: rakitra\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{chunk}\r\n0\r\n\r\n",
             chunk.len()
         );
 

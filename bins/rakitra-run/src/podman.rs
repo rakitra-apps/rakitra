@@ -187,10 +187,7 @@ fn open_log(spec: &PodmanSpec) -> Result<File, PodmanError> {
 
 /// Makes the pipe `path` anew and leaves `cat` copying it into `log`. It is
 /// opened for writing too, so that it does not end when a container does.
-#[expect(
-    clippy::zombie_processes,
-    reason = "cat outlives the launcher, which becomes podman; the cgroup ends it"
-)]
+/// `cat` outlives the launcher, which becomes `podman`; the cgroup ends it.
 fn forward_logs(path: &Path, log: File) -> Result<(), PodmanError> {
     let making = || format!("making the log pipe {}", path.display());
     match fs::remove_file(path) {

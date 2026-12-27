@@ -991,6 +991,33 @@ mod tests {
         })
     }
 
+    /// What `get` prints for the pages the fake host serves.
+    fn page_answer(line: &str, deployed: bool, issued: bool) -> Option<Output> {
+        Some(if line.ends_with("'get' '127.0.0.1:8080' 'web.test'") {
+            ok(if issued {
+                "308\n"
+            } else if deployed {
+                "200\nhello from the deployed app\n"
+            } else {
+                "503\n"
+            })
+        } else if line.contains("'get' '127.0.0.1:8080' 'docs.test'") {
+            ok(if line.ends_with("'/'") {
+                "200\n<h1>docs index</h1>\n"
+            } else if line.ends_with("'/app.css'") {
+                "200\nbody { margin: 0 }\n"
+            } else if line.ends_with("'/app.css' 'gzip'") {
+                "200\nstand-in for the gzip file\n"
+            } else if line.ends_with("'/missing'") {
+                "404\n<h1>docs not found</h1>\n"
+            } else {
+                "404\nnot found\n"
+            })
+        } else {
+            return None;
+        })
+    }
+
     /// A healthy fake host for `image`: the cache holds the pinned image,
     /// the VM boots and the scenario passes. `ssh` may override answers.
     fn healthy(
@@ -1057,26 +1084,8 @@ mod tests {
                             1,
                             "rakitra: the certificate is valid for more than 30 days; it is renewed then\n",
                         )
-                    } else if line.ends_with("'get' '127.0.0.1:8080' 'web.test'") {
-                        ok(if issued {
-                            "308\n"
-                        } else if deployed {
-                            "200\nhello from the deployed app\n"
-                        } else {
-                            "503\n"
-                        })
-                    } else if line.contains("'get' '127.0.0.1:8080' 'docs.test'") {
-                        ok(if line.ends_with("'/'") {
-                            "200\n<h1>docs index</h1>\n"
-                        } else if line.ends_with("'/app.css'") {
-                            "200\nbody { margin: 0 }\n"
-                        } else if line.ends_with("'/app.css' 'gzip'") {
-                            "200\nstand-in for the gzip file\n"
-                        } else if line.ends_with("'/missing'") {
-                            "404\n<h1>docs not found</h1>\n"
-                        } else {
-                            "404\nnot found\n"
-                        })
+                    } else if let Some(answer) = page_answer(&line, deployed, issued) {
+                        answer
                     } else if let Some(answer) = managed::tests::answers(&line, &mut managed) {
                         answer
                     } else if let Some(answer) =

@@ -302,6 +302,7 @@ pub(crate) fn panel_router(app: App, timeout: Duration) -> Router {
 fn routes() -> Router<App> {
     account_routes()
         .merge(workload_routes())
+        .merge(server_routes())
         .merge(app_routes())
         .merge(host_routes())
         .fallback(page_or_not_found)
@@ -337,7 +338,7 @@ fn account_routes() -> Router<App> {
         .route(USER_SESSIONS_PATH, delete(users::revoke_sessions))
 }
 
-/// Projects, environments, apps, servers and DNS providers.
+/// Projects, environments and apps.
 fn workload_routes() -> Router<App> {
     Router::new()
         .route(
@@ -369,6 +370,11 @@ fn workload_routes() -> Router<App> {
         )
         .route(APP_CONNECTION_PATH, delete(workloads::delete_connection))
         .route(APP_STRICT_PATH, put(workloads::set_strict))
+}
+
+/// Servers, what runs on them outside apps, and DNS providers.
+fn server_routes() -> Router<App> {
+    Router::new()
         .route(
             SERVERS_PATH,
             get(workloads::servers).post(workloads::add_server),
@@ -400,6 +406,35 @@ fn workload_routes() -> Router<App> {
             SERVER_STACKS_PATH,
             post(server_management::stacks::create_stack),
         )
+        .merge(resource_routes())
+        .route(
+            SERVER_CONTAINER_PATH,
+            get(server_management::container).delete(server_management::remove_container),
+        )
+        .route(
+            SERVER_CONTAINER_ACTIONS_PATH,
+            post(server_management::act_on_container),
+        )
+        .route(SERVER_CONTAINER_USAGE_PATH, get(server_management::usage))
+        .route(SERVER_CONTAINER_LOGS_PATH, get(server_management::logs))
+        .route(
+            SERVER_CONTAINER_TERMINAL_PATH,
+            get(server_management::terminal::terminal),
+        )
+        .route(SERVER_POD_PATH, delete(server_management::remove_pod))
+        .route(SERVER_POD_ACTIONS_PATH, post(server_management::act_on_pod))
+        .route(
+            DNS_PROVIDERS_PATH,
+            get(dns_providers::list).post(dns_providers::add),
+        )
+        .route(DNS_PROVIDER_PATH, delete(dns_providers::remove))
+        .route(AGENT_JOIN_PATH, post(servers::join))
+}
+
+/// The volumes, networks, images, registries, secrets and configs of a
+/// server.
+fn resource_routes() -> Router<App> {
+    Router::new()
         .route(
             SERVER_VOLUME_CREATE_PATH,
             post(server_management::resources::create_volume),
@@ -466,28 +501,6 @@ fn workload_routes() -> Router<App> {
                 .put(server_management::items::set_config)
                 .delete(server_management::items::remove_config),
         )
-        .route(
-            SERVER_CONTAINER_PATH,
-            get(server_management::container).delete(server_management::remove_container),
-        )
-        .route(
-            SERVER_CONTAINER_ACTIONS_PATH,
-            post(server_management::act_on_container),
-        )
-        .route(SERVER_CONTAINER_USAGE_PATH, get(server_management::usage))
-        .route(SERVER_CONTAINER_LOGS_PATH, get(server_management::logs))
-        .route(
-            SERVER_CONTAINER_TERMINAL_PATH,
-            get(server_management::terminal::terminal),
-        )
-        .route(SERVER_POD_PATH, delete(server_management::remove_pod))
-        .route(SERVER_POD_ACTIONS_PATH, post(server_management::act_on_pod))
-        .route(
-            DNS_PROVIDERS_PATH,
-            get(dns_providers::list).post(dns_providers::add),
-        )
-        .route(DNS_PROVIDER_PATH, delete(dns_providers::remove))
-        .route(AGENT_JOIN_PATH, post(servers::join))
 }
 
 /// What belongs to one app: domains, variables, deployments, source, logs
@@ -716,10 +729,11 @@ async fn version() -> Response {
 async fn page_or_not_found(method: Method, uri: axum::http::Uri, headers: HeaderMap) -> Response {
     let path = uri.path();
     let api = path == "/v1" || path.starts_with("/v1/");
-    if !api && [Method::GET, Method::HEAD].contains(&method) {
-        if let Some(page) = crate::web::serve(path, &headers) {
-            return page;
-        }
+    if !api
+        && [Method::GET, Method::HEAD].contains(&method)
+        && let Some(page) = crate::web::serve(path, &headers)
+    {
+        return page;
     }
     failure(ErrorCode::NotFound)
 }
@@ -981,8 +995,8 @@ mod tests {
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
-                "ipc": 13,
-                "schema": 24,
+                "ipc": 21,
+                "schema": 31,
             })
         );
         assert_hardened(&answer);
@@ -999,12 +1013,12 @@ mod tests {
             for method in item.as_object().unwrap().keys() {
                 let method = method.to_ascii_uppercase();
                 let request = format!(
-                    "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+                    "{method} {path} HTTP/1.1\r\nHost: rakitra\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
                 );
                 let request = if method == "POST" {
                     request
                 } else {
-                    format!("{method} {path} HTTP/1.1\r\nHost: x\r\n\r\n")
+                    format!("{method} {path} HTTP/1.1\r\nHost: rakitra\r\n\r\n")
                 };
                 let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
                 assert!(
@@ -1014,7 +1028,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 74);
+        assert_eq!(seen, 121);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }
@@ -1026,17 +1040,21 @@ mod tests {
         let running = start(settings(), TIMEOUT);
 
         for path in [
-            "/",
             "/v1",
             "/v1/",
             "/v1/health/",
-            "/V1/HEALTH",
-            "/v2/health",
             "/v1/health/../version",
             "/v1/%68ealth",
             "/v1//health",
         ] {
             assert_error(&get(&running.path, path).await, ErrorCode::NotFound);
+        }
+        // Outside `/v1` a read is a page of the web UI (ADR 0054).
+        for path in ["/", "/V1/HEALTH", "/v2/health"] {
+            let post =
+                format!("POST {path} HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 0\r\n\r\n");
+            let answer = exchange(&running.path, post.as_bytes()).await.unwrap();
+            assert_error(&answer, ErrorCode::NotFound);
         }
         running.stop().await;
     }
@@ -1046,7 +1064,7 @@ mod tests {
         let running = start(settings(), TIMEOUT);
 
         for path in [HEALTH_PATH, VERSION_PATH] {
-            let request = format!("HEAD {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+            let request = format!("HEAD {path} HTTP/1.1\r\nHost: rakitra\r\n\r\n");
             let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
             assert_eq!(answer.status, 200, "{path}");
             assert_eq!(answer.body, "", "{path}");
@@ -1080,7 +1098,7 @@ mod tests {
             ("GET", REAUTH_PATH),
             ("DELETE", REAUTH_PATH),
         ] {
-            let request = format!("{method} {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+            let request = format!("{method} {path} HTTP/1.1\r\nHost: rakitra\r\n\r\n");
             let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
             assert_error(&answer, ErrorCode::MethodNotAllowed);
         }
@@ -1092,17 +1110,17 @@ mod tests {
         let running = start(settings(), TIMEOUT);
 
         for request in [
-            "GET /v1/version HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
-            "DELETE /v1/session HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
-            "HEAD /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
-            "GET /nowhere HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-            "POST /v1/session HTTP/1.1\r\nHost: x\r\nContent-Length: 65537\r\n\r\n",
+            "GET /v1/version HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 2\r\n\r\n{}",
+            "DELETE /v1/session HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 2\r\n\r\n{}",
+            "HEAD /v1/health HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 2\r\n\r\n{}",
+            "GET /nowhere HTTP/1.1\r\nHost: rakitra\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "POST /v1/session HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 65537\r\n\r\n",
         ] {
             let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
             assert_eq!(answer.status, 413, "{request}: {answer:?}");
         }
         // A method that takes a body goes on to its route.
-        let post = "POST /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello";
+        let post = "POST /v1/health HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 5\r\n\r\nhello";
         let answer = exchange(&running.path, post.as_bytes()).await.unwrap();
         assert_error(&answer, ErrorCode::MethodNotAllowed);
         running.stop().await;
@@ -1116,7 +1134,7 @@ mod tests {
         for request in [
             &b"NOT HTTP\r\n\r\n"[..],
             b"GET /v1/health HTTP/9.9\r\n\r\n",
-            b"GET /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+            b"GET /v1/health HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
             b"\x00\xff\r\n\r\n",
         ] {
             let answer = exchange(&running.path, request).await;
