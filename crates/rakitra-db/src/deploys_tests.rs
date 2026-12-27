@@ -3,11 +3,15 @@
 
 use std::path::PathBuf;
 
-use rakitra_core::{AppId, DeploymentId, HealthPath, ReleaseId};
+use rakitra_core::{
+    AppId, AppRuntime, Container, ContainerEngine, ContainerOptions, DeploymentId, HealthPath,
+    ImageRef, PinnedImage, ReleaseId,
+};
 
 use crate::{
     Actor, App, Database, DbError, DeploymentFailure, DeploymentKind, DeploymentState,
-    InstanceRole, KEPT_RELEASES, NewApp, Release, ServerRole, StartCommand, StartProgram,
+    InstanceRole, KEPT_RELEASES, NewApp, Release, ReleaseRun, ServerRole, StartCommand,
+    StartProgram,
 };
 
 struct Fixture {
@@ -170,7 +174,7 @@ async fn a_release_keeps_its_start_command() {
             .await
             .unwrap();
 
-    assert_eq!(added.start, command);
+    assert_eq!(added.run, ReleaseRun::Program(command));
     assert_eq!(added.live_at_unix_ms, None);
     assert_eq!(f.db.release(id).await.unwrap(), Some(added.clone()));
     assert_eq!(f.db.releases(f.app.id).await.unwrap(), [added]);
@@ -1327,11 +1331,11 @@ async fn a_built_site_is_a_release_of_index_html_with_its_folder() {
     assert_eq!(deployment.state, DeploymentState::Starting);
     assert_eq!(deployment.release_id, Some(release.id));
     assert_eq!(
-        release.start,
-        StartCommand {
+        release.run,
+        ReleaseRun::Program(StartCommand {
             program: StartProgram::Release("index.html".parse().unwrap()),
             args: vec![],
-        }
+        })
     );
     assert_eq!(
         f.db.site_dir(release.id).await.unwrap(),
@@ -1686,4 +1690,144 @@ async fn a_switch_finishes_once_and_only_from_switching() {
         matches!(unknown, Err(DbError::NotFound { .. })),
         "{unknown:?}"
     );
+}
+
+/// A container app beside the fixture's native ones.
+async fn container_app(f: &Fixture) -> App {
+    let new = NewApp {
+        environment_id: f.app.environment_id,
+        server_id: f.app.server_id,
+        name: "boxed".parse().unwrap(),
+        memory: None,
+        cpu: None,
+        runtime: AppRuntime::Container(Container {
+            engine: ContainerEngine::Podman,
+            image: image("docker.io/library/nginx:1.27"),
+            port: 80_u16.try_into().unwrap(),
+            options: ContainerOptions::default(),
+        }),
+    };
+    f.db.create_app(&owner(), &new).await.unwrap()
+}
+
+fn image(text: &str) -> ImageRef {
+    text.parse().unwrap()
+}
+
+fn pinned(digit: char) -> PinnedImage {
+    let digest = digit.to_string().repeat(64);
+    image("docker.io/library/nginx").pinned(&format!("sha256:{digest}").parse().unwrap())
+}
+
+/// Deploys the app's image and takes it live as `pinned(digit)`.
+async fn live_image(db: &Database, app: AppId, digit: char) -> Release {
+    let queued = db
+        .queue_image_deployment(&owner(), app, None)
+        .await
+        .unwrap();
+    db.take_queued_deployment(app).await.unwrap().unwrap();
+    let (_, release) = db
+        .release_image_built(&engine(), queued.id, ReleaseId::generate(), &pinned(digit))
+        .await
+        .unwrap();
+    db.open_next_instance(queued.id).await.unwrap();
+    db.go_live(&engine(), queued.id).await.unwrap();
+    db.finish_switch(queued.id).await.unwrap();
+    release
+}
+
+#[tokio::test]
+async fn an_image_deployment_asks_for_the_apps_image_or_a_new_one_it_keeps() {
+    let f = fixture().await;
+    let app = container_app(&f).await;
+
+    let kept =
+        f.db.queue_image_deployment(&owner(), app.id, None)
+            .await
+            .unwrap();
+    let new = image("ghcr.io/me/web:2");
+    let changed =
+        f.db.queue_image_deployment(&owner(), app.id, Some(new.clone()))
+            .await
+            .unwrap();
+
+    assert_eq!(kept.kind, DeploymentKind::Image);
+    assert_eq!(kept.image, Some(image("docker.io/library/nginx:1.27")));
+    assert_eq!(changed.image, Some(new.clone()));
+    assert_eq!(f.db.deployment(kept.id).await.unwrap(), Some(kept));
+    let stored = f.db.app(app.id).await.unwrap().unwrap();
+    assert_eq!(stored.runtime.container().unwrap().image, new);
+}
+
+#[tokio::test]
+async fn a_native_app_is_not_deployed_from_an_image() {
+    let f = fixture().await;
+
+    for given in [None, Some(image("a.io/app"))] {
+        let refused = f.db.queue_image_deployment(&owner(), f.app.id, given).await;
+        assert!(
+            matches!(refused, Err(DbError::Invalid { .. })),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(f.db.deployments(f.app.id, None, 10).await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_pulled_image_is_the_release_and_a_rollback_runs_it_again() {
+    let f = fixture().await;
+    let app = container_app(&f).await;
+
+    let first = live_image(&f.db, app.id, 'a').await;
+    let second = live_image(&f.db, app.id, 'b').await;
+
+    assert_eq!(first.run, ReleaseRun::Image(pinned('a')));
+    let stored = f.db.release(first.id).await.unwrap().unwrap();
+    assert_eq!(stored.run, ReleaseRun::Image(pinned('a')));
+    let (_, live) = f.db.releases_and_live(app.id).await.unwrap();
+    assert_eq!(live, Some(second.id));
+
+    let back =
+        f.db.queue_deployment(&owner(), app.id, DeploymentKind::Rollback, Some(first.id))
+            .await
+            .unwrap();
+    let taken = f.db.take_queued_deployment(app.id).await.unwrap().unwrap();
+    assert_eq!(taken.id, back.id);
+    assert_eq!(taken.state, DeploymentState::Starting);
+    assert_eq!(taken.image, None);
+}
+
+#[tokio::test]
+async fn only_a_building_image_deployment_gets_an_image_and_no_program() {
+    let f = fixture().await;
+    let app = container_app(&f).await;
+    let queued =
+        f.db.queue_image_deployment(&owner(), app.id, None)
+            .await
+            .unwrap();
+    let release = ReleaseId::generate();
+
+    let early =
+        f.db.release_image_built(&engine(), queued.id, release, &pinned('a'))
+            .await;
+    assert!(matches!(early, Err(DbError::Invalid { .. })));
+    f.db.take_queued_deployment(app.id).await.unwrap().unwrap();
+    let program =
+        f.db.release_built(&engine(), queued.id, release, &start(&[]), None)
+            .await;
+    assert!(matches!(program, Err(DbError::Invalid { .. })));
+    assert_eq!(f.db.release(release).await.unwrap(), None);
+
+    let upload =
+        f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Upload, None)
+            .await
+            .unwrap();
+    f.db.take_queued_deployment(f.app.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let native =
+        f.db.release_image_built(&engine(), upload.id, release, &pinned('a'))
+            .await;
+    assert!(matches!(native, Err(DbError::Invalid { .. })));
 }

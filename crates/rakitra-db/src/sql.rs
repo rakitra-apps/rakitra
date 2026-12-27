@@ -92,25 +92,34 @@ pub(crate) const DELETE_ENVIRONMENT: &str = "DELETE FROM environments WHERE id =
 
 pub(crate) const INSERT_APP: &str = "INSERT INTO apps \
      (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at, runtime, \
-     image, container_port) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+     image, container_port, writable_root, capabilities) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
 
 pub(crate) const APP: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at, runtime, image, container_port FROM apps WHERE id = ?1";
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities FROM apps WHERE id = ?1";
 
 pub(crate) const APP_BY_NAME: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at, runtime, image, container_port FROM apps WHERE name = ?1";
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities FROM apps WHERE name = ?1";
 
 pub(crate) const APPS: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at, runtime, image, container_port FROM apps WHERE environment_id = ?1 ORDER BY name";
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities FROM apps WHERE environment_id = ?1 ORDER BY name";
 
 /// Every app, or the one named `?1` when it is not NULL, with the project
 /// and environment it lives in.
 pub(crate) const APP_LISTINGS: &str = "SELECT a.id, a.environment_id, a.server_id, a.name, \
-     a.memory_bytes, a.cpu_percent, a.created_at, a.runtime, a.image, a.container_port, p.id, \
+     a.memory_bytes, a.cpu_percent, a.created_at, a.runtime, a.image, a.container_port, a.writable_root, \
+     a.capabilities, p.id, \
      p.name, e.name \
      FROM apps a JOIN environments e ON e.id = a.environment_id \
      JOIN projects p ON p.id = e.project_id \
      WHERE ?1 IS NULL OR a.name = ?1 ORDER BY a.name";
+
+pub(crate) const SET_APP_IMAGE: &str = "UPDATE apps SET image = ?2 WHERE id = ?1";
+
+pub(crate) const INSERT_IMAGE_RELEASE: &str =
+    "INSERT INTO image_releases (release_id, image) VALUES (?1, ?2)";
+
+pub(crate) const IMAGE_RELEASE: &str = "SELECT image FROM image_releases WHERE release_id = ?1";
 
 pub(crate) const APP_NAME_CLEANING: &str =
     "SELECT EXISTS (SELECT 1 FROM app_cleanups WHERE name = ?1)";
@@ -765,14 +774,14 @@ pub(crate) const DELETE_RELEASE_ARGS: &str = "DELETE FROM release_args WHERE rel
 pub(crate) const DELETE_RELEASE: &str = "DELETE FROM releases WHERE id = ?1";
 
 pub(crate) const INSERT_DEPLOYMENT: &str = "INSERT INTO deployments \
-     (id, app_id, release_id, kind, state, failure, actor, created_at, finished_at) \
-     VALUES (?1, ?2, ?3, ?4, 'queued', NULL, ?5, ?6, NULL)";
+     (id, app_id, release_id, kind, state, failure, actor, created_at, finished_at, image) \
+     VALUES (?1, ?2, ?3, ?4, 'queued', NULL, ?5, ?6, NULL, ?7)";
 
 pub(crate) const DEPLOYMENT: &str = "SELECT id, app_id, release_id, kind, state, failure, actor, \
-     created_at, finished_at FROM deployments WHERE id = ?1";
+     created_at, finished_at, image FROM deployments WHERE id = ?1";
 
 pub(crate) const DEPLOYMENTS: &str = "SELECT id, app_id, release_id, kind, state, failure, actor, \
-     created_at, finished_at FROM deployments WHERE app_id = ?1 AND id < ?2 \
+     created_at, finished_at, image FROM deployments WHERE app_id = ?1 AND id < ?2 \
      ORDER BY id DESC LIMIT ?3";
 
 pub(crate) const QUEUED_COUNT: &str =
@@ -782,7 +791,7 @@ pub(crate) const DEPLOYMENT_AT_WORK: &str = "SELECT EXISTS (SELECT 1 FROM deploy
      WHERE app_id = ?1 AND state IN ('building', 'starting', 'switching'))";
 
 pub(crate) const NEXT_QUEUED: &str = "SELECT id, app_id, release_id, kind, state, failure, actor, \
-     created_at, finished_at FROM deployments WHERE app_id = ?1 AND state = 'queued' \
+     created_at, finished_at, image FROM deployments WHERE app_id = ?1 AND state = 'queued' \
      AND id NOT IN (SELECT deployment_id FROM receiving_uploads) ORDER BY id LIMIT 1";
 
 pub(crate) const INSERT_RECEIVING_UPLOAD: &str =
@@ -795,11 +804,11 @@ pub(crate) const DELETE_RECEIVING_UPLOAD: &str =
     "DELETE FROM receiving_uploads WHERE deployment_id = ?1";
 
 pub(crate) const RECEIVING_UPLOADS: &str = "SELECT id, app_id, release_id, kind, state, failure, \
-     actor, created_at, finished_at FROM deployments \
+     actor, created_at, finished_at, image FROM deployments \
      WHERE id IN (SELECT deployment_id FROM receiving_uploads) ORDER BY id";
 
 pub(crate) const DEPLOYMENTS_IN: &str = "SELECT id, app_id, release_id, kind, state, failure, \
-     actor, created_at, finished_at FROM deployments WHERE state = ?1 ORDER BY id";
+     actor, created_at, finished_at, image FROM deployments WHERE state = ?1 ORDER BY id";
 
 pub(crate) const SET_DEPLOYMENT_STATE: &str = "UPDATE deployments SET state = ?2 WHERE id = ?1";
 
@@ -889,6 +898,9 @@ pub(crate) const WRITES: &[&str] = &[
     ENVIRONMENT_HAS_APPS,
     DELETE_ENVIRONMENT,
     INSERT_APP,
+    SET_APP_IMAGE,
+    INSERT_IMAGE_RELEASE,
+    IMAGE_RELEASE,
     APP,
     APP_NAME_TAKEN,
     APP_HAS_DOMAINS,

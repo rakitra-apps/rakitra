@@ -56,6 +56,8 @@ pub enum DeploymentKind {
     Upload,
     /// A Git checkout is built.
     Git,
+    /// A container image is pulled from its registry.
+    Image,
     /// A kind this build does not know, sent by a later server.
     /// Never sent: serializing it fails.
     #[serde(other, skip_serializing)]
@@ -143,6 +145,8 @@ pub enum ProgramPlace {
     Release,
     /// Inside the toolchains directory.
     Toolchain,
+    /// Not a file: the program is a container image by digest.
+    Image,
     /// A place this build does not know, sent by a later server.
     /// Never sent: serializing it fails.
     #[serde(other, skip_serializing)]
@@ -456,7 +460,7 @@ mod tests {
         assert_eq!(read::<DeploymentKind>("bundle"), DeploymentKind::Unknown);
         assert_eq!(read::<DeploymentState>("paused"), DeploymentState::Unknown);
         assert_eq!(read::<DeploymentFailure>("oom"), DeploymentFailure::Unknown);
-        assert_eq!(read::<ProgramPlace>("image"), ProgramPlace::Unknown);
+        assert_eq!(read::<ProgramPlace>("oci"), ProgramPlace::Unknown);
         assert!(serde_json::to_value(DeploymentKind::Unknown).is_err());
     }
 

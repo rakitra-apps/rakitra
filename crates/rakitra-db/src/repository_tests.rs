@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 
 use rakitra_core::{
-    AppId, AppName, AppRuntime, Container, ContainerEngine, CpuQuota, DomainHost, DomainId,
-    EnvironmentId, EnvironmentName, Hostname, MemorySize, ProjectId, ProjectName, ServerId,
-    ServerName,
+    AppId, AppName, AppRuntime, Capability, Container, ContainerEngine, ContainerOptions, CpuQuota,
+    DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname, MemorySize, ProjectId,
+    ProjectName, ServerId, ServerName,
 };
 
 use crate::{
@@ -40,6 +40,7 @@ fn podman_nginx() -> AppRuntime {
         engine: ContainerEngine::Podman,
         image: "docker.io/library/nginx:1.27".parse().unwrap(),
         port: 80_u16.try_into().unwrap(),
+        options: ContainerOptions::default(),
     })
 }
 
@@ -476,6 +477,10 @@ async fn a_container_app_keeps_its_image_and_port() {
             engine,
             image: "docker.io/library/nginx:1.27".parse().unwrap(),
             port: port.try_into().unwrap(),
+            options: ContainerOptions {
+                writable_root: true,
+                capabilities: Capability::ALL.into_iter().collect(),
+            },
         });
         let new = NewApp {
             runtime: runtime.clone(),
@@ -1184,6 +1189,29 @@ fn corruptions() -> Vec<(&'static str, String, &'static str)> {
             "runtime = 'docker', image = 'a.io/app', container_port = 65536".to_owned(),
             "app container port",
         ),
+        (
+            "apps",
+            "runtime = 'podman', image = 'a.io/app', container_port = 80, \\
+             capabilities = 'ALL'"
+                .to_owned(),
+            "app capabilities",
+        ),
+        (
+            "apps",
+            "runtime = 'podman', image = 'a.io/app', container_port = 80, \\
+             capabilities = 'SETUID,CHOWN'"
+                .to_owned(),
+            "app capabilities",
+        ),
+        (
+            "apps",
+            "runtime = 'podman', image = 'a.io/app', container_port = 80, \\
+             capabilities = 'CHOWN,CHOWN'"
+                .to_owned(),
+            "app capabilities",
+        ),
+        ("apps", "capabilities = 'CHOWN'".to_owned(), "app runtime"),
+        ("apps", "writable_root = 1".to_owned(), "app runtime"),
         ("domains", "id = 'not-a-uuid'".to_owned(), "domain id"),
         (
             "domains",

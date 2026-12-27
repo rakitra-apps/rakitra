@@ -3,6 +3,7 @@
 //! An image reference and a port become arguments of the command the helper
 //! composes, so both are parsed here, once.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU16;
 use std::str::FromStr;
@@ -216,6 +217,167 @@ impl FromStr for ContainerEngine {
     }
 }
 
+/// Why a text is not an image digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("an image digest is sha256: and 64 lowercase hexadecimal digits")]
+pub struct ParseImageDigestError;
+
+/// What names the exact content of an image: `sha256:` and 64 digits.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ImageDigest(Box<str>);
+
+impl ImageDigest {
+    /// The digest as it is written, `sha256:` included.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ImageDigest {
+    type Err = ParseImageDigestError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if is_digest(text) {
+            Ok(Self(text.into()))
+        } else {
+            Err(ParseImageDigestError)
+        }
+    }
+}
+
+impl fmt::Display for ImageDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why a text is not a pinned image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a pinned image is a repository and its digest, without a tag")]
+pub struct ParsePinnedImageError;
+
+/// An image by repository and digest, `docker.io/library/nginx@sha256:…`:
+/// the same content whatever happens to the tags.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PinnedImage(Box<str>);
+
+impl PinnedImage {
+    /// The image as Podman takes it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The digest after the `@`.
+    #[must_use]
+    pub fn digest(&self) -> &str {
+        self.0.split_once('@').map_or("", |(_, digest)| digest)
+    }
+}
+
+impl FromStr for PinnedImage {
+    type Err = ParsePinnedImageError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let image: ImageRef = text.parse().map_err(|_| ParsePinnedImageError)?;
+        let (name, digest) = text.split_once('@').ok_or(ParsePinnedImageError)?;
+        let digest = digest.parse().map_err(|_| ParsePinnedImageError)?;
+        if image.repository() == name {
+            Ok(image.pinned(&digest))
+        } else {
+            Err(ParsePinnedImageError)
+        }
+    }
+}
+
+impl fmt::Display for PinnedImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl ImageRef {
+    /// The registry and path, without tag or digest.
+    #[must_use]
+    pub fn repository(&self) -> &str {
+        let name = self.0.split_once('@').map_or(&*self.0, |(name, _)| name);
+        // The last colon after the last slash starts a tag; one before it
+        // is the registry's port.
+        let path = name.rfind('/').unwrap_or(0);
+        match name.rfind(':') {
+            Some(colon) if colon > path => name.get(..colon).unwrap_or(name),
+            _ => name,
+        }
+    }
+
+    /// This repository at `digest`.
+    #[must_use]
+    pub fn pinned(&self, digest: &ImageDigest) -> PinnedImage {
+        PinnedImage(format!("{}@{digest}", self.repository()).into())
+    }
+}
+
+/// A Linux capability a container app may be given back. All are dropped
+/// by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Capability {
+    /// Change the owner of files inside the container.
+    Chown,
+    /// Change the group of its processes.
+    SetGid,
+    /// Change the user of its processes.
+    SetUid,
+    /// Listen on a port below 1024 inside the container.
+    NetBindService,
+}
+
+/// Why a text is not an allowed capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a capability is CHOWN, SETGID, SETUID or NET_BIND_SERVICE")]
+pub struct ParseCapabilityError;
+
+impl Capability {
+    /// Every capability that may be given back.
+    pub const ALL: [Self; 4] = [
+        Self::Chown,
+        Self::SetGid,
+        Self::SetUid,
+        Self::NetBindService,
+    ];
+
+    /// The name Linux and Podman give it, without `CAP_`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chown => "CHOWN",
+            Self::SetGid => "SETGID",
+            Self::SetUid => "SETUID",
+            Self::NetBindService => "NET_BIND_SERVICE",
+        }
+    }
+}
+
+impl FromStr for Capability {
+    type Err = ParseCapabilityError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|capability| capability.as_str() == text)
+            .ok_or(ParseCapabilityError)
+    }
+}
+
+/// What relaxes the defaults of a container: nothing, unless its owner says.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ContainerOptions {
+    /// The root filesystem can be written to.
+    pub writable_root: bool,
+    /// The capabilities given back.
+    pub capabilities: BTreeSet<Capability>,
+}
+
 /// The container of an app.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Container {
@@ -225,6 +387,8 @@ pub struct Container {
     pub image: ImageRef,
     /// The port its process listens on.
     pub port: ContainerPort,
+    /// What relaxes its defaults.
+    pub options: ContainerOptions,
 }
 
 /// How an app runs. It is chosen when the app is created.
@@ -368,6 +532,7 @@ mod tests {
                 engine,
                 image: "docker.io/library/nginx".parse().unwrap(),
                 port: "80".parse().unwrap(),
+                options: ContainerOptions::default(),
             };
             let runtime = AppRuntime::Container(container.clone());
             assert_eq!(runtime.name(), engine.as_str());
@@ -380,5 +545,60 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    #[test]
+    fn pinning_keeps_the_repository_and_drops_tag_and_digest() {
+        let digest: ImageDigest = format!("sha256:{}", "a".repeat(64)).parse().unwrap();
+        let old = format!("sha256:{}", "b".repeat(64));
+        for (text, repository) in [
+            ("docker.io/library/nginx", "docker.io/library/nginx"),
+            ("docker.io/library/nginx:1.27", "docker.io/library/nginx"),
+            ("registry:5000/app", "registry:5000/app"),
+            ("registry:5000/app:v1", "registry:5000/app"),
+            (&format!("a.io/app:1@{old}"), "a.io/app"),
+        ] {
+            let image: ImageRef = text.parse().unwrap();
+            assert_eq!(image.repository(), repository, "{text}");
+            let pinned = image.pinned(&digest);
+            assert_eq!(pinned.as_str(), format!("{repository}@{digest}"));
+            assert_eq!(pinned.digest(), digest.as_str());
+            assert_eq!(pinned.to_string().parse(), Ok(pinned));
+        }
+    }
+
+    #[test]
+    fn only_a_repository_with_a_digest_is_pinned() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        for text in [
+            "".to_owned(),
+            digest.clone(),
+            "a.io/app".to_owned(),
+            "a.io/app:1".to_owned(),
+            format!("a.io/app:1@{digest}"),
+            format!("app@{digest}"),
+            "a.io/app@sha256:abc".to_owned(),
+        ] {
+            assert_eq!(
+                text.parse::<PinnedImage>(),
+                Err(ParsePinnedImageError),
+                "{text:?}"
+            );
+        }
+        for text in ["", "sha256:", &digest[..70], &digest.to_uppercase()] {
+            assert_eq!(text.parse::<ImageDigest>(), Err(ParseImageDigestError));
+        }
+    }
+
+    #[test]
+    fn only_the_listed_capabilities_exist() {
+        for capability in Capability::ALL {
+            assert_eq!(capability.as_str().parse(), Ok(capability));
+        }
+        for text in ["", "SYS_ADMIN", "ALL", "chown", "CAP_CHOWN", "CHOWN "] {
+            assert_eq!(text.parse::<Capability>(), Err(ParseCapabilityError));
+        }
+        assert!(!ContainerOptions::default().writable_root);
+        assert!(ContainerOptions::default().capabilities.is_empty());
     }
 }

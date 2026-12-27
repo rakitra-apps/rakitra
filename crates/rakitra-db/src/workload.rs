@@ -6,12 +6,13 @@
 //! `rakitra_core` types parse with. Such a row is reported as
 //! [`DbError::Corrupt`], never passed on.
 
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use rakitra_core::{
-    AppId, AppName, AppRuntime, Container, ContainerPort, CpuQuota, DomainHost, DomainId,
-    EnvironmentId, EnvironmentName, Hostname, MemorySize, ProjectId, ProjectName, ServerId,
-    ServerName, WildcardHost,
+    AppId, AppName, AppRuntime, Capability, Container, ContainerOptions, ContainerPort, CpuQuota,
+    DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname, MemorySize, ProjectId,
+    ProjectName, ServerId, ServerName, WildcardHost,
 };
 
 use crate::DbError;
@@ -159,8 +160,8 @@ pub(crate) type ProjectRow = (String, String, i64);
 pub(crate) type EnvironmentRow = (String, String, String, i64);
 
 /// The columns of `SELECT id, environment_id, server_id, name,
-/// memory_bytes, cpu_percent, created_at, runtime, image, container_port FROM
-/// apps`.
+/// memory_bytes, cpu_percent, created_at, runtime, image, container_port,
+/// writable_root, capabilities FROM apps`.
 pub(crate) type AppRow = (
     String,
     String,
@@ -172,6 +173,8 @@ pub(crate) type AppRow = (
     String,
     Option<String>,
     Option<i64>,
+    bool,
+    String,
 );
 
 /// The columns of an [`AppRow`] followed by the project's id and name and
@@ -187,6 +190,8 @@ pub(crate) type AppListingRow = (
     String,
     Option<String>,
     Option<i64>,
+    bool,
+    String,
     String,
     String,
     String,
@@ -255,6 +260,8 @@ pub(crate) fn app(
         runtime,
         image,
         container_port,
+        writable_root,
+        capabilities,
     ): AppRow,
 ) -> Result<App, DbError> {
     let memory = memory
@@ -280,7 +287,13 @@ pub(crate) fn app(
         name: parse(&name, "app name")?,
         memory,
         cpu,
-        runtime: app_runtime(&runtime, image, container_port)?,
+        runtime: app_runtime(
+            &runtime,
+            image,
+            container_port,
+            writable_root,
+            &capabilities,
+        )?,
         created_at_unix_ms: created,
     })
 }
@@ -290,13 +303,15 @@ fn app_runtime(
     runtime: &str,
     image: Option<String>,
     port: Option<i64>,
+    writable_root: bool,
+    capabilities: &str,
 ) -> Result<AppRuntime, DbError> {
     let corrupt = || DbError::Corrupt {
         what: "app runtime",
     };
     if runtime == "native" {
-        return match (image, port) {
-            (None, None) => Ok(AppRuntime::Native),
+        return match (image, port, writable_root, capabilities) {
+            (None, None, false, "") => Ok(AppRuntime::Native),
             _ => Err(corrupt()),
         };
     }
@@ -312,7 +327,38 @@ fn app_runtime(
             .ok_or(DbError::Corrupt {
                 what: "app container port",
             })?,
+        options: ContainerOptions {
+            writable_root,
+            capabilities: capability_set(capabilities)?,
+        },
     }))
+}
+
+/// The capabilities as they are stored: their names separated by commas,
+/// each once and in order.
+fn capability_set(stored: &str) -> Result<BTreeSet<Capability>, DbError> {
+    let corrupt = || DbError::Corrupt {
+        what: "app capabilities",
+    };
+    if stored.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let set = stored
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<BTreeSet<Capability>, _>>()
+        .map_err(|_| corrupt())?;
+    if capability_list(&set) == stored {
+        Ok(set)
+    } else {
+        Err(corrupt())
+    }
+}
+
+/// [`capability_set`] the other way.
+pub(crate) fn capability_list(set: &BTreeSet<Capability>) -> String {
+    let names: Vec<&str> = set.iter().map(|capability| capability.as_str()).collect();
+    names.join(",")
 }
 
 /// Decodes an app and the names of where it lives.
@@ -328,6 +374,8 @@ pub(crate) fn app_listing(
         runtime,
         image,
         container_port,
+        writable_root,
+        capabilities,
         project_id,
         project_name,
         environment_name,
@@ -345,6 +393,8 @@ pub(crate) fn app_listing(
             runtime,
             image,
             container_port,
+            writable_root,
+            capabilities,
         ))?,
         project_id: parse(&project_id, "project id")?,
         project_name: parse(&project_name, "project name")?,

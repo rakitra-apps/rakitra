@@ -53,7 +53,7 @@ impl Database {
     ///
     /// As [`Database::queue_deployment`].
     pub async fn queue_upload(&self, actor: &Actor, app_id: AppId) -> Result<Deployment, DbError> {
-        self.queue(actor, app_id, DeploymentKind::Upload, None, true)
+        self.queue(actor, app_id, DeploymentKind::Upload, None, None, true)
             .await
     }
 

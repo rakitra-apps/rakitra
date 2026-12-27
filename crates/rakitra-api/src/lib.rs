@@ -841,7 +841,7 @@ impl ErrorCode {
             Self::PanelNotReady => {
                 "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public"
             }
-            Self::ContainerApp => "a container app cannot be deployed yet",
+            Self::ContainerApp => "a container app is deployed from its image",
             Self::ContainerOnWorker => "a container app runs on the main server only",
             Self::ContainerImageInvalid => {
                 "an image is named with its registry, such as docker.io/library/nginx:1.27, at most 255 characters"
@@ -1830,7 +1830,7 @@ mod tests {
                 (
                     409,
                     "container_app",
-                    "a container app cannot be deployed yet"
+                    "a container app is deployed from its image"
                 ),
                 (
                     409,

@@ -118,8 +118,8 @@ pub enum DbError {
     #[error("the Git source now points to another server")]
     GitOriginChanged,
     /// A container app was asked for something only a native app can do:
-    /// it has no Git source, upload or deployment yet.
-    #[error("a container app cannot be deployed yet")]
+    /// it has no Git source or upload.
+    #[error("a container app is deployed from its image")]
     ContainerApp,
     /// A container app was to be created on a worker.
     #[error("a container app runs on the main server only")]

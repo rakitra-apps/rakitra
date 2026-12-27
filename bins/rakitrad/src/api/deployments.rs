@@ -13,7 +13,8 @@ use rakitra_api::{
 };
 use rakitra_core::{AppId, DeploymentId};
 use rakitra_db::{
-    Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Release, StartProgram,
+    Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Release, ReleaseRun,
+    StartProgram,
 };
 use serde::Serialize;
 use tracing::error;
@@ -229,6 +230,7 @@ fn deployment_info(deployment: &Deployment) -> DeploymentInfo {
             DeploymentKind::Rollback => ApiKind::Rollback,
             DeploymentKind::Upload => ApiKind::Upload,
             DeploymentKind::Git => ApiKind::Git,
+            DeploymentKind::Image => ApiKind::Image,
         },
         state: match deployment.state {
             DeploymentState::Queued => ApiState::Queued,
@@ -252,16 +254,22 @@ fn deployment_info(deployment: &Deployment) -> DeploymentInfo {
 
 /// A release, as the API shows it.
 fn release_info(release: &Release, live: bool) -> ReleaseInfo {
-    let (program_place, program) = match &release.start.program {
-        StartProgram::Release(path) => (ProgramPlace::Release, path.to_string()),
-        StartProgram::Toolchain(path) => (ProgramPlace::Toolchain, path.to_string()),
+    let (program_place, program, args) = match &release.run {
+        ReleaseRun::Program(start) => {
+            let args = start.args.iter().map(ToString::to_string).collect();
+            match &start.program {
+                StartProgram::Release(path) => (ProgramPlace::Release, path.to_string(), args),
+                StartProgram::Toolchain(path) => (ProgramPlace::Toolchain, path.to_string(), args),
+            }
+        }
+        ReleaseRun::Image(image) => (ProgramPlace::Image, image.to_string(), Vec::new()),
     };
     ReleaseInfo {
         id: release.id.to_string(),
         app_id: release.app_id.to_string(),
         program_place,
         program,
-        args: release.start.args.iter().map(ToString::to_string).collect(),
+        args,
         live,
         created_at_unix_ms: release.created_at_unix_ms,
         live_at_unix_ms: release.live_at_unix_ms,

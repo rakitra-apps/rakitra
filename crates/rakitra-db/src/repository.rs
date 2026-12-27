@@ -479,6 +479,11 @@ impl Database {
                 let container = app.runtime.container();
                 let image = container.map(|container| container.image.as_str());
                 let port = container.map(|container| container.port.get());
+                let writable_root =
+                    container.is_some_and(|container| container.options.writable_root);
+                let capabilities = container.map_or_else(String::new, |container| {
+                    workload::capability_list(&container.options.capabilities)
+                });
                 let row = params![
                     id,
                     environment,
@@ -489,7 +494,9 @@ impl Database {
                     now,
                     runtime,
                     image,
-                    port
+                    port,
+                    writable_root,
+                    capabilities
                 ];
                 tx.execute(sql::INSERT_APP, row)?;
                 let target = target(name, &app.id);

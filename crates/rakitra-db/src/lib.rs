@@ -124,7 +124,7 @@ pub use certificates::{
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use deploys::{
     AppCleanup, Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance,
-    InstanceRole, KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release,
+    InstanceRole, KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, ReleaseRun,
     ServedDomain, SiteLive, StartCommand, StartProgram, WentLive,
 };
 pub use dns_providers::{

@@ -21,7 +21,7 @@ pub(crate) struct Migration {
 
 /// The schema version of a database migrated by this build: the version of
 /// the last migration embedded in it (a test keeps the two equal).
-pub const SCHEMA_VERSION: u32 = 25;
+pub const SCHEMA_VERSION: u32 = 26;
 
 /// Every migration, in order. A released one never changes.
 pub(crate) const MIGRATIONS: &[Migration] = &[
@@ -125,6 +125,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 25,
         sql: include_str!("../migrations/0025_app_runtime.sql"),
     },
+    Migration {
+        version: 26,
+        sql: include_str!("../migrations/0026_container_deployments.sql"),
+    },
 ];
 
 /// The migrations that rebuild a table other tables point at. SQLite cannot
@@ -132,7 +136,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
 /// documentation does with foreign keys off: dropping the old table would
 /// otherwise delete (`ON DELETE CASCADE`) or refuse. The runner switches
 /// them off outside the transaction, and checks every key before it commits.
-const REBUILDS: &[i64] = &[20];
+const REBUILDS: &[i64] = &[20, 26];
 
 /// The schema version a database has when every migration in `list` ran.
 pub(crate) fn latest(list: &[Migration]) -> i64 {
@@ -305,6 +309,57 @@ mod tests {
     }
 
     #[test]
+    fn rebuilding_deployments_keeps_its_rows_and_its_guards() {
+        let mut conn = memory();
+        run(&mut conn, &MIGRATIONS[..25], none).unwrap();
+        conn.execute_batch(
+            "INSERT INTO servers (id, name, role, created_at) VALUES \\
+             ('0190f3c4-7a1b-7c2d-8e3f-000000000001', 'main', 'main', 1); \\
+             INSERT INTO projects (id, name, created_at) VALUES \\
+             ('0190f3c4-7a1b-7c2d-8e3f-000000000002', 'shop', 1); \\
+             INSERT INTO environments (id, project_id, name, created_at) VALUES \\
+             ('0190f3c4-7a1b-7c2d-8e3f-000000000003', \\
+              '0190f3c4-7a1b-7c2d-8e3f-000000000002', 'production', 1); \\
+             INSERT INTO apps (id, environment_id, server_id, name, created_at) VALUES \\
+             ('0190f3c4-7a1b-7c2d-8e3f-000000000004', \\
+              '0190f3c4-7a1b-7c2d-8e3f-000000000003', \\
+              '0190f3c4-7a1b-7c2d-8e3f-000000000001', 'web', 1); \\
+             INSERT INTO deployments (id, app_id, kind, state, actor, created_at) VALUES \\
+             ('0190f3c4-7a1b-7c2d-8e3f-000000000005', \\
+              '0190f3c4-7a1b-7c2d-8e3f-000000000004', 'upload', 'queued', 'owner', 5); \\
+             INSERT INTO receiving_uploads (deployment_id) VALUES \\
+             ('0190f3c4-7a1b-7c2d-8e3f-000000000005')",
+        )
+        .unwrap();
+
+        run(&mut conn, MIGRATIONS, none).unwrap();
+
+        let kept: (String, Option<String>) = conn
+            .query_row(
+                "SELECT d.kind, d.image FROM deployments d \\
+                 JOIN receiving_uploads r ON r.deployment_id = d.id",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kept, ("upload".to_owned(), None));
+        for wrong in ["kind = 'image'", "image = 'a.io/app'"] {
+            let changed = conn.execute(&format!("UPDATE deployments SET {wrong}"), []);
+            assert!(changed.is_err(), "{wrong}");
+        }
+        let triggers: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name IN \\
+                 ('deployments_queue_at_most_10', 'receiving_uploads_queued', \\
+                  'receiving_uploads_stay_queued')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(triggers, 3);
+    }
+
+    #[test]
     fn fresh_database_gets_every_migration() {
         let mut conn = memory();
 
@@ -332,6 +387,7 @@ mod tests {
                 "git_sources",
                 "git_tokens",
                 "git_webhooks",
+                "image_releases",
                 "instances",
                 "join_tokens",
                 "projects",

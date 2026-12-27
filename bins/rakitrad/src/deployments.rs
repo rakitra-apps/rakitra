@@ -23,7 +23,7 @@ pub enum DeployError {
     QueueFull,
     /// A deployment from Git, for an app with no Git source.
     NoGitSource,
-    /// The app runs in a container, which cannot be deployed yet.
+    /// The app runs in a container, which takes no upload or Git source.
     ContainerApp,
     /// The database failed.
     Internal(anyhow::Error),
@@ -37,7 +37,7 @@ impl std::fmt::Display for DeployError {
             Self::NeverLive => "the release was never live",
             Self::QueueFull => "the app's deployment queue is full",
             Self::NoGitSource => "the app has no Git source",
-            Self::ContainerApp => "a container app cannot be deployed yet",
+            Self::ContainerApp => "a container app is deployed from its image",
             Self::Internal(_) => "the database failed",
         })
     }
@@ -207,7 +207,7 @@ mod tests {
             ),
             (
                 DbError::ContainerApp,
-                "a container app cannot be deployed yet",
+                "a container app is deployed from its image",
             ),
             (DbError::Closed, "the database failed"),
         ];

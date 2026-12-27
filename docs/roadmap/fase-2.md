@@ -37,7 +37,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
   - [x] **1.2c** ✅ 🔒 IPC request and helper code that give `rk-<app>` its subordinate IDs. Nothing sends the request before the Podman driver of 1.3.
 - [ ] **1.3** 🔄 🔒 The Podman driver for registry images: units composed by the helper, ports on `127.0.0.1`, health checks, zero downtime deployment, rollback, logs, app removal, and the options that relax the container defaults (API, CLI, audit log). Measures memory with several containers and checks that a container cannot reach the host's loopback.
   - [x] **1.3a** ✅ 📝 Spike on the four tier 1 distributions and [amendment 1.3](../adr/0045-container-runtime.md#amendment-13).
-  - [ ] **1.3b** ⬜ Migration 0026: a release holds a pinned image, the deployment kind `image`, the container options of an app.
+  - [x] **1.3b** ✅ Migration 0026: a release holds a pinned image, the deployment kind `image`, the container options of an app.
   - [ ] **1.3c** ⬜ 🔒 IPC and helper: per app container storage and keeper unit, subordinate IDs, image pull and removal.
   - [ ] **1.3d** ⬜ 🔒 Helper: compose the container unit and its sandbox per `systemd` version, with a fuzz target.
   - [ ] **1.3e** ⬜ `rakitrad`, API and CLI: deployment, health check, instance switch, rollback, logs, app removal.

@@ -884,8 +884,8 @@ async fn a_node_upload_is_built_copied_and_goes_live() {
     let recorded = f.db().release(release).await.unwrap().unwrap();
     let node_bin = node().dir_name() + "/bin/node";
     assert_eq!(
-        recorded.start,
-        StartCommand {
+        command_of(&recorded),
+        &StartCommand {
             program: StartProgram::Toolchain(node_bin.parse().unwrap()),
             args: vec!["server.js".parse().unwrap()],
         }
@@ -929,7 +929,7 @@ async fn a_go_upload_builds_its_module_and_runs_what_it_built() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        release.start.program,
+        command_of(&release).program,
         StartProgram::Release(rakitra_build::GO_OUTPUT.parse().unwrap())
     );
     let calls = f.driver().calls();
@@ -1100,8 +1100,8 @@ async fn a_binary_upload_is_copied_without_a_build_and_goes_live() {
     );
     let recorded = f.db().release(release).await.unwrap().unwrap();
     assert_eq!(
-        recorded.start,
-        StartCommand {
+        command_of(&recorded),
+        &StartCommand {
             program: StartProgram::Release("bin/app".parse().unwrap()),
             args: vec!["--port-env".parse().unwrap(), "PORT".parse().unwrap()],
         }
@@ -1213,7 +1213,7 @@ async fn the_longest_start_rakitra_toml_allows_is_one_a_release_keeps() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(release.start.args.len(), 64);
+    assert_eq!(command_of(&release).args.len(), 64);
 }
 
 #[tokio::test]
@@ -2583,4 +2583,12 @@ async fn a_database_call_that_fails_does_not_stop_recovery_for_good() {
         }
     }
     assert!(walked, "recovery made more than 300 database calls");
+}
+
+/// The start command of a release that is not an image.
+fn command_of(release: &rakitra_db::Release) -> &StartCommand {
+    match &release.run {
+        rakitra_db::ReleaseRun::Program(command) => command,
+        rakitra_db::ReleaseRun::Image(image) => panic!("an image, not a program: {image}"),
+    }
 }

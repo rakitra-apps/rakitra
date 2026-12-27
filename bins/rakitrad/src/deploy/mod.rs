@@ -22,8 +22,8 @@ use rakitra_core::{
 use rakitra_crypto::Keyring;
 use rakitra_db::{
     Actor, App, AppCleanup, Database, DbError, Deployment, DeploymentFailure, DeploymentKind,
-    DeploymentState, Failed, InstanceRole, ServerRole, SiteLive, StartCommand, StartProgram,
-    WentLive,
+    DeploymentState, Failed, InstanceRole, ReleaseRun, ServerRole, SiteLive, StartCommand,
+    StartProgram, WentLive,
 };
 use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, GitAuth, HelperFailure, Program,
@@ -687,6 +687,10 @@ impl Deployer {
                 Ok(()) => self.build_source(&seat, &app, deployment.id).await,
                 Err(failure) => Err(failure),
             },
+            DeploymentKind::Image => Err(build_failed(
+                "pulling the image",
+                &"this version cannot run containers yet",
+            )),
             _ => self.build_source(&seat, &app, deployment.id).await,
         };
         self.remove_source(&seat, &app.name, deployment.id).await;
@@ -920,6 +924,12 @@ impl Deployer {
                 Err(error) => Err(start_failed("going live", &error)),
             };
         }
+        let ReleaseRun::Program(command) = &release.run else {
+            return Err(start_failed(
+                "reading the release",
+                &"this version cannot run containers yet",
+            ));
+        };
         let health = self
             .database
             .release_health(release.id)
@@ -966,7 +976,7 @@ impl Deployer {
                 .await
                 .map_err(|e| helper_failed("removing a unit left on the port", &e))?;
         }
-        let spec = unit_spec(&app, next.port, release.id, &release.start);
+        let spec = unit_spec(&app, next.port, release.id, command);
         seat.write_instance(&spec)
             .await
             .map_err(|e| helper_failed("writing the unit", &e))?;

@@ -6526,7 +6526,8 @@
         "enum": [
           "rollback",
           "upload",
-          "git"
+          "git",
+          "image"
         ]
       },
       "DeploymentState": {
@@ -7485,7 +7486,8 @@
         "description": "Where the program a release starts lives.",
         "enum": [
           "release",
-          "toolchain"
+          "toolchain",
+          "image"
         ]
       },
       "ProjectInfo": {

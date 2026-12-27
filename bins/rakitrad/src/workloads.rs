@@ -7,8 +7,9 @@
 //! text and is parsed here, once, into the `rakitra_core` types.
 
 use rakitra_core::{
-    AppId, AppName, AppRuntime, Container, ContainerEngine, ContainerPort, CpuQuota, EnvironmentId,
-    EnvironmentName, ImageRef, MemorySize, ProjectId, ProjectName, ServerId, ServerName,
+    AppId, AppName, AppRuntime, Container, ContainerEngine, ContainerOptions, ContainerPort,
+    CpuQuota, EnvironmentId, EnvironmentName, ImageRef, MemorySize, ProjectId, ProjectName,
+    ServerId, ServerName,
 };
 use rakitra_db::{
     Actor, App, AppListing, Database, DbError, Environment, NewApp, Project, Server, ServerRole,
@@ -310,6 +311,7 @@ pub async fn create_app(
                 .parse::<ImageRef>()
                 .map_err(|_| WorkloadError::ImageInvalid)?,
             port: ContainerPort::try_from(port).map_err(|_| WorkloadError::PortInvalid)?,
+            options: ContainerOptions::default(),
         }),
     };
     let server_id = match typed.server {

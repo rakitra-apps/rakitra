@@ -202,6 +202,7 @@ impl Database {
             app_id,
             release_id: None,
             kind: DeploymentKind::Git,
+            image: None,
             state: DeploymentState::Queued,
             failure: None,
             actor: actor.name.clone(),
