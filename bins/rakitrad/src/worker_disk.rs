@@ -1449,12 +1449,12 @@ mod tests {
             DiskRequest::CopyFetch {
                 app: app(),
                 deployment: id(),
-                bounds: bounds.clone(),
+                bounds,
             },
             DiskRequest::CopyBuild {
                 app: app(),
                 release: id(),
-                bounds: bounds.clone(),
+                bounds,
             },
             DiskRequest::CopySource {
                 app: app(),

@@ -1581,7 +1581,7 @@ async fn a_database_call_that_fails_leaves_the_keeper_running() {
 /// Sends a frame of at most 64 KiB, masked with zeros.
 async fn typed_long(stream: &mut UnixStream, payload: &[u8]) {
     let len = u16::try_from(payload.len()).unwrap().to_be_bytes();
-    let mut raw = vec![0x82, 0x80 | 126, len[0], len[1], 0, 0, 0, 0];
+    let mut raw = vec![0x82, 0x80 | 0x7e, len[0], len[1], 0, 0, 0, 0];
     raw.extend_from_slice(payload);
     // The server may close before it has read it all.
     let _ = stream.write_all(&raw).await;
