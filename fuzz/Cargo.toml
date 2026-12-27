@@ -91,6 +91,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "helper_container_unit"
+path = "fuzz_targets/helper_container_unit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "helper_unit"
 path = "fuzz_targets/helper_unit.rs"
 test = false

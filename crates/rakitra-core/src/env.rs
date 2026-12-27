@@ -50,6 +50,45 @@ impl EnvVarName {
     }
 }
 
+/// Names Podman, its helpers or systemd read to decide what they do.
+const ENGINE_NAMES: [&str; 5] = [
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "NOTIFY_SOCKET",
+    "REGISTRY_AUTH_FILE",
+];
+
+/// The prefixes of such names.
+const ENGINE_PREFIXES: [&str; 12] = [
+    "LD_",
+    "XDG_",
+    "CONTAINER_",
+    "CONTAINERS_",
+    "PODMAN_",
+    "STORAGE_",
+    "DOCKER_",
+    "BUILDAH_",
+    "NETAVARK_",
+    "DBUS_",
+    "LISTEN_",
+    "SYSTEMD_",
+];
+
+impl EnvVarName {
+    /// Whether the variable would change what the container engine does, as
+    /// well as reaching the app: its values are in the environment of the
+    /// `podman` that starts the container, so a container app may not have
+    /// it (ADR 0045).
+    #[must_use]
+    pub fn steers_container_engine(&self) -> bool {
+        ENGINE_NAMES.contains(&self.as_str())
+            || ENGINE_PREFIXES
+                .iter()
+                .any(|prefix| self.as_str().starts_with(prefix))
+    }
+}
+
 impl AsRef<str> for EnvVarName {
     fn as_ref(&self) -> &str {
         &self.0
@@ -267,6 +306,38 @@ mod tests {
                 prop_assert!(!text.starts_with(|c: char| c.is_ascii_digit()));
                 prop_assert!(text != "PORT" && !text.starts_with("RAKITRA_"));
             }
+        }
+    }
+
+    #[test]
+    fn a_container_app_may_not_steer_its_engine() {
+        for name in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "NOTIFY_SOCKET",
+            "REGISTRY_AUTH_FILE",
+            "LD_PRELOAD",
+            "XDG_RUNTIME_DIR",
+            "CONTAINERS_CONF",
+            "CONTAINER_HOST",
+            "PODMAN_USERNS",
+            "STORAGE_DRIVER",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ] {
+            let name: EnvVarName = name.parse().unwrap();
+            assert!(name.steers_container_engine(), "{name}");
+        }
+        for name in [
+            "DATABASE_URL",
+            "PATHS",
+            "MY_PATH",
+            "LD",
+            "HOMEPAGE",
+            "CONTAINER",
+        ] {
+            let name: EnvVarName = name.parse().unwrap();
+            assert!(!name.steers_container_engine(), "{name}");
         }
     }
 }

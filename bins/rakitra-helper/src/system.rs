@@ -215,6 +215,7 @@ impl<R: Runner> System<R> {
             HelperRequest::RemoveImages { app, keep } => {
                 containers::remove_images(self, app, keep.as_slice()).await
             }
+            HelperRequest::WriteContainerUnit { spec } => containers::write_unit(self, spec).await,
             HelperRequest::WriteUnit { spec } => self.init.write(self, spec).await,
             HelperRequest::RemoveUnit { app, port } => self.init.remove(self, app, *port).await,
             HelperRequest::Service { app, port, action } => {

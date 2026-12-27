@@ -192,6 +192,19 @@ impl fmt::Display for ContainerPort {
     }
 }
 
+impl serde::Serialize for ContainerPort {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.get())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ContainerPort {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let port = <u16 as serde::Deserialize>::deserialize(deserializer)?;
+        Self::try_from(port).map_err(serde::de::Error::custom)
+    }
+}
+
 /// What runs the container of an app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContainerEngine {
@@ -321,6 +334,18 @@ impl fmt::Display for PinnedImage {
     }
 }
 
+impl serde::Serialize for PinnedImage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PinnedImage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::text::deserialize(deserializer, "a repository and its digest")
+    }
+}
+
 impl ImageRef {
     /// The registry and path, without tag or digest.
     #[must_use]
@@ -390,6 +415,18 @@ impl FromStr for Capability {
             .into_iter()
             .find(|capability| capability.as_str() == text)
             .ok_or(ParseCapabilityError)
+    }
+}
+
+impl serde::Serialize for Capability {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Capability {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::text::deserialize(deserializer, "a capability like NET_BIND_SERVICE")
     }
 }
 

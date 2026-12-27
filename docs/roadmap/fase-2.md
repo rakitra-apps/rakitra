@@ -39,7 +39,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
   - [x] **1.3a** ✅ 📝 Spike on the four tier 1 distributions and [amendment 1.3](../adr/0045-container-runtime.md#amendment-13).
   - [x] **1.3b** ✅ Migration 0026: a release holds a pinned image, the deployment kind `image`, the container options of an app.
   - [x] **1.3c** ✅ 🔒 IPC and helper: per app container storage and keeper unit, subordinate IDs, image pull and removal. `rakitrad` sends the requests in 1.3e. The sandbox of the transient pull unit was not tried in the spike; the system test of 1.3g covers it.
-  - [ ] **1.3d** ⬜ 🔒 Helper: compose the container unit and its sandbox per `systemd` version, with a fuzz target.
+  - [x] **1.3d** ✅ 🔒 Helper: compose the container unit and its sandbox per `systemd` version, with a fuzz target. The `helper_container_unit` target is not yet in the CI fuzz matrix; adding it is a CI change that waits for approval.
   - [ ] **1.3e** ⬜ `rakitrad`, API and CLI: deployment, health check, instance switch, rollback, logs, app removal.
   - [ ] **1.3f** ⬜ 🔒 The options that relax the container defaults, with the audit log.
   - [ ] **1.3g** ⬜ System test scenario, memory measurement, documentation and `CHANGELOG.md`.

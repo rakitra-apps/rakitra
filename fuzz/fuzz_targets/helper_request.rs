@@ -25,6 +25,7 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::AllocateSubIds { .. }
         | HelperRequest::PullImage { .. }
         | HelperRequest::RemoveImages { .. }
+        | HelperRequest::WriteContainerUnit { .. }
         | HelperRequest::WriteUnit { .. }
         | HelperRequest::RemoveUnit { .. }
         | HelperRequest::Service { .. }

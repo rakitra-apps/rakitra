@@ -14,20 +14,21 @@
 //! with the build slot held, so no two of them run at once.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::io::ErrorKind;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use rakitra_core::{AppName, ImageDigest, ImageRef, MemorySize};
-use rakitra_ipc::helper::{HelperFailure, PULL_TIME_LIMIT};
+use rakitra_core::{AppName, AppPort, ImageDigest, ImageRef, MemorySize};
+use rakitra_ipc::helper::{ContainerUnitSpec, HelperFailure, PULL_TIME_LIMIT, unit_name};
 
 use crate::app_dirs::{self, Ids};
 use crate::build::{self, Slot};
 use crate::manager::Init;
 use crate::runner::{Line, OutputLimits, PODMAN, Runner, SYSTEMCTL, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name, write_atomic};
-use crate::unit::{reload, systemctl};
+use crate::unit::{APP_LOG_FIELD, ENV_DIR, exec_word, reload, systemctl};
 use crate::{subids, users};
 
 /// The directory under `/run` that holds the runtime state of every
@@ -286,6 +287,158 @@ pub(crate) async fn remove_keeper<R: Runner>(
         Err(error) => Err(Failure::io("removing", &path, &error)),
     })
     .await?;
+    reload(system).await
+}
+
+/// The most processes and threads of an instance, `conmon` and the network
+/// helpers included.
+const INSTANCE_TASKS_MAX: u32 = 512;
+
+/// The most processes the container itself may have.
+const CONTAINER_PIDS: u32 = 128;
+
+/// The name Podman knows one instance by.
+fn container_name(app: &AppName, port: AppPort) -> String {
+    format!("rakitra-{app}-{port}")
+}
+
+/// The `podman run` arguments of one instance.
+fn run_args(spec: &ContainerUnitSpec, places: &Places) -> Vec<String> {
+    let name = container_name(&spec.app, spec.port);
+    let pid_file = places.run.join(format!("{}.pid", spec.port));
+    let mut args = vec![
+        "run".to_owned(),
+        "--detach".to_owned(),
+        "--rm".to_owned(),
+        "--replace".to_owned(),
+        format!("--name={name}"),
+        format!("--conmon-pidfile={}", pid_file.display()),
+        format!("--label=io.rakitra.release={}", spec.release),
+        "--init".to_owned(),
+        "--pull=never".to_owned(),
+        "--cgroups=split".to_owned(),
+        "--log-driver=journald".to_owned(),
+        "--network=slirp4netns:allow_host_loopback=false".to_owned(),
+        format!("--publish=127.0.0.1:{}:{}", spec.port, spec.container_port),
+        "--cap-drop=all".to_owned(),
+    ];
+    args.extend(
+        spec.capabilities
+            .iter()
+            .map(|capability| format!("--cap-add={}", capability.as_str())),
+    );
+    args.push("--security-opt=no-new-privileges".to_owned());
+    if !spec.writable_root {
+        args.push("--read-only".to_owned());
+    }
+    args.push("--tmpfs=/tmp".to_owned());
+    args.push(format!("--pids-limit={CONTAINER_PIDS}"));
+    args.push(format!("--env=PORT={}", spec.container_port));
+    // A name alone: the value comes from the unit's environment, so it is
+    // never written into the unit or shown in a list of processes.
+    args.extend(
+        spec.env
+            .as_slice()
+            .iter()
+            .map(|name| format!("--env={name}")),
+    );
+    args.push(spec.image.as_str().to_owned());
+    args
+}
+
+/// The text of the unit of one instance.
+pub(crate) fn render_instance(spec: &ContainerUnitSpec, places: &Places, version: u32) -> String {
+    let app = &spec.app;
+    let port = spec.port;
+    let user = user_name(app);
+    let keeper = keeper_unit_name(app);
+    let [home, runtime] = places.environment();
+    let base = places.base.display();
+    let pid_file = places.run.join(format!("{port}.pid"));
+    let pid_file = pid_file.display();
+    let name = container_name(app, port);
+    // Every argument is quoted, so none can become two, or a specifier.
+    let command = |args: Vec<String>| {
+        places
+            .podman_options()
+            .into_iter()
+            .chain(args)
+            .fold(PODMAN.to_owned(), |mut line, word| {
+                line.push(' ');
+                line.push_str(&exec_word(&word));
+                line
+            })
+    };
+    let start = command(run_args(spec, places));
+    let stop = command(
+        ["stop", "--ignore", "--time=10", &name]
+            .map(str::to_owned)
+            .to_vec(),
+    );
+    let remove = command(
+        ["rm", "--ignore", "--force", &name]
+            .map(str::to_owned)
+            .to_vec(),
+    );
+    let mut limits = String::new();
+    if let Some(memory) = spec.memory {
+        let _ = writeln!(limits, "MemoryMax={}", memory.bytes());
+    }
+    if let Some(cpu) = spec.cpu {
+        let _ = writeln!(limits, "CPUQuota={}%", cpu.percent());
+    }
+    let sandbox = places.sandbox(version).join("\n");
+    format!(
+        "# Written by rakitra-helper. Changes here are overwritten.\n\
+         [Unit]\n\
+         Description=Rakitra app {app} on port {port}\n\
+         Requires={keeper}\n\
+         After=network.target {keeper}\n\
+         \n\
+         [Service]\n\
+         Type=forking\n\
+         User={user}\n\
+         Group={user}\n\
+         Delegate=yes\n\
+         PIDFile={pid_file}\n\
+         Environment={home}\n\
+         Environment={runtime}\n\
+         EnvironmentFile={ENV_DIR}/{app}.env\n\
+         WorkingDirectory={base}\n\
+         ExecStart={start}\n\
+         ExecStop={stop}\n\
+         ExecStopPost={remove}\n\
+         TimeoutStartSec=60\n\
+         TimeoutStopSec=30\n\
+         Restart=on-failure\n\
+         RestartSec=2\n\
+         SuccessExitStatus=143\n\
+         UMask=0077\n\
+         LogExtraFields={APP_LOG_FIELD}={app}\n\
+         {limits}TasksMax={INSTANCE_TASKS_MAX}\n\
+         {sandbox}\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n"
+    )
+}
+
+/// Writes the unit of one instance of a container app and reloads systemd.
+pub(crate) async fn write_unit<R: Runner>(
+    system: &System<R>,
+    spec: &ContainerUnitSpec,
+) -> Result<(), Failure> {
+    let app = &spec.app;
+    let user = users::require_ours(system, app).await?;
+    require_podman(system)?;
+    app_dirs::prepare_private(system, app, user, STORAGE_DIR).await?;
+    let version = systemd_version(system).await?;
+    // The instance requires the keeper, which may not be there yet.
+    start_keeper(system, app, version).await?;
+    let dir = system.paths.units.clone();
+    let name = unit_name(app, spec.port);
+    let text = render_instance(spec, &Places::of(system, app), version);
+    blocking(move || write_atomic(&dir, &name, text.as_bytes(), 0o644)).await?;
     reload(system).await
 }
 
@@ -829,6 +982,96 @@ mod tests {
 
         assert_eq!(fixture.ask(remove_request()).await, HelperResponse::Done);
         assert_eq!(fixture.ran(), Vec::<String>::new());
+    }
+
+    fn unit_spec() -> ContainerUnitSpec {
+        ContainerUnitSpec {
+            app: app(),
+            port: crate::system::tests::port(),
+            release: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
+            image: format!("docker.io/library/nginx@{DIGEST}").parse().unwrap(),
+            container_port: "80".parse().unwrap(),
+            memory: Some("128M".parse().unwrap()),
+            cpu: None,
+            env: vec!["DATABASE_URL".parse().unwrap()].try_into().unwrap(),
+            writable_root: false,
+            capabilities: std::collections::BTreeSet::new(),
+        }
+    }
+
+    fn line<'a>(text: &'a str, key: &str) -> &'a str {
+        let mut found = text.lines().filter(|line| line.starts_with(key));
+        let first = found.next().unwrap();
+        assert_eq!(found.next(), None, "{key}");
+        first
+    }
+
+    #[test]
+    fn an_instance_runs_the_pinned_image_with_nothing_relaxed() {
+        let places = Places {
+            base: PathBuf::from("/var/lib/rakitra-apps/web/containers"),
+            run: PathBuf::from("/run/rakitra-containers/web"),
+        };
+
+        let text = render_instance(&unit_spec(), &places, 255);
+
+        assert!(text.contains("\nRequires=rakitra-ctr-web.service\n"));
+        assert_eq!(line(&text, "User="), "User=rk-web");
+        assert_eq!(line(&text, "MemoryMax="), "MemoryMax=134217728");
+        assert!(!text.contains("CPUQuota"));
+        let start = line(&text, "ExecStart=");
+        for word in [
+            r#""--publish=127.0.0.1:20001:80""#,
+            r#""--network=slirp4netns:allow_host_loopback=false""#,
+            r#""--cap-drop=all""#,
+            r#""--security-opt=no-new-privileges""#,
+            r#""--read-only""#,
+            r#""--pull=never""#,
+            r#""--env=PORT=80""#,
+            r#""--env=DATABASE_URL""#,
+        ] {
+            assert!(start.contains(word), "{word}: {start}");
+        }
+        assert!(start.ends_with(&format!(r#" "docker.io/library/nginx@{DIGEST}""#)));
+        assert!(!start.contains("--cap-add"));
+        assert!(!start.contains("--privileged"));
+    }
+
+    #[test]
+    fn only_what_the_owner_relaxed_is_relaxed() {
+        let places = Places {
+            base: PathBuf::from("/b"),
+            run: PathBuf::from("/r"),
+        };
+        let mut spec = unit_spec();
+        spec.writable_root = true;
+        spec.capabilities = [rakitra_core::Capability::NetBindService].into();
+
+        let text = render_instance(&spec, &places, 249);
+
+        let start = line(&text, "ExecStart=");
+        assert!(start.contains(r#""--cap-drop=all" "--cap-add=NET_BIND_SERVICE""#));
+        assert!(!start.contains("--read-only"));
+    }
+
+    #[tokio::test]
+    async fn the_unit_is_written_beside_the_keeper() {
+        let fixture = ready();
+
+        let answer = fixture
+            .ask(HelperRequest::WriteContainerUnit { spec: unit_spec() })
+            .await;
+
+        assert_eq!(answer, HelperResponse::Done);
+        assert!(keeper(&fixture).exists());
+        let unit = fixture
+            .system
+            .paths
+            .units
+            .join("rakitra-web--20001.service");
+        let text = std::fs::read_to_string(unit).unwrap();
+        assert!(text.contains("\nType=forking\n"));
+        assert!(fixture.ran().last().unwrap().ends_with("daemon-reload"));
     }
 
     #[tokio::test]

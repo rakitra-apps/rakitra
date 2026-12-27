@@ -9,9 +9,11 @@
 
 use std::time::Duration;
 
+use std::collections::BTreeSet;
+
 use rakitra_core::{
-    AppName, AppPort, CommandArg, CpuQuota, DeploymentId, ImageDigest, ImageRef, LogCursor,
-    LogLines, MemorySize, ReleaseId, ReleasePath,
+    AppName, AppPort, Capability, CommandArg, ContainerPort, CpuQuota, DeploymentId, EnvVarName,
+    ImageDigest, ImageRef, LogCursor, LogLines, MemorySize, PinnedImage, ReleaseId, ReleasePath,
 };
 use serde::{Deserialize, Serialize};
 
@@ -236,6 +238,13 @@ pub enum HelperRequest {
         /// The digests of the images to keep.
         keep: ImageKeep,
     },
+    /// Writes the unit of one instance of a container app and reloads
+    /// systemd (ADR 0045). The image must have been pulled. The instance is
+    /// then started, stopped and removed like any other.
+    WriteContainerUnit {
+        /// What the unit runs.
+        spec: ContainerUnitSpec,
+    },
     /// Writes the systemd unit of one instance of an app and reloads systemd.
     WriteUnit {
         /// What the unit runs.
@@ -363,6 +372,7 @@ impl HelperRequest {
             | Self::RemoveAppData { .. }
             | Self::ReadLogs { .. }
             | Self::RemoveSite { .. }
+            | Self::WriteContainerUnit { .. }
             | Self::PruneSites { .. } => helper_answer_limits(),
         }
     }
@@ -464,6 +474,87 @@ pub struct UnitSpec {
     /// The CPU limit, or none of its own.
     #[serde(deserialize_with = "Option::deserialize")]
     pub cpu: Option<CpuQuota>,
+}
+
+/// What one instance of a container app runs.
+///
+/// Everything else, such as the user, the sandbox, the mounts, the network
+/// and the address the port is published on, is fixed by the helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerUnitSpec {
+    /// The app.
+    pub app: AppName,
+    /// The port on the host's loopback, which also names the unit.
+    pub port: AppPort,
+    /// The release it runs.
+    pub release: ReleaseId,
+    /// The image it runs, by digest.
+    pub image: PinnedImage,
+    /// The port the process listens on inside the container.
+    pub container_port: ContainerPort,
+    /// The memory limit, or none of its own.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub memory: Option<MemorySize>,
+    /// The CPU limit, or none of its own.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub cpu: Option<CpuQuota>,
+    /// The variables of the app's env file the container gets.
+    pub env: ContainerEnv,
+    /// Whether the root filesystem can be written to.
+    pub writable_root: bool,
+    /// The capabilities given back; all others are dropped.
+    pub capabilities: BTreeSet<Capability>,
+}
+
+/// The most variables a container app may have.
+pub const MAX_CONTAINER_ENV: usize = 512;
+
+/// The names of the variables a container gets: at most
+/// [`MAX_CONTAINER_ENV`], none of which steers the container engine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ContainerEnv(Vec<EnvVarName>);
+
+impl ContainerEnv {
+    /// The names.
+    #[must_use]
+    pub fn as_slice(&self) -> &[EnvVarName] {
+        &self.0
+    }
+}
+
+/// Why names cannot be the variables of a container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ContainerEnvError {
+    /// More than [`MAX_CONTAINER_ENV`].
+    #[error("a container app has at most 512 env vars")]
+    TooMany,
+    /// A name [`EnvVarName::steers_container_engine`] refuses.
+    #[error("an env var of a container app would steer the container engine")]
+    Reserved,
+}
+
+impl TryFrom<Vec<EnvVarName>> for ContainerEnv {
+    type Error = ContainerEnvError;
+
+    fn try_from(names: Vec<EnvVarName>) -> Result<Self, Self::Error> {
+        if names.len() > MAX_CONTAINER_ENV {
+            return Err(ContainerEnvError::TooMany);
+        }
+        if names.iter().any(EnvVarName::steers_container_engine) {
+            return Err(ContainerEnvError::Reserved);
+        }
+        Ok(Self(names))
+    }
+}
+
+impl<'de> Deserialize<'de> for ContainerEnv {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // The frame limit bounds the list before it is counted.
+        let names = Vec::<EnvVarName>::deserialize(deserializer)?;
+        Self::try_from(names).map_err(serde::de::Error::custom)
+    }
 }
 
 /// A one-off job of the helper that `rakitra-run --job` confines like an
@@ -1506,6 +1597,55 @@ b""#,
         assert_eq!(
             ImageKeep::try_from(vec![digest; MAX_IMAGE_KEEP + 1]),
             Err(TooManyImages)
+        );
+    }
+
+    const CONTAINER_UNIT: &str = concat!(
+        r#"{"write_container_unit":{"spec":{"app":"web","port":20001,"#,
+        r#""release":"0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d","#,
+        r#""image":"docker.io/library/nginx@sha256:"#,
+        r#"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","#,
+        r#""container_port":80,"memory":null,"cpu":null,"env":["DATABASE_URL"],"#,
+        r#""writable_root":false,"capabilities":["NET_BIND_SERVICE"]}}}"#
+    );
+
+    #[test]
+    fn a_container_unit_has_a_fixed_wire_form() {
+        let request: HelperRequest = serde_json::from_str(CONTAINER_UNIT).unwrap();
+
+        assert_eq!(serde_json::to_string(&request).unwrap(), CONTAINER_UNIT);
+    }
+
+    #[test]
+    fn a_container_unit_takes_only_what_the_helper_can_vouch_for() {
+        for (from, to) in [
+            ("@sha256:0123", ":latest@sha256:0123"),
+            (r#""container_port":80"#, r#""container_port":0"#),
+            (r#""env":["DATABASE_URL"]"#, r#""env":["LD_PRELOAD"]"#),
+            (r#""env":["DATABASE_URL"]"#, r#""env":["A=B"]"#),
+            (r#"["NET_BIND_SERVICE"]"#, r#"["SYS_ADMIN"]"#),
+            (r#""memory":null,"#, ""),
+            (
+                r#""writable_root":false"#,
+                r#""writable_root":false,"volume":"/:/h""#,
+            ),
+        ] {
+            let bad = CONTAINER_UNIT.replacen(from, to, 1);
+            assert_ne!(bad, CONTAINER_UNIT, "{from}");
+            assert!(
+                serde_json::from_str::<HelperRequest>(&bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn at_most_512_variables_reach_a_container() {
+        let name: EnvVarName = "A".parse().unwrap();
+        assert!(ContainerEnv::try_from(vec![name.clone(); MAX_CONTAINER_ENV]).is_ok());
+        assert_eq!(
+            ContainerEnv::try_from(vec![name; MAX_CONTAINER_ENV + 1]),
+            Err(ContainerEnvError::TooMany)
         );
     }
 }
