@@ -52,6 +52,30 @@ pub(crate) enum Planned {
     },
 }
 
+/// The Dockerfile a container app's image is built with, read from the
+/// deployment's source.
+pub(crate) async fn plan_image(
+    layout: &Layout,
+    app: &AppName,
+    deployment: DeploymentId,
+) -> Result<ReleasePath, Failure> {
+    let name = app.clone();
+    on_disk(layout, move |layout| {
+        if !layout.has_source(&name, deployment)? {
+            anyhow::bail!("the deployment has no source directory");
+        }
+        Ok(rakitra_build::dockerfile(&layout.source(&name, deployment)))
+    })
+    .await
+    .map_err(|e| build_failed("reading the source", &format!("{e:#}")))?
+    .map_err(|e| {
+        build_failed(
+            "finding the Dockerfile",
+            &format!("{:#}", anyhow::Error::new(e)),
+        )
+    })
+}
+
 /// Detects the project in a deployment's source, installs its toolchain,
 /// and says how to build and start it.
 pub(crate) async fn plan_source(

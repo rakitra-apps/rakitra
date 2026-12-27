@@ -107,6 +107,21 @@ impl RuntimeDriver for NativeDriver {
             .await
     }
 
+    async fn build_image(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        dockerfile: &ReleasePath,
+    ) -> Result<ImageDigest, RuntimeError> {
+        self.helper
+            .image(HelperRequest::BuildImage {
+                app: app.clone(),
+                deployment,
+                dockerfile: dockerfile.clone(),
+            })
+            .await
+    }
+
     async fn write_container(&self, spec: &ContainerUnitSpec) -> Result<(), RuntimeError> {
         self.helper
             .carry_out(HelperRequest::WriteContainerUnit { spec: spec.clone() })

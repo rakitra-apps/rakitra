@@ -365,7 +365,7 @@ pub fn run(
                 "-u",
                 "rakitra-ctr-*",
                 "-u",
-                "rakitra-build-*",
+                "rakitra--build-*",
             ],
             None,
         );

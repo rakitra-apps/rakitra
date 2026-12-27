@@ -574,8 +574,10 @@ pub enum ErrorCode {
     /// The panel cannot go public yet: it needs a domain with a valid
     /// certificate, and an owner with a second factor (409).
     PanelNotReady,
-    /// A container app takes no Git source or upload (409).
+    /// A container app with an image takes no Git source or upload (409).
     ContainerApp,
+    /// A container app built from its source takes no image (409).
+    BuiltFromSource,
     /// Only a container app is deployed from an image (409).
     NotContainerApp,
     /// A container app can be created on the main server only (409).
@@ -640,7 +642,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 58] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -673,6 +675,7 @@ impl ErrorCode {
         Self::PanelNotReady,
         Self::ContainerApp,
         Self::NotContainerApp,
+        Self::BuiltFromSource,
         Self::ContainerOnWorker,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
@@ -729,6 +732,7 @@ impl ErrorCode {
             | Self::PanelNotReady
             | Self::ContainerApp
             | Self::NotContainerApp
+            | Self::BuiltFromSource
             | Self::ContainerOnWorker => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
@@ -791,6 +795,7 @@ impl ErrorCode {
             Self::PanelNotReady => "panel_not_ready",
             Self::ContainerApp => "container_app",
             Self::NotContainerApp => "not_container_app",
+            Self::BuiltFromSource => "built_from_source",
             Self::ContainerOnWorker => "container_on_worker",
             Self::PanelWrongPath => "panel_wrong_path",
             Self::PayloadTooLarge => "payload_too_large",
@@ -854,6 +859,7 @@ impl ErrorCode {
             }
             Self::ContainerApp => "a container app is deployed from its image",
             Self::NotContainerApp => "only a container app has an image and container options",
+            Self::BuiltFromSource => "the app is built from its source, so it takes no image",
             Self::ContainerOnWorker => "a container app runs on the main server only",
             Self::ContainerImageInvalid => {
                 "an image is named with its registry, such as docker.io/library/nginx:1.27, at most 255 characters"

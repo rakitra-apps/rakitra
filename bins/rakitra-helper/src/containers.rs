@@ -164,7 +164,7 @@ pub(crate) fn require_podman<R>(system: &System<R>) -> Result<(), Failure> {
 }
 
 /// The lines `command` prints.
-async fn output<R: Runner>(
+pub(crate) async fn output<R: Runner>(
     system: &System<R>,
     command: &SystemCommand,
     what: &str,
@@ -443,17 +443,17 @@ pub(crate) async fn write_unit<R: Runner>(
 }
 
 /// Everything a run of the app's `podman` needs, once set up.
-struct Podman<'a, R> {
+pub(crate) struct Podman<'a, R> {
     system: &'a System<R>,
     app: &'a AppName,
-    places: Places,
-    version: u32,
+    pub(crate) places: Places,
+    pub(crate) version: u32,
 }
 
 impl<'a, R: Runner> Podman<'a, R> {
     /// Makes the app's storage and starts its keeper. The caller holds the
     /// build slot.
-    async fn set_up(
+    pub(crate) async fn set_up(
         system: &'a System<R>,
         app: &'a AppName,
         user: Ids,
@@ -517,7 +517,7 @@ impl<'a, R: Runner> Podman<'a, R> {
         SystemCommand::new(SYSTEMD_RUN, words).with_timeout(limit.saturating_add(GRACE))
     }
 
-    async fn run(&self, args: &[&str], what: &str) -> Result<(), Failure> {
+    pub(crate) async fn run(&self, args: &[&str], what: &str) -> Result<(), Failure> {
         let command = self.command(args, SMALL_MEMORY, SMALL_TIME_LIMIT);
         self.system
             .runner
@@ -526,7 +526,7 @@ impl<'a, R: Runner> Podman<'a, R> {
             .map_err(|error| Failure::run(what, &error))
     }
 
-    async fn read(&self, args: &[&str], what: &str) -> Result<Vec<String>, Failure> {
+    pub(crate) async fn read(&self, args: &[&str], what: &str) -> Result<Vec<String>, Failure> {
         let command = self.command(args, SMALL_MEMORY, SMALL_TIME_LIMIT);
         output(self.system, &command, what).await
     }
@@ -575,7 +575,7 @@ pub(crate) async fn pull<R: Runner>(
     parse_digest(lines.first().map_or("", String::as_str))
 }
 
-fn parse_digest(text: &str) -> Result<ImageDigest, Failure> {
+pub(crate) fn parse_digest(text: &str) -> Result<ImageDigest, Failure> {
     text.trim().parse().map_err(|_| {
         Failure::new(
             HelperFailure::CommandFailed,
@@ -756,7 +756,7 @@ mod tests {
             .find(|line| line.contains(" pull --quiet "))
             .unwrap();
         for part in [
-            "--unit=rakitra-build-web",
+            "--unit=rakitra--build-web",
             "--property=User=rk-web",
             "--property=MemoryMax=402653184",
             "--property=RuntimeMaxSec=600",

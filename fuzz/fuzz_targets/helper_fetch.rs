@@ -16,7 +16,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let line = fetch_command(&spec);
-    let unit = format!("--unit=rakitra-build-{}", spec.app);
+    let unit = format!("--unit=rakitra--build-{}", spec.app);
     let user = format!("--property=User=rk-{}", spec.app);
     assert_eq!(line[0], "/usr/bin/systemd-run");
     assert_eq!(line.iter().filter(|word| **word == unit).count(), 1);

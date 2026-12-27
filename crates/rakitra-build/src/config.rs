@@ -38,6 +38,17 @@ pub(crate) struct Config {
     pub(crate) static_site: Option<StaticTable>,
     /// `[healthcheck]`, only for a project that runs a process.
     pub(crate) healthcheck: Option<HealthTable>,
+    /// `[container]`, only for a container app built from its source (ADR
+    /// 0045, amendment 1.4). Such an app takes no other table.
+    pub(crate) container: Option<ContainerTable>,
+}
+
+/// `[container]`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ContainerTable {
+    /// The Dockerfile, a path inside the source; `Dockerfile` by default.
+    pub(crate) dockerfile: Option<String>,
 }
 
 /// `[app]`.
@@ -217,6 +228,9 @@ package = "cmd/api"
 
 [healthcheck]
 path = "/health"
+
+[container]
+dockerfile = "docker/Dockerfile"
 "#,
         );
         assert_eq!(config.app.build, BuildKind::Node);

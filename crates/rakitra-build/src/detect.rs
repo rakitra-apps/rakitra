@@ -163,6 +163,12 @@ pub enum DetectError {
     /// which.
     #[error("rakitra.toml: {0}")]
     Config(&'static str),
+    /// The Dockerfile of a container app is not a file of the source.
+    #[error("the source has no regular file {path} to build the image from")]
+    NoDockerfile {
+        /// The path looked for.
+        path: String,
+    },
     /// The folder `[static] dir` names is not a folder of the source with an
     /// `index.html` in it.
     #[error("[static] dir {dir} must be a folder of the source with a regular index.html in it")]
@@ -186,6 +192,71 @@ pub enum DetectError {
     },
 }
 
+/// The Dockerfile of a container app's source: `Dockerfile`, or the one
+/// `[container] dockerfile` names. Every folder on the way to it is a real
+/// one, and it is a regular file.
+///
+/// # Errors
+///
+/// [`DetectError`]: a `rakitra.toml` that is not valid or says anything a
+/// container app does not take, or no such file.
+pub fn dockerfile(source: &Path) -> Result<ReleasePath, DetectError> {
+    let config = match read_marker(source, CONFIG_FILE, MAX_CONFIG)? {
+        Some(bytes) => config::parse(&bytes).map_err(config_error)?,
+        None => Config::default(),
+    };
+    if config.app.build != BuildKind::Auto
+        || config.app.start.is_some()
+        || config.node.is_some()
+        || config.go.is_some()
+        || config.static_site.is_some()
+        || config.healthcheck.is_some()
+    {
+        return Err(DetectError::Config(
+            "a container app takes only [container]; its image says how it is built and started",
+        ));
+    }
+    let named = config
+        .container
+        .and_then(|table| table.dockerfile)
+        .unwrap_or_else(|| "Dockerfile".to_owned());
+    let path: ReleasePath = named.parse().map_err(|_| {
+        DetectError::Config(
+            "[container] dockerfile must be a path inside the source, without a leading /, . or ..",
+        )
+    })?;
+    if !regular_file(source, &path)? {
+        return Err(DetectError::NoDockerfile {
+            path: path.as_str().to_owned(),
+        });
+    }
+    Ok(path)
+}
+
+/// Whether `path` of the source is a regular file, reached through real
+/// folders only.
+fn regular_file(source: &Path, path: &ReleasePath) -> Result<bool, DetectError> {
+    let mut at = source.to_path_buf();
+    let mut parts = path.as_str().split('/').peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        let wanted_file = parts.peek().is_none();
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if wanted_file => return Ok(meta.file_type().is_file()),
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(source) => {
+                return Err(DetectError::Read {
+                    file: "the Dockerfile",
+                    source,
+                });
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Makes the plan for the source in `source`.
 ///
 /// # Errors
@@ -197,6 +268,11 @@ pub fn detect(source: &Path) -> Result<Plan, DetectError> {
         Some(bytes) => config::parse(&bytes).map_err(config_error)?,
         None => Config::default(),
     };
+    if config.container.is_some() {
+        return Err(DetectError::Config(
+            "[container] is only for a container app",
+        ));
+    }
     let static_dir = config
         .static_site
         .as_ref()

@@ -38,7 +38,7 @@ fn owner() -> Actor {
 fn podman_nginx() -> AppRuntime {
     AppRuntime::Container(Container {
         engine: ContainerEngine::Podman,
-        image: "docker.io/library/nginx:1.27".parse().unwrap(),
+        image: Some("docker.io/library/nginx:1.27".parse().unwrap()),
         port: 80_u16.try_into().unwrap(),
         options: ContainerOptions::default(),
     })
@@ -475,7 +475,7 @@ async fn a_container_app_keeps_its_image_and_port() {
     ] {
         let runtime = AppRuntime::Container(Container {
             engine,
-            image: "docker.io/library/nginx:1.27".parse().unwrap(),
+            image: Some("docker.io/library/nginx:1.27".parse().unwrap()),
             port: port.try_into().unwrap(),
             options: ContainerOptions {
                 writable_root: true,

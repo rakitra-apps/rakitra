@@ -128,6 +128,16 @@ pub trait RuntimeDriver: Send + Sync {
         image: &ImageRef,
     ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send;
 
+    /// Builds a container app's image from a deployment's source, as the
+    /// app's user, and says which content it made (ADR 0045, amendment
+    /// 1.4). Waits for the whole build: up to half an hour.
+    fn build_image(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        dockerfile: &ReleasePath,
+    ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send;
+
     /// Writes (or rewrites) one container instance, without starting it.
     fn write_container(
         &self,

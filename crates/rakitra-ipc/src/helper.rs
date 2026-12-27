@@ -230,6 +230,18 @@ pub enum HelperRequest {
         /// The most memory the download may use.
         memory: MemorySize,
     },
+    /// Builds the image of a container app from one deployment's source
+    /// with `podman build`, as the app's user (ADR 0045, amendment 1.4),
+    /// and answers with its digest. The answer comes when the build is
+    /// over: read it with [`build_answer_limits`].
+    BuildImage {
+        /// The app.
+        app: AppName,
+        /// The deployment whose source is built.
+        deployment: DeploymentId,
+        /// The Dockerfile, a path inside the source.
+        dockerfile: ReleasePath,
+    },
     /// Removes the images of a container app, except those with one of the
     /// digests to keep. Read the answer with [`image_answer_limits`].
     RemoveImages {
@@ -353,7 +365,7 @@ impl HelperRequest {
     #[must_use]
     pub fn answer_limits(&self) -> Limits {
         match self {
-            Self::RunBuild { .. } => build_answer_limits(),
+            Self::RunBuild { .. } | Self::BuildImage { .. } => build_answer_limits(),
             Self::FetchGit { .. } => fetch_answer_limits(),
             Self::PublishSite { .. } => site_answer_limits(),
             Self::PullImage { .. } | Self::RemoveImages { .. } => image_answer_limits(),
@@ -777,7 +789,8 @@ pub enum HelperResponse {
     },
     /// The request was carried out, or there was nothing left to do.
     Done,
-    /// The answer to [`HelperRequest::PullImage`].
+    /// The answer to [`HelperRequest::PullImage`] and
+    /// [`HelperRequest::BuildImage`].
     Image {
         /// The digest of the downloaded image.
         digest: ImageDigest,
@@ -860,6 +873,9 @@ pub enum HelperFailure {
     NoSshKey,
     /// A program the step needs is not installed.
     NotInstalled,
+    /// The disk ran short: the build grew past what one app's storage may
+    /// hold, or the filesystem was nearly full.
+    DiskFull,
 }
 
 #[cfg(test)]
@@ -1412,6 +1428,7 @@ b""#,
     fn failures_have_the_documented_json_form() {
         for (reason, name) in [
             (HelperFailure::NotRakitra, "not_rakitra"),
+            (HelperFailure::DiskFull, "disk_full"),
             (HelperFailure::InUse, "in_use"),
             (HelperFailure::StagingRefused, "staging_refused"),
             (HelperFailure::TooLarge, "too_large"),

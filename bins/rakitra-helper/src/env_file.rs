@@ -374,7 +374,7 @@ mod tests {
         assert!(other_build.exists());
         assert_eq!(
             fixture.ran(),
-            ["/usr/bin/systemctl stop --no-ask-password -- rakitra-build-*.service"]
+            ["/usr/bin/systemctl stop --no-ask-password -- rakitra--build-*.service"]
         );
         assert!(
             !fixture

@@ -477,7 +477,9 @@ impl Database {
                 let id = app.id.to_string();
                 let runtime = app.runtime.name();
                 let container = app.runtime.container();
-                let image = container.map(|container| container.image.as_str());
+                let image = container
+                    .and_then(|container| container.image.as_ref())
+                    .map(rakitra_core::ImageRef::as_str);
                 let port = container.map(|container| container.port.get());
                 let writable_root =
                     container.is_some_and(|container| container.options.writable_root);

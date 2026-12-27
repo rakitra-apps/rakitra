@@ -315,12 +315,15 @@ fn app_runtime(
             _ => Err(corrupt()),
         };
     }
-    let (Some(image), Some(port)) = (image, port) else {
+    let Some(port) = port else {
         return Err(corrupt());
     };
     Ok(AppRuntime::Container(Container {
         engine: parse(runtime, "app runtime")?,
-        image: parse(&image, "app image")?,
+        image: image
+            .as_deref()
+            .map(|image| parse(image, "app image"))
+            .transpose()?,
         port: u16::try_from(port)
             .ok()
             .and_then(|port| ContainerPort::try_from(port).ok())

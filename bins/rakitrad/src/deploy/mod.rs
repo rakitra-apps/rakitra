@@ -198,6 +198,19 @@ impl Driver {
         }
     }
 
+    async fn build_image(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        dockerfile: &ReleasePath,
+    ) -> Result<ImageDigest, RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.build_image(app, deployment, dockerfile).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.build_image(app, deployment, dockerfile).await,
+        }
+    }
+
     async fn write_container(&self, spec: &ContainerUnitSpec) -> Result<(), RuntimeError> {
         match self {
             Self::Native(driver) => driver.write_container(spec).await,
@@ -723,6 +736,11 @@ impl Deployer {
             .seat_of(&app)
             .await
             .map_err(|e| build_failed("reading the app's server", &e))?;
+        // A container app is built into an image, or pulled: either way the
+        // image is the release.
+        if app.runtime.container().is_some() && deployment.kind != DeploymentKind::Image {
+            return self.build_image_release(&seat, &app, deployment).await;
+        }
         let built = match deployment.kind {
             DeploymentKind::Git => match self.fetch_source(&seat, &app, deployment.id).await {
                 Ok(()) => self.build_source(&seat, &app, deployment.id).await,

@@ -213,6 +213,7 @@ fn respond<T: Serialize>(status: StatusCode, body: Result<T, DeployError>) -> Re
             DeployError::NoGitSource => ErrorCode::NoGitSource,
             DeployError::ContainerApp => ErrorCode::ContainerApp,
             DeployError::NotContainerApp => ErrorCode::NotContainerApp,
+            DeployError::BuiltFromSource => ErrorCode::BuiltFromSource,
             DeployError::ImageInvalid => ErrorCode::ContainerImageInvalid,
             DeployError::Internal(cause) => {
                 error!(

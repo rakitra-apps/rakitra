@@ -444,8 +444,9 @@ pub struct ContainerOptions {
 pub struct Container {
     /// What runs it.
     pub engine: ContainerEngine,
-    /// The image it runs.
-    pub image: ImageRef,
+    /// The image it runs, pulled from a registry; `None` for an app whose
+    /// image is built from its source.
+    pub image: Option<ImageRef>,
     /// The port its process listens on.
     pub port: ContainerPort,
     /// What relaxes its defaults.

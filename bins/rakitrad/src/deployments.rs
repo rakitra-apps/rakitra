@@ -28,6 +28,8 @@ pub enum DeployError {
     /// A deployment of an image, for an app that does not run in a
     /// container.
     NotContainerApp,
+    /// The app is built from its source, so it takes no image.
+    BuiltFromSource,
     /// The image is no reference that names its registry.
     ImageInvalid,
     /// The database failed.
@@ -44,6 +46,7 @@ impl std::fmt::Display for DeployError {
             Self::NoGitSource => "the app has no Git source",
             Self::ContainerApp => "a container app is deployed from its image",
             Self::NotContainerApp => "the app does not run in a container",
+            Self::BuiltFromSource => "the app is built from its source",
             Self::ImageInvalid => "the image does not name its registry",
             Self::Internal(_) => "the database failed",
         })
@@ -63,6 +66,7 @@ impl From<DbError> for DeployError {
             } => Self::NeverLive,
             DbError::Full { .. } => Self::QueueFull,
             DbError::ContainerApp => Self::ContainerApp,
+            DbError::BuiltFromSource => Self::BuiltFromSource,
             other => Self::Internal(other.into()),
         }
     }
@@ -248,6 +252,7 @@ mod tests {
                 DbError::ContainerApp,
                 "a container app is deployed from its image",
             ),
+            (DbError::BuiltFromSource, "the app is built from its source"),
             (DbError::Closed, "the database failed"),
         ];
         for (from, text) in cases {

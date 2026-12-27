@@ -132,6 +132,17 @@ impl RuntimeDriver for FakeDriver {
         async move { answer.await.map(|()| digest) }
     }
 
+    fn build_image(
+        &self,
+        app: &AppName,
+        _deployment: DeploymentId,
+        dockerfile: &ReleasePath,
+    ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send {
+        let answer = self.record("build-image", &format!("{app} {dockerfile}"));
+        let digest = digest_of(self.pulled.lock().unwrap().unwrap_or('a'));
+        async move { answer.await.map(|()| digest) }
+    }
+
     fn write_container(
         &self,
         spec: &ContainerUnitSpec,
@@ -2667,7 +2678,7 @@ impl Fixture {
             cpu: None,
             runtime: rakitra_core::AppRuntime::Container(rakitra_core::Container {
                 engine: rakitra_core::ContainerEngine::Podman,
-                image: NGINX.parse().unwrap(),
+                image: Some(NGINX.parse().unwrap()),
                 port: "80".parse().unwrap(),
                 options: rakitra_core::ContainerOptions::default(),
             }),
@@ -2768,6 +2779,54 @@ async fn a_rollback_of_a_container_app_runs_the_same_image_without_a_pull() {
     for digit in ['a', 'b'] {
         assert!(images.contains(&digest_of(digit).to_string()), "{images}");
     }
+}
+
+#[tokio::test]
+async fn a_container_app_without_an_image_runs_what_was_built_from_its_source() {
+    let f = fixture().await;
+    let new = NewApp {
+        environment_id: f.app.environment_id,
+        server_id: f.app.server_id,
+        name: "box".parse().unwrap(),
+        memory: None,
+        cpu: None,
+        runtime: rakitra_core::AppRuntime::Container(rakitra_core::Container {
+            engine: rakitra_core::ContainerEngine::Podman,
+            image: None,
+            port: "80".parse().unwrap(),
+            options: rakitra_core::ContainerOptions::default(),
+        }),
+    };
+    let app = f.db().create_app(&owner(), &new).await.unwrap();
+    let deployment = f
+        .db()
+        .queue_deployment(&owner(), app.id, DeploymentKind::Upload, None)
+        .await
+        .unwrap();
+    write_files(
+        &f.deployer.layout.source(&app.name, deployment.id),
+        &[("Dockerfile", "FROM docker.io/library/busybox\n")],
+    );
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let calls = f.driver().calls();
+    assert!(
+        calls.contains(&"build-image box Dockerfile".to_owned()),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.starts_with("pull ")),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|call| call.starts_with("container box ")
+            && call.contains(&format!("localhost/rakitra/box@{}", digest_of('a')))),
+        "{calls:?}"
+    );
+    assert!(!f.deployer.layout.source(&app.name, deployment.id).exists());
 }
 
 #[tokio::test]

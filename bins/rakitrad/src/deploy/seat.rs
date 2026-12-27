@@ -26,9 +26,9 @@ use rakitra_link::{
 use rakitra_runtime::{AppLog, InstanceState, InstanceStatus, RuntimeError};
 use secrecy::SecretString;
 
-use super::plan::{Planned, plan_source};
+use super::plan::{Planned, plan_image, plan_source};
 use super::upload::UploadError;
-use super::{Deployer, Failure, Layout, build_failed, env_file, on_disk};
+use super::{Deployer, Failure, Layout, build_failed, env_file, helper_failed, on_disk};
 use crate::fleet::Fleet;
 use crate::worker_upload::ARCHIVE_PREFIX;
 
@@ -210,6 +210,28 @@ impl<'a> Seat<'a> {
     ) -> Result<ImageDigest, RuntimeError> {
         let engine = self.containers_here()?;
         engine.driver.pull_image(app, image).await
+    }
+
+    pub(super) async fn build_image(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        dockerfile: &ReleasePath,
+    ) -> Result<ImageDigest, RuntimeError> {
+        let engine = self.containers_here()?;
+        engine.driver.build_image(app, deployment, dockerfile).await
+    }
+
+    /// The Dockerfile a container app's image is built with.
+    pub(super) async fn plan_image(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+    ) -> Result<ReleasePath, Failure> {
+        let engine = self
+            .containers_here()
+            .map_err(|e| helper_failed("finding the Dockerfile", &e))?;
+        plan_image(&engine.layout, app, deployment).await
     }
 
     pub(super) async fn write_container(

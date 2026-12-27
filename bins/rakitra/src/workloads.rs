@@ -164,10 +164,17 @@ fn app_create_command() -> Command {
                             .help("Run this image in a rootless Podman container, such as docker.io/library/nginx:1.27 [default: a native app]"),
                     )
                     .arg(
+                        Arg::new("container")
+                            .long("container")
+                            .action(ArgAction::SetTrue)
+                            .requires("port")
+                            .conflicts_with("image")
+                            .help("Run it in a rootless Podman container whose image is built from its source with its Dockerfile"),
+                    )
+                    .arg(
                         Arg::new("port")
                             .long("port")
                             .value_name("PORT")
-                            .requires("image")
                             .help("The port the app listens on inside the container"),
                     )
 }
@@ -305,7 +312,8 @@ pub(crate) fn app(
             table.row(["environment", &listing.environment_name]);
             table.row(["runtime", &app.runtime]);
             if let Some(container) = &app.container {
-                table.row(["image", &container.image]);
+                let built = "built from its source";
+                table.row(["image", container.image.as_deref().unwrap_or(built)]);
                 table.row(["port".to_owned(), container.port.to_string()]);
                 let writable = if container.writable_root { "yes" } else { "no" };
                 table.row(["writable root", writable]);
@@ -405,16 +413,23 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
             Ok::<_, Failure>((url, app_config::branch_of(matches)?))
         })
         .transpose()?;
-    // clap takes --image and --port only together.
+    // clap takes --port with --image or --container only, and --image and
+    // --container only with it.
+    let image = matches.get_one::<String>("image");
     let container = matches
-        .get_one::<String>("image")
-        .zip(matches.get_one::<String>("port"))
-        .map(|(image, port)| {
-            let image = parse::<ImageRef>(image, "--image")?;
-            let port = parse::<ContainerPort>(port, "--port")?;
+        .get_one::<String>("port")
+        .map(|port| {
+            if image.is_none() && !matches.get_flag("container") {
+                return Err(crate::usage(
+                    "--port takes --image or --container".to_owned(),
+                ));
+            }
+            let image = image
+                .map(|image| parse::<ImageRef>(image, "--image"))
+                .transpose()?;
             Ok::<_, Failure>(NewContainer {
-                image: image.to_string(),
-                port: port.get(),
+                image: image.map(|image| image.to_string()),
+                port: parse::<ContainerPort>(port, "--port")?.get(),
             })
         })
         .transpose()?;

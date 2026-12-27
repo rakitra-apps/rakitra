@@ -6,7 +6,7 @@ use super::*;
 use crate::system::tests::{Fixture, app, user_line};
 
 const DEPLOYMENT: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
-const STOP: &str = "/usr/bin/systemctl stop --no-ask-password -- rakitra-build-*.service";
+const STOP: &str = "/usr/bin/systemctl stop --no-ask-password -- rakitra--build-*.service";
 const URL: &str = "https://git.example.com/team/web.git";
 
 /// A check of the tree that is never told to stop.
@@ -118,7 +118,7 @@ async fn a_fetch_clones_the_branch_as_the_app_user_and_drops_git() {
         )
     );
     assert!(
-        ran[1].starts_with("/usr/bin/systemd-run --quiet --wait --collect --no-ask-password --service-type=exec --unit=rakitra-build-web "),
+        ran[1].starts_with("/usr/bin/systemd-run --quiet --wait --collect --no-ask-password --service-type=exec --unit=rakitra--build-web "),
         "{}",
         ran[1]
     );

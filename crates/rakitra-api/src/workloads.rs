@@ -143,8 +143,10 @@ fn native_runtime() -> String {
 /// What a container app runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AppContainer {
-    /// Its image, with the registry it comes from.
-    pub image: String,
+    /// Its image, with the registry it comes from. Left out for an app
+    /// whose image is built from its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// The port the app listens on inside the container.
     pub port: u16,
     /// Whether its root filesystem may be written to.
@@ -224,7 +226,7 @@ pub struct NewAppRequest {
     pub cpu: Option<String>,
     /// Runs it in a rootless Podman container instead of as a native
     /// program. It cannot be changed later. Such an app is deployed from
-    /// its image.
+    /// its image, or from the image built from its source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<NewContainer>,
 }
@@ -234,8 +236,10 @@ pub struct NewAppRequest {
 #[serde(deny_unknown_fields)]
 pub struct NewContainer {
     /// The image, with the registry it comes from, such as
-    /// `docker.io/library/nginx:1.27`: at most 255 characters.
-    pub image: String,
+    /// `docker.io/library/nginx:1.27`: at most 255 characters. Without
+    /// one, the image is built from the app's upload or Git source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// The port the app listens on inside the container, from 1 to 65535.
     #[schema(minimum = 1)]
     pub port: u16,
@@ -768,8 +772,7 @@ mod tests {
             )
         );
         let (names, required) = properties("NewContainer");
-        let fields = set(&["image", "port"]);
-        assert_eq!((names.clone(), required), (fields.clone(), fields));
+        assert_eq!((names, required), (set(&["image", "port"]), set(&["port"])));
     }
 
     #[test]
@@ -781,13 +784,16 @@ mod tests {
 
         let container = new.container.unwrap();
         assert_eq!(
-            (container.image.as_str(), container.port),
-            ("ghcr.io/me/web:1", u16::MAX)
+            (container.image.as_deref(), container.port),
+            (Some("ghcr.io/me/web:1"), u16::MAX)
         );
+
+        let built: NewAppRequest =
+            serde_json::from_value(json!({"name": "web", "container": {"port": 80}})).unwrap();
+        assert_eq!(built.container.unwrap().image, None);
         for refused in [
             json!({}),
             json!({"image": "ghcr.io/me/web:1"}),
-            json!({"port": 80}),
             json!({"image": "ghcr.io/me/web:1", "port": 65536}),
             json!({"image": "ghcr.io/me/web:1", "port": -1}),
             json!({"image": "ghcr.io/me/web:1", "port": "80"}),

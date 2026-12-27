@@ -1702,7 +1702,7 @@ async fn container_app(f: &Fixture) -> App {
         cpu: None,
         runtime: AppRuntime::Container(Container {
             engine: ContainerEngine::Podman,
-            image: image("docker.io/library/nginx:1.27"),
+            image: Some(image("docker.io/library/nginx:1.27")),
             port: 80_u16.try_into().unwrap(),
             options: ContainerOptions::default(),
         }),
@@ -1756,7 +1756,50 @@ async fn an_image_deployment_asks_for_the_apps_image_or_a_new_one_it_keeps() {
     assert_eq!(changed.image, Some(new.clone()));
     assert_eq!(f.db.deployment(kept.id).await.unwrap(), Some(kept));
     let stored = f.db.app(app.id).await.unwrap().unwrap();
-    assert_eq!(stored.runtime.container().unwrap().image, new);
+    assert_eq!(stored.runtime.container().unwrap().image, Some(new));
+}
+
+#[tokio::test]
+async fn a_container_app_without_an_image_is_built_from_its_source() {
+    let f = fixture().await;
+    let new = NewApp {
+        environment_id: f.app.environment_id,
+        server_id: f.app.server_id,
+        name: "built".parse().unwrap(),
+        memory: None,
+        cpu: None,
+        runtime: AppRuntime::Container(Container {
+            engine: ContainerEngine::Podman,
+            image: None,
+            port: 80_u16.try_into().unwrap(),
+            options: ContainerOptions::default(),
+        }),
+    };
+    let app = f.db.create_app(&owner(), &new).await.unwrap();
+    assert_eq!(
+        f.db.app(app.id).await.unwrap().unwrap().runtime,
+        new.runtime
+    );
+
+    for given in [None, Some(image("a.io/app"))] {
+        let refused = f.db.queue_image_deployment(&owner(), app.id, given).await;
+        assert!(
+            matches!(refused, Err(DbError::BuiltFromSource)),
+            "{refused:?}"
+        );
+    }
+
+    let queued =
+        f.db.queue_deployment(&owner(), app.id, DeploymentKind::Upload, None)
+            .await
+            .unwrap();
+    f.db.take_queued_deployment(app.id).await.unwrap().unwrap();
+    let (built, release) =
+        f.db.release_image_built(&engine(), queued.id, ReleaseId::generate(), &pinned('c'))
+            .await
+            .unwrap();
+    assert_eq!(built.state, DeploymentState::Starting);
+    assert_eq!(release.run, ReleaseRun::Image(pinned('c')));
 }
 
 #[tokio::test]

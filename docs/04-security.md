@@ -222,6 +222,8 @@ Keep a copy of every key (not the `.cred` file, which opens only on that server)
 
 Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md)). **A container app has a weaker host sandbox than a native app.** Its unit cannot set `NoNewPrivileges`, so a process that escapes the container runs as `rk-<app>` and can still run set-user-ID programs on the host. What protects the host is the user namespace, the dropped capabilities and seccomp filter inside the container, and the unprivileged user.
 
+An image built from a Dockerfile runs the `RUN` steps of the app's own source as `rk-<app>`, in the same sandbox, with the internet and without the host's loopback. The app's environment variables are never passed to the build.
+
 By default a container has no capabilities and a read-only root filesystem. An app may turn the read-only root off or ask for a capability from a fixed list, and both are recorded in the audit log.
 
 ## Supply chain

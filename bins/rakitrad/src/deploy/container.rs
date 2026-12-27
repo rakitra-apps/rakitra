@@ -3,10 +3,11 @@
 
 use std::collections::HashSet;
 
-use rakitra_core::{AppPort, EnvVarName, ReleaseId};
-use rakitra_db::{App, Deployment, DeploymentFailure, Release, ReleaseRun};
+use rakitra_core::{AppPort, EnvVarName, ImageDigest, ImageRef, ReleaseId};
+use rakitra_db::{App, Deployment, DeploymentFailure, DeploymentKind, Release, ReleaseRun};
 use rakitra_ipc::helper::{
-    ContainerEnv, ContainerUnitSpec, HelperFailure, IMAGE_ANSWER_TIMEOUT, ImageKeep,
+    BUILD_ANSWER_TIMEOUT, ContainerEnv, ContainerUnitSpec, HelperFailure, IMAGE_ANSWER_TIMEOUT,
+    ImageKeep,
 };
 use rakitra_runtime::RuntimeError;
 use tracing::info;
@@ -63,6 +64,74 @@ impl Deployer {
             .await
             .map_err(|e| build_failed("recording the release", &e))?;
         Ok(starting)
+    }
+
+    /// Builds the image of a container app from the deployment's source,
+    /// fetching it first for a Git one, and records it as the release
+    /// (ADR 0045, amendment 1.4). The source goes whatever happens.
+    pub(super) async fn build_image_release(
+        &self,
+        seat: &seat::Seat<'_>,
+        app: &App,
+        deployment: &Deployment,
+    ) -> Result<Deployment, Failure> {
+        let digest = self.build_image(seat, app, deployment).await;
+        self.remove_source(seat, &app.name, deployment.id).await;
+        let digest = digest?;
+        let what = "recording the release";
+        let image: ImageRef = format!("localhost/rakitra/{}", app.name)
+            .parse()
+            .map_err(|_| build_failed(what, &"the app's name makes no image name"))?;
+        let release = ReleaseId::generate();
+        let (starting, _) = self
+            .database
+            .release_image_built(&self.actor, deployment.id, release, &image.pinned(&digest))
+            .await
+            .map_err(|e| build_failed(what, &e))?;
+        Ok(starting)
+    }
+
+    async fn build_image(
+        &self,
+        seat: &seat::Seat<'_>,
+        app: &App,
+        deployment: &Deployment,
+    ) -> Result<ImageDigest, Failure> {
+        let what = "building the image";
+        if deployment.kind == DeploymentKind::Git {
+            self.fetch_source(seat, app, deployment.id).await?;
+        }
+        let dockerfile = seat.plan_image(&app.name, deployment.id).await?;
+        // Before the build: the start would refuse these names anyway.
+        let vars = self
+            .database
+            .env_vars(app.id)
+            .await
+            .map_err(|e| build_failed("reading the env vars", &e))?;
+        container_env(vars.into_iter().map(|var| var.name).collect())
+            .map_err(|e| build_failed("reading the env vars", &e))?;
+        seat.prepare_app(&app.name)
+            .await
+            .map_err(|e| helper_failed("preparing the app's user", &e))?;
+        info!(app = %app.name, deployment = %deployment.id, %dockerfile, "building the image");
+        self.when_free(&app.name, BUILD_ANSWER_TIMEOUT, || {
+            seat.build_image(&app.name, deployment.id, &dockerfile)
+        })
+        .await
+        .map_err(|error| match error {
+            RuntimeError::Refused(HelperFailure::NotInstalled) => build_failed(
+                what,
+                &"Podman is not installed on this server, or it has no systemd",
+            ),
+            RuntimeError::Refused(HelperFailure::BuildFailed) => {
+                build_failed(what, &"the build failed; its log is in the journal")
+            }
+            RuntimeError::Refused(HelperFailure::DiskFull) => build_failed(
+                what,
+                &"the app's storage passed 5 GiB, or the disk is nearly full",
+            ),
+            error => helper_failed(what, &error),
+        })
     }
 
     /// Writes the unit of the instance on `port` that runs `release`, as a

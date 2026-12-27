@@ -20,7 +20,8 @@ use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
 use crate::runner::{PODMAN, RunError, Runner};
 use crate::{
-    build, containers, env_file, fetch, git_auth, logs, openrc, site, subids, unit, users,
+    build, containers, env_file, fetch, git_auth, image_build, logs, openrc, site, subids, unit,
+    users,
 };
 
 /// Where the helper reads and writes.
@@ -206,6 +207,18 @@ impl<R: Runner> System<R> {
             HelperRequest::AllocateSubIds { app } => subids::allocate(self, app).await,
             HelperRequest::PullImage { app, image, memory } => {
                 return containers::pull(self, app, image, *memory)
+                    .await
+                    .map_or_else(
+                        |failure| failed(&failure),
+                        |digest| HelperResponse::Image { digest },
+                    );
+            }
+            HelperRequest::BuildImage {
+                app,
+                deployment,
+                dockerfile,
+            } => {
+                return image_build::run(self, app, *deployment, dockerfile)
                     .await
                     .map_or_else(
                         |failure| failed(&failure),

@@ -6261,7 +6261,6 @@
         "type": "object",
         "description": "What a container app runs.",
         "required": [
-          "image",
           "port"
         ],
         "properties": {
@@ -6273,8 +6272,11 @@
             "description": "The capabilities it gets on top of none, sorted."
           },
           "image": {
-            "type": "string",
-            "description": "Its image, with the registry it comes from."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its image, with the registry it comes from. Left out for an app\nwhose image is built from its source."
           },
           "port": {
             "type": "integer",
@@ -6977,6 +6979,7 @@
           "panel_is_public",
           "panel_not_ready",
           "container_app",
+          "built_from_source",
           "not_container_app",
           "container_on_worker",
           "payload_too_large",
@@ -7307,7 +7310,7 @@
               },
               {
                 "$ref": "#/components/schemas/NewContainer",
-                "description": "Runs it in a rootless Podman container instead of as a native\nprogram. It cannot be changed later. Such an app is deployed from\nits image."
+                "description": "Runs it in a rootless Podman container instead of as a native\nprogram. It cannot be changed later. Such an app is deployed from\nits image, or from the image built from its source."
               }
             ]
           },
@@ -7343,13 +7346,15 @@
         "type": "object",
         "description": "The container of a new app.",
         "required": [
-          "image",
           "port"
         ],
         "properties": {
           "image": {
-            "type": "string",
-            "description": "The image, with the registry it comes from, such as\n`docker.io/library/nginx:1.27`: at most 255 characters."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The image, with the registry it comes from, such as\n`docker.io/library/nginx:1.27`: at most 255 characters. Without\none, the image is built from the app's upload or Git source."
           },
           "port": {
             "type": "integer",

@@ -77,8 +77,9 @@ const GRACE: Duration = Duration::from_secs(60);
 /// kills it: well inside [`GRACE`].
 const STOP_TIMEOUT_SEC: u32 = 15;
 
-/// Every build unit, whatever its app.
-const ALL_BUILDS: &str = "rakitra-build-*.service";
+/// Every build unit, whatever its app. No instance unit can match: an app
+/// name never starts with a hyphen.
+const ALL_BUILDS: &str = "rakitra--build-*.service";
 
 /// The one build slot, held for as long as a build runs, or an app's build
 /// directory is removed.
@@ -134,7 +135,7 @@ pub(crate) enum Stage<'a> {
 
 /// The name of the transient unit an app's build steps run in.
 pub(crate) fn unit_name(app: &AppName) -> String {
-    format!("rakitra-build-{app}")
+    format!("rakitra--build-{app}")
 }
 
 /// The environment of every step, as name and value, for the cache
@@ -307,7 +308,7 @@ pub(crate) fn command(
 }
 
 /// Whether `path` is a directory, without following a symlink.
-async fn is_dir(path: &Path) -> Result<bool, Failure> {
+pub(crate) async fn is_dir(path: &Path) -> Result<bool, Failure> {
     let path = path.to_owned();
     blocking(move || match std::fs::symlink_metadata(&path) {
         Ok(meta) => Ok(meta.file_type().is_dir()),

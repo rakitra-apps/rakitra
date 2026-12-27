@@ -783,15 +783,22 @@ impl Database {
                 let app = app_id.to_string();
                 let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
                 match (owner.runtime.container(), kind) {
-                    (Some(_), DeploymentKind::Upload | DeploymentKind::Git) => {
-                        return Err(DbError::ContainerApp);
+                    (Some(container), DeploymentKind::Upload | DeploymentKind::Git) => {
+                        if container.image.is_some() {
+                            return Err(DbError::ContainerApp);
+                        }
                     }
                     (Some(container), DeploymentKind::Image) => {
+                        // An app built from its source stays that way: its
+                        // Git pushes would be refused once it had an image.
+                        let Some(current) = &container.image else {
+                            return Err(DbError::BuiltFromSource);
+                        };
                         if let Some(image) = &image {
                             let row = params![app, image.as_str()];
                             tx.execute(sql::SET_APP_IMAGE, row)?;
                         }
-                        queued.image = Some(image.unwrap_or_else(|| container.image.clone()));
+                        queued.image = Some(image.unwrap_or_else(|| current.clone()));
                     }
                     (None, DeploymentKind::Image) => {
                         return Err(DbError::Invalid {
@@ -987,10 +994,17 @@ impl Database {
         self.write(move |conn| {
             change(conn, &actor, "release.add", now, |tx| {
                 let mut found = find_deployment(tx, id)?;
-                if found.state != DeploymentState::Building || found.kind != DeploymentKind::Image {
+                // An image is pulled for an image deployment, or built from
+                // the source of an upload or Git one (ADR 0045).
+                let app = found.app_id.to_string();
+                let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                if found.state != DeploymentState::Building
+                    || found.kind == DeploymentKind::Rollback
+                    || owner.runtime.container().is_none()
+                {
                     return Err(DbError::Invalid {
                         what: "deployment",
-                        rule: "only a building image deployment gets an image",
+                        rule: "only a building deployment of a container app gets an image",
                     });
                 }
                 let start = StartCommand {

@@ -1069,3 +1069,72 @@ fn a_bad_health_check_path_and_a_static_health_check_are_refused() {
         assert!(error.to_string().contains(said), "{toml:?}: {error}");
     }
 }
+
+#[test]
+fn a_container_app_builds_its_dockerfile_or_the_one_it_names() {
+    let plain = source(&[("Dockerfile", "FROM docker.io/library/alpine\n")]);
+    let named = source(&[
+        (
+            "rakitra.toml",
+            "[container]\ndockerfile = \"deploy/web.Dockerfile\"\n",
+        ),
+        ("deploy/web.Dockerfile", "FROM docker.io/library/alpine\n"),
+    ]);
+
+    assert_eq!(dockerfile(plain.path()).unwrap().as_str(), "Dockerfile");
+    assert_eq!(
+        dockerfile(named.path()).unwrap().as_str(),
+        "deploy/web.Dockerfile"
+    );
+}
+
+#[test]
+fn a_dockerfile_that_is_not_a_file_of_the_source_is_refused() {
+    let absent = source(&[("index.html", "")]);
+    let folder = source(&[("Dockerfile/keep", "")]);
+    let linked = source(&[("real", "FROM x\n")]);
+    std::os::unix::fs::symlink("real", linked.path().join("Dockerfile")).unwrap();
+    let through = source(&[
+        (
+            "rakitra.toml",
+            "[container]\ndockerfile = \"out/Dockerfile\"\n",
+        ),
+        ("real/Dockerfile", "FROM x\n"),
+    ]);
+    std::os::unix::fs::symlink("real", through.path().join("out")).unwrap();
+
+    for dir in [absent, folder, linked, through] {
+        let refused = dockerfile(dir.path());
+        assert!(
+            matches!(refused, Err(DetectError::NoDockerfile { .. })),
+            "{refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_container_app_takes_only_the_container_table() {
+    for config in [
+        "[app]\nbuild = \"go\"\n",
+        "[app]\nstart = \"server\"\n",
+        "[node]\n",
+        "[go]\n",
+        "[static]\n",
+        "[healthcheck]\npath = \"/\"\n",
+        "[container]\ndockerfile = \"../Dockerfile\"\n",
+        "[container]\ndockerfile = \"/etc/Dockerfile\"\n",
+    ] {
+        let dir = source(&[("rakitra.toml", config), ("Dockerfile", "FROM x\n")]);
+        let refused = dockerfile(dir.path());
+        assert!(
+            matches!(refused, Err(DetectError::Config(_))),
+            "{config}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_native_app_takes_no_container_table() {
+    let dir = source(&[("rakitra.toml", "[container]\n"), ("index.html", "")]);
+    assert!(matches!(detect(dir.path()), Err(DetectError::Config(_))));
+}

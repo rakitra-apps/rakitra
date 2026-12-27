@@ -24,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::DeleteAppUser { .. }
         | HelperRequest::AllocateSubIds { .. }
         | HelperRequest::PullImage { .. }
+        | HelperRequest::BuildImage { .. }
         | HelperRequest::RemoveImages { .. }
         | HelperRequest::WriteContainerUnit { .. }
         | HelperRequest::WriteUnit { .. }

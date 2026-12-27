@@ -280,8 +280,8 @@ pub struct TypedApp<'a> {
     /// Its CPU limit, such as `50%`.
     pub cpu: Option<&'a str>,
     /// The image and container port of a Podman app; a native app when
-    /// `None`.
-    pub container: Option<(&'a str, u16)>,
+    /// `None`. Without an image, it is built from the app's source.
+    pub container: Option<(Option<&'a str>, u16)>,
 }
 
 /// Creates the app `typed` in the environment `environment`.
@@ -315,7 +315,8 @@ pub async fn create_app(
         Some((image, port)) => AppRuntime::Container(Container {
             engine: ContainerEngine::Podman,
             image: image
-                .parse::<ImageRef>()
+                .map(str::parse::<ImageRef>)
+                .transpose()
                 .map_err(|_| WorkloadError::ImageInvalid)?,
             port: ContainerPort::try_from(port).map_err(|_| WorkloadError::PortInvalid)?,
             options: ContainerOptions::default(),

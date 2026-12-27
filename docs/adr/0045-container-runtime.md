@@ -179,3 +179,33 @@ The whole server used 133 MiB of 464 MiB. The app in the test is a small static 
 ### Not in step 1.3
 
 Private registries, containers on workers and on Alpine, Dockerfile builds, Compose, and persistent volumes (step 1.5): whatever a container writes is gone after a redeployment. Step 1.3 fails with a clear message when Podman is not installed; the installer adds it in step 1.7.
+
+## Amendment 1.4
+
+**Images built from a Dockerfile.** Accepted 2026-12-27.
+
+A container app created without an image is built from its source, an upload or a Git branch, like a native app. The choice is made at creation: an app with an image takes no source, and an app without one takes no image (`409 built_from_source`).
+
+### How the image is built
+
+- **The command** is `podman build`, run as `rk-<app>` in a transient unit with `MemoryMax=1G` and no swap, one core's quota per server core, 1024 tasks and 30 minutes. The unit has the sandbox of the app's other `podman` runs. It holds the one build slot of the server.
+- **The network** of a `RUN` step reaches the internet and never the server's loopback. Podman 5 does this with `--network=slirp4netns:allow_host_loopback=false`. Older versions cannot take that option for a build, so the helper starts the build inside the rootless network namespace (`podman unshare --rootless-netns`, `--rootless-cni` before 4.0) with `--network=host`.
+- **Disk** is not bounded by the unit, so the helper looks every ten seconds and stops the build when the app's container storage uses more than 5 GiB or less than 1 GiB of the disk is free. A build does not start past either limit.
+- **Left behind containers** of a build that was stopped or failed are removed: every container of the app's storage whose name does not start with `rakitra-`.
+- **Nothing is cached** between builds (`--layers=false`).
+- **No environment variable** of the app reaches the build, so a secret never ends up in an image layer.
+- **The image** is tagged `localhost/rakitra/<app>:<deployment>` and the release records its digest. Deployment, rollback and pruning then work as for a pulled image.
+- **`FROM` names its registry.** No list of registries for short names is configured.
+
+`rakitra.toml` gets one table, `[container]`, with the key `dockerfile`: a path inside the source, `Dockerfile` by default. Its other tables are refused for a container app, and `[container]` is refused for a native app.
+
+Build units are now named `rakitra--build-<app>`, so that the pattern that stops them cannot match the unit of an app whose name starts with `build-`.
+
+### Measured before the formats were fixed
+
+On Ubuntu 22.04, Debian 12, Ubuntu 24.04 and Debian 13, building a small image as `rk-<app>` in a transient unit: a `RUN` step reached the internet and not a server on the host's loopback. Podman 4.3.1 and 5.4 each failed with the other's way of setting up the network, which is why the helper picks by version. A `RUN` step that asked for more memory than the unit allows was killed by the unit's limit.
+
+### Not in step 1.4
+
+A build cache, build arguments, private registries, and builds on workers or Alpine (step 1.7). The helper's own build command has not run in a VM yet: the system test covers it before the release.
+

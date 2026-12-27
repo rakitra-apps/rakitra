@@ -76,7 +76,7 @@ impl std::fmt::Display for ConfigError {
             Self::GitSourceInvalid => "the Git source's URL or branch breaks the rules",
             Self::GitTokenInvalid => "the Git token or its username breaks the rules",
             Self::NotFound => "there is no such thing",
-            Self::ContainerApp => "a container app takes no Git source yet",
+            Self::ContainerApp => "a container app with an image takes no Git source",
             Self::NoGitSource => "the app has no Git source",
             Self::GitSourceChanged => "the Git source now points to another server",
             Self::DomainTaken => "another app has the domain",
