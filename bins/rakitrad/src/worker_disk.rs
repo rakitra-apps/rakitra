@@ -1357,6 +1357,20 @@ mod tests {
         assert!(failed(&outcome), "{outcome:?}");
     }
 
+    #[test]
+    fn a_whole_env_longer_than_an_apps_is_not_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let one = sealed(&key, "edge-1", "shop", "A", "x");
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+
+        let shop: AppName = "shop".parse().unwrap();
+        let staged = disks.stage_env("edge-1", &shop, &vec![one; MAX_VARS + 1]);
+
+        assert!(staged.is_err());
+        assert!(!dir.path().join("env-staging/shop.env").exists());
+    }
+
     #[tokio::test]
     async fn only_a_step_of_an_upload_is_taken_as_one() {
         let dir = tempfile::tempdir().unwrap();

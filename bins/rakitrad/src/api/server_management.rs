@@ -989,6 +989,12 @@ mod tests {
     }
 
     #[test]
+    fn the_public_panel_never_acts_at_full() {
+        assert_eq!(ceiling(true), ManagementLevel::Manage);
+        assert_eq!(ceiling(false), ManagementLevel::Full);
+    }
+
+    #[test]
     fn log_lines_are_bounded() {
         assert_eq!(log_lines(None), Some(100));
         assert_eq!(log_lines(Some("lines=500")), Some(500));
