@@ -214,6 +214,9 @@ fn steps(
     )?;
     cli(vm, &["domain", "add", DOCKER_APP, DOCKER_DOMAIN])?;
     cli(vm, &["deploy", DOCKER_APP])?;
+    // The deployment is only queued, and it makes the app's network.
+    let page = format!("200\n{}v1\n", crate::app::BODY);
+    expect_page(vm, DOCKER_DOMAIN, "/", None, &page)?;
     cli(vm, &["domain", "add", web, NATIVE_DOMAIN])?;
     // Deployed again, so that it runs the test app that answers `/reach/`.
     cli(vm, &["deploy", web, "--dir", SOURCE_DIR])?;
