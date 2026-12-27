@@ -1405,4 +1405,151 @@ mod tests {
         assert!(failed(&disks.run(request(elsewhere))));
         assert!(!dir.path().join("env-staging/shop.env").exists());
     }
+
+    /// Every request of the disk that names something, with `app` as the
+    /// app it names.
+    fn requests(app: &str) -> Vec<DiskRequest> {
+        let app = || app.to_owned();
+        let id = || "01890000-0000-7000-8000-000000000001".to_owned();
+        let bounds = rakitra_link::CopyBounds {
+            max_bytes: 1024,
+            max_entries: 10,
+        };
+        vec![
+            DiskRequest::RemoveCurrent { app: app() },
+            DiskRequest::RemoveRelease {
+                app: app(),
+                release: id(),
+            },
+            DiskRequest::HasSource {
+                app: app(),
+                deployment: id(),
+            },
+            DiskRequest::RemoveSource {
+                app: app(),
+                deployment: id(),
+            },
+            DiskRequest::Sources { app: app() },
+            DiskRequest::PartialSources { app: app() },
+            DiskRequest::Releases { app: app() },
+            DiskRequest::CopyFetch {
+                app: app(),
+                deployment: id(),
+                bounds: bounds.clone(),
+            },
+            DiskRequest::CopyBuild {
+                app: app(),
+                release: id(),
+                bounds: bounds.clone(),
+            },
+            DiskRequest::CopySource {
+                app: app(),
+                deployment: id(),
+                release: id(),
+                bounds,
+            },
+            DiskRequest::RemoveApp { app: app() },
+            DiskRequest::RemoveEnv { app: app() },
+        ]
+    }
+
+    #[test]
+    fn a_request_that_names_no_app_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+        let others = [DiskRequest::PointCurrent {
+            app: "../shop".to_owned(),
+            release: "01890000-0000-7000-8000-000000000001".to_owned(),
+        }];
+
+        for request in requests("../shop").into_iter().chain(others) {
+            let shown = format!("{request:?}");
+            assert!(
+                matches!(disks.run(request), DiskOutcome::Failed { .. }),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_app_with_nothing_on_disk_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+
+        for request in requests("shop") {
+            let shown = format!("{request:?}");
+            // Only a copy has something it cannot do without.
+            let copy = shown.starts_with("Copy");
+            let failed = matches!(disks.run(request), DiskOutcome::Failed { .. });
+            assert_eq!(failed, copy, "{shown}");
+        }
+        for request in [
+            DiskRequest::Apps,
+            DiskRequest::Units,
+            DiskRequest::ClearEnvStaging,
+        ] {
+            let shown = format!("{request:?}");
+            assert!(
+                !matches!(disks.run(request), DiskOutcome::Failed { .. }),
+                "{shown}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn what_runs_on_the_async_side_is_refused_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+        let request = DiskRequest::Status {
+            app: "shop".to_owned(),
+            port: 10_000,
+        };
+
+        assert!(matches!(disks.run(request), DiskOutcome::Failed { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_published_port_is_probed_without_a_path() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+        let probe = || DiskRequest::Probe {
+            port,
+            path: None,
+            published: true,
+        };
+
+        assert_eq!(
+            Arc::clone(&disks).run_async(probe()).await,
+            DiskOutcome::Done
+        );
+        drop(listener);
+
+        assert!(matches!(
+            Arc::clone(&disks).run_async(probe()).await,
+            DiskOutcome::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn more_vars_than_an_app_has_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+        let vars = vec![
+            SealedVar {
+                name: "A".to_owned(),
+                sealed: Vec::new(),
+            };
+            MAX_VARS + 1
+        ];
+
+        assert!(matches!(
+            disks.run(part(vars, 0, true)),
+            DiskOutcome::Failed { .. }
+        ));
+    }
 }
