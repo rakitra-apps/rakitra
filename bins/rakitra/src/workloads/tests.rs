@@ -1464,7 +1464,7 @@ fn app_delete_looks_the_name_up() {
     assert_eq!(
         prompt.asked,
         [(
-            "Delete app web, its releases and its data? [y/N] ".to_owned(),
+            "Delete app web, its releases, its data and its volumes? [y/N] ".to_owned(),
             false
         )]
     );

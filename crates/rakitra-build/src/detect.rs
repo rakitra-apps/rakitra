@@ -235,7 +235,7 @@ pub fn dockerfile(source: &Path) -> Result<ReleasePath, DetectError> {
 
 /// Whether `path` of the source is a regular file, reached through real
 /// folders only.
-fn regular_file(source: &Path, path: &ReleasePath) -> Result<bool, DetectError> {
+pub(crate) fn regular_file(source: &Path, path: &ReleasePath) -> Result<bool, DetectError> {
     let mut at = source.to_path_buf();
     let mut parts = path.as_str().split('/').peekable();
     while let Some(part) = parts.next() {
@@ -520,7 +520,7 @@ fn is_executable(source: &Path, path: &ReleasePath) -> io::Result<bool> {
 ///
 /// [`DetectError::NotRegular`] when it is something else, such as a
 /// symlink, and [`DetectError::Read`] when looking failed.
-fn is_regular(dir: &Path, name: &'static str) -> Result<bool, DetectError> {
+pub(crate) fn is_regular(dir: &Path, name: &'static str) -> Result<bool, DetectError> {
     match fs::symlink_metadata(dir.join(name)) {
         Ok(meta) if meta.file_type().is_file() => Ok(true),
         Ok(_) => Err(DetectError::NotRegular { file: name }),
@@ -531,7 +531,11 @@ fn is_regular(dir: &Path, name: &'static str) -> Result<bool, DetectError> {
 
 /// Reads at most `limit` bytes of the regular file `name` in `dir`, without
 /// following a symlink.
-fn read_regular(dir: &Path, name: &'static str, limit: u64) -> Result<Vec<u8>, DetectError> {
+pub(crate) fn read_regular(
+    dir: &Path,
+    name: &'static str,
+    limit: u64,
+) -> Result<Vec<u8>, DetectError> {
     let read = |source| DetectError::Read { file: name, source };
     // Only a regular file gets here (`is_regular`), so the open cannot wait
     // on a FIFO; O_NOFOLLOW keeps it off a symlink all the same.

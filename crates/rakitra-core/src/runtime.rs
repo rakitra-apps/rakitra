@@ -447,6 +447,9 @@ pub struct Container {
     /// The image it runs, pulled from a registry; `None` for an app whose
     /// image is built from its source.
     pub image: Option<ImageRef>,
+    /// Whether it runs the services of the Compose file of its source,
+    /// instead of one image (ADR 0046); `image` is then `None`.
+    pub compose: bool,
     /// The port its process listens on.
     pub port: ContainerPort,
     /// What relaxes its defaults.
@@ -592,7 +595,8 @@ mod tests {
             assert_eq!(engine.as_str().parse(), Ok(engine));
             let container = Container {
                 engine,
-                image: "docker.io/library/nginx".parse().unwrap(),
+                image: Some("docker.io/library/nginx".parse().unwrap()),
+                compose: false,
                 port: "80".parse().unwrap(),
                 options: ContainerOptions::default(),
             };

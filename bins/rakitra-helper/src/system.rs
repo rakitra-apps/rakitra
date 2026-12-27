@@ -216,9 +216,9 @@ impl<R: Runner> System<R> {
             HelperRequest::BuildImage {
                 app,
                 deployment,
-                dockerfile,
+                build,
             } => {
-                return image_build::run(self, app, *deployment, dockerfile)
+                return image_build::run(self, app, *deployment, build)
                     .await
                     .map_or_else(
                         |failure| failed(&failure),

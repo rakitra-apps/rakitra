@@ -10,15 +10,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rakitra_build::ImageSource;
 use rakitra_core::{
     AppName, AppPort, DeploymentId, EnvVarName, HealthPath, ImageDigest, ImageRef, LogCursor,
-    LogLines, ReleaseId, ReleasePath, ServerId, ServerName,
+    LogLines, ReleaseId, ReleasePath, ServerId, ServerName, Services,
 };
 use rakitra_crypto::{WorkerPublicKey, secret_context};
 use rakitra_db::DeploymentFailure;
 use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, ContainerUnitSpec, FetchSpec, HelperRequest, HelperResponse,
-    ImageKeep, ServiceAction, UnitSpec,
+    ImageBuild, ImageKeep, ServiceAction, UnitSpec,
 };
 use rakitra_link::{
     CopyBounds, DiskOutcome, DiskRequest, SealedVar, UPLOAD_CHUNK, encode_chunk, env_parts,
@@ -26,7 +27,7 @@ use rakitra_link::{
 use rakitra_runtime::{AppLog, InstanceState, InstanceStatus, RuntimeError};
 use secrecy::SecretString;
 
-use super::plan::{Planned, plan_image, plan_source};
+use super::plan::{Planned, plan_compose, plan_image, plan_source};
 use super::upload::UploadError;
 use super::{Deployer, Failure, Layout, build_failed, env_file, helper_failed, on_disk};
 use crate::fleet::Fleet;
@@ -168,6 +169,18 @@ impl<'a> Seat<'a> {
         self.carry_out(request, QUICK).await
     }
 
+    pub(super) async fn stop(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.stop(app, port).await;
+        }
+        let request = HelperRequest::Service {
+            app: app.clone(),
+            port,
+            action: ServiceAction::Stop,
+        };
+        self.carry_out(request, QUICK).await
+    }
+
     pub(super) async fn remove_instance(
         &self,
         app: &AppName,
@@ -216,10 +229,10 @@ impl<'a> Seat<'a> {
         &self,
         app: &AppName,
         deployment: DeploymentId,
-        dockerfile: &ReleasePath,
+        build: &ImageBuild,
     ) -> Result<ImageDigest, RuntimeError> {
         let engine = self.containers_here()?;
-        engine.driver.build_image(app, deployment, dockerfile).await
+        engine.driver.build_image(app, deployment, build).await
     }
 
     /// The Dockerfile a container app's image is built with.
@@ -232,6 +245,18 @@ impl<'a> Seat<'a> {
             .containers_here()
             .map_err(|e| helper_failed("finding the Dockerfile", &e))?;
         plan_image(&engine.layout, app, deployment).await
+    }
+
+    /// The services of a Compose app.
+    pub(super) async fn plan_compose(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+    ) -> Result<Services<ImageSource>, Failure> {
+        let engine = self
+            .containers_here()
+            .map_err(|e| helper_failed("reading the Compose file", &e))?;
+        plan_compose(&engine.layout, app, deployment).await
     }
 
     pub(super) async fn write_container(

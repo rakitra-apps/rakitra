@@ -11,8 +11,8 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rakitra_core::{AppName, DeploymentId, ImageDigest, ReleasePath};
-use rakitra_ipc::helper::{BUILD_TIME_LIMIT, HelperFailure};
+use rakitra_core::{AppName, DeploymentId, ImageDigest};
+use rakitra_ipc::helper::{BUILD_TIME_LIMIT, HelperFailure, ImageBuild};
 use tracing::warn;
 
 use crate::build::{self, Slot};
@@ -67,9 +67,9 @@ pub(crate) async fn run<R: Runner>(
     system: &System<R>,
     app: &AppName,
     deployment: DeploymentId,
-    dockerfile: &ReleasePath,
+    build: &ImageBuild,
 ) -> Result<ImageDigest, Failure> {
-    run_within(system, app, deployment, dockerfile, DISK_LIMITS).await
+    run_within(system, app, deployment, build, DISK_LIMITS).await
 }
 
 /// [`run`] with the disk limits `limits`.
@@ -77,7 +77,7 @@ async fn run_within<R: Runner>(
     system: &System<R>,
     app: &AppName,
     deployment: DeploymentId,
-    dockerfile: &ReleasePath,
+    request: &ImageBuild,
     limits: DiskLimits,
 ) -> Result<ImageDigest, Failure> {
     let user = users::require_ours(system, app).await?;
@@ -105,8 +105,11 @@ async fn run_within<R: Runner>(
     if let Some(detail) = short_of_space(base.clone(), limits).await? {
         return Err(Failure::new(HelperFailure::DiskFull, detail));
     }
-    let tag = format!("localhost/rakitra/{app}:{deployment}");
-    let command = command(&podman, app, major, &source, dockerfile, &tag);
+    let tag = match &request.service {
+        Some(service) => format!("localhost/rakitra/{app}/{service}:{deployment}"),
+        None => format!("localhost/rakitra/{app}:{deployment}"),
+    };
+    let command = command(&podman, app, major, &source, request, &tag);
     let built = tokio::select! {
         outcome = system.runner.run(&command) => outcome.map_err(|error| match error {
             // Podman failed, or systemd stopped it at its limits.
@@ -199,7 +202,7 @@ fn command<R>(
     app: &AppName,
     major: u32,
     source: &Path,
-    dockerfile: &ReleasePath,
+    request: &ImageBuild,
     tag: &str,
 ) -> SystemCommand {
     let user = user_name(app);
@@ -270,8 +273,17 @@ fn command<R>(
         ]
         .map(str::to_owned),
     );
-    words.push(source.join(dockerfile.as_str()).display().to_string());
-    words.push(source.display().to_string());
+    words.push(
+        source
+            .join(request.dockerfile.as_str())
+            .display()
+            .to_string(),
+    );
+    let context = request.context.as_ref().map_or_else(
+        || source.to_owned(),
+        |context| source.join(context.as_str()),
+    );
+    words.push(context.display().to_string());
     SystemCommand::new(SYSTEMD_RUN, words).with_timeout(BUILD_TIME_LIMIT.saturating_add(GRACE))
 }
 

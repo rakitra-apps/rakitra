@@ -14,7 +14,7 @@
 
 use rakitra_core::{
     AppId, AppPort, CommandArg, DeploymentId, HealthPath, ImageRef, PinnedImage, ReleaseId,
-    ReleasePath, ServerId,
+    ReleasePath, ServerId, Services,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -64,6 +64,8 @@ pub enum ReleaseRun {
     /// A container image by digest (ADR 0045), so that a rollback runs
     /// exactly what ran before.
     Image(PinnedImage),
+    /// The services of a Compose app (ADR 0046), every image by digest.
+    Services(Services<PinnedImage>),
 }
 
 /// A deleted app that still has something on the server it ran on.
@@ -347,6 +349,15 @@ fn release(conn: &Connection, row: ReleaseRow) -> Result<Release, DbError> {
     let image = one(conn, sql::IMAGE_RELEASE, [&id], |(image,): (String,)| {
         parse::<PinnedImage>(&image, "release image")
     })?;
+    let services = one(
+        conn,
+        sql::COMPOSE_RELEASE,
+        [&id],
+        |(services,): (String,)| {
+            serde_json::from_str::<Services<PinnedImage>>(&services)
+                .map_err(|_| corrupt("release services"))
+        },
+    )?;
     let path: ReleasePath = parse(&program, "release program")?;
     let program = match kind.as_str() {
         "release" => StartProgram::Release(path),
@@ -369,10 +380,12 @@ fn release(conn: &Connection, row: ReleaseRow) -> Result<Release, DbError> {
     Ok(Release {
         id: parse(&id, "release id")?,
         app_id: parse(&app_id, "release app id")?,
-        run: image.map_or_else(
-            || ReleaseRun::Program(StartCommand { program, args }),
-            ReleaseRun::Image,
-        ),
+        run: match (image, services) {
+            (None, None) => ReleaseRun::Program(StartCommand { program, args }),
+            (Some(image), None) => ReleaseRun::Image(image),
+            (None, Some(services)) => ReleaseRun::Services(services),
+            (Some(_), Some(_)) => return Err(corrupt("release kind")),
+        },
         created_at_unix_ms: created,
         live_at_unix_ms: live,
     })
@@ -974,15 +987,15 @@ impl Database {
         .await
     }
 
-    /// Stores the release of a pulled image and moves its deployment on to
-    /// starting, in one transaction.
+    /// Stores the release of an image, pulled or built, and moves its
+    /// deployment on to starting, in one transaction.
     ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown deployment, [`DbError::Invalid`]
-    /// for one that is not a building image deployment,
-    /// [`DbError::Duplicate`] for a taken release id, and the errors of
-    /// writing.
+    /// for one that is not a building deployment of a container app of one
+    /// image, [`DbError::Duplicate`] for a taken release id, and the errors
+    /// of writing.
     pub async fn release_image_built(
         &self,
         actor: &Actor,
@@ -990,7 +1003,43 @@ impl Database {
         release_id: ReleaseId,
         image: &PinnedImage,
     ) -> Result<(Deployment, Release), DbError> {
-        let (actor, image, now) = (actor.clone(), image.clone(), now_unix_ms());
+        let run = ReleaseRun::Image(image.clone());
+        let stored = image.as_str().to_owned();
+        self.release_container_built(actor, id, release_id, run, stored)
+            .await
+    }
+
+    /// [`Database::release_image_built`] for the services of a Compose app.
+    ///
+    /// # Errors
+    ///
+    /// As there, for a deployment of a Compose app.
+    pub async fn release_services_built(
+        &self,
+        actor: &Actor,
+        id: DeploymentId,
+        release_id: ReleaseId,
+        services: &Services<PinnedImage>,
+    ) -> Result<(Deployment, Release), DbError> {
+        let stored = serde_json::to_string(services).map_err(|_| DbError::Invalid {
+            what: "release",
+            rule: "its services cannot be written",
+        })?;
+        let run = ReleaseRun::Services(services.clone());
+        self.release_container_built(actor, id, release_id, run, stored)
+            .await
+    }
+
+    /// Stores the release of a container app: `run`, written as `stored`.
+    async fn release_container_built(
+        &self,
+        actor: &Actor,
+        id: DeploymentId,
+        release_id: ReleaseId,
+        run: ReleaseRun,
+        stored: String,
+    ) -> Result<(Deployment, Release), DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, "release.add", now, |tx| {
                 let mut found = find_deployment(tx, id)?;
@@ -1000,11 +1049,13 @@ impl Database {
                 let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
                 if found.state != DeploymentState::Building
                     || found.kind == DeploymentKind::Rollback
-                    || owner.runtime.container().is_none()
+                    || owner.runtime.container().is_none_or(|container| {
+                        container.compose != matches!(run, ReleaseRun::Services(_))
+                    })
                 {
                     return Err(DbError::Invalid {
                         what: "deployment",
-                        rule: "only a building deployment of a container app gets an image",
+                        rule: "only a building deployment of a container app gets its images",
                     });
                 }
                 let start = StartCommand {
@@ -1013,8 +1064,12 @@ impl Database {
                 };
                 let mut added = insert_release(tx, release_id, found.app_id, start, now)?;
                 let key = release_id.to_string();
-                tx.execute(sql::INSERT_IMAGE_RELEASE, params![key, image.as_str()])?;
-                added.run = ReleaseRun::Image(image);
+                let insert = match run {
+                    ReleaseRun::Services(_) => sql::INSERT_COMPOSE_RELEASE,
+                    _ => sql::INSERT_IMAGE_RELEASE,
+                };
+                tx.execute(insert, params![key, stored])?;
+                added.run = run;
                 tx.execute(sql::RELEASE_BUILT, params![id.to_string(), key])?;
                 found.release_id = Some(release_id);
                 found.state = DeploymentState::Starting;

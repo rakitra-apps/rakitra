@@ -172,6 +172,14 @@ fn app_create_command() -> Command {
                             .help("Run it in a rootless Podman container whose image is built from its source with its Dockerfile"),
                     )
                     .arg(
+                        Arg::new("compose")
+                            .long("compose")
+                            .action(ArgAction::SetTrue)
+                            .requires("port")
+                            .conflicts_with_all(["image", "container"])
+                            .help("Run the services of the Compose file of its source in one rootless Podman pod"),
+                    )
+                    .arg(
                         Arg::new("port")
                             .long("port")
                             .value_name("PORT")
@@ -312,7 +320,11 @@ pub(crate) fn app(
             table.row(["environment", &listing.environment_name]);
             table.row(["runtime", &app.runtime]);
             if let Some(container) = &app.container {
-                let built = "built from its source";
+                let built = if container.compose {
+                    "named by its Compose file"
+                } else {
+                    "built from its source"
+                };
                 table.row(["image", container.image.as_deref().unwrap_or(built)]);
                 table.row(["port".to_owned(), container.port.to_string()]);
                 let writable = if container.writable_root { "yes" } else { "no" };
@@ -331,7 +343,7 @@ pub(crate) fn app(
             let name: AppName = parse(text(sub, "name"), "APP")?;
             run.confirm(
                 sub,
-                &format!("Delete app {name}, its releases and its data?"),
+                &format!("Delete app {name}, its releases, its data and its volumes?"),
             )?;
             run.call(&async |client| {
                 let found = call::app(client, &name).await?;
@@ -413,15 +425,16 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
             Ok::<_, Failure>((url, app_config::branch_of(matches)?))
         })
         .transpose()?;
-    // clap takes --port with --image or --container only, and --image and
-    // --container only with it.
+    // clap takes --image, --container and --compose only with --port, and
+    // at most one of them.
     let image = matches.get_one::<String>("image");
     let container = matches
         .get_one::<String>("port")
         .map(|port| {
-            if image.is_none() && !matches.get_flag("container") {
+            let compose = matches.get_flag("compose");
+            if image.is_none() && !compose && !matches.get_flag("container") {
                 return Err(crate::usage(
-                    "--port takes --image or --container".to_owned(),
+                    "--port takes --image, --container or --compose".to_owned(),
                 ));
             }
             let image = image
@@ -429,6 +442,7 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
                 .transpose()?;
             Ok::<_, Failure>(NewContainer {
                 image: image.map(|image| image.to_string()),
+                compose,
                 port: parse::<ContainerPort>(port, "--port")?.get(),
             })
         })

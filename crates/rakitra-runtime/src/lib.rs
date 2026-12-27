@@ -21,7 +21,8 @@ use rakitra_core::{
 };
 use rakitra_ipc::IpcError;
 use rakitra_ipc::helper::{
-    BuildSpec, ContainerUnitSpec, FetchSpec, HelperFailure, ImageKeep, LogEntry, SiteKeep, UnitSpec,
+    BuildSpec, ContainerUnitSpec, FetchSpec, HelperFailure, ImageBuild, ImageKeep, LogEntry,
+    SiteKeep, UnitSpec,
 };
 
 mod client;
@@ -135,7 +136,7 @@ pub trait RuntimeDriver: Send + Sync {
         &self,
         app: &AppName,
         deployment: DeploymentId,
-        dockerfile: &ReleasePath,
+        build: &ImageBuild,
     ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send;
 
     /// Writes (or rewrites) one container instance, without starting it.

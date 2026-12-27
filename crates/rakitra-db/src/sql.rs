@@ -92,26 +92,26 @@ pub(crate) const DELETE_ENVIRONMENT: &str = "DELETE FROM environments WHERE id =
 
 pub(crate) const INSERT_APP: &str = "INSERT INTO apps \
      (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at, runtime, \
-     image, container_port, writable_root, capabilities) \
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
+     image, container_port, writable_root, capabilities, compose) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
 
 pub(crate) const SET_CONTAINER_OPTIONS: &str =
     "UPDATE apps SET writable_root = ?2, capabilities = ?3 WHERE id = ?1";
 
 pub(crate) const APP: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities FROM apps WHERE id = ?1";
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities, compose FROM apps WHERE id = ?1";
 
 pub(crate) const APP_BY_NAME: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities FROM apps WHERE name = ?1";
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities, compose FROM apps WHERE name = ?1";
 
 pub(crate) const APPS: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities FROM apps WHERE environment_id = ?1 ORDER BY name";
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities, compose FROM apps WHERE environment_id = ?1 ORDER BY name";
 
 /// Every app, or the one named `?1` when it is not NULL, with the project
 /// and environment it lives in.
 pub(crate) const APP_LISTINGS: &str = "SELECT a.id, a.environment_id, a.server_id, a.name, \
      a.memory_bytes, a.cpu_percent, a.created_at, a.runtime, a.image, a.container_port, a.writable_root, \
-     a.capabilities, p.id, \
+     a.capabilities, a.compose, p.id, \
      p.name, e.name \
      FROM apps a JOIN environments e ON e.id = a.environment_id \
      JOIN projects p ON p.id = e.project_id \
@@ -123,6 +123,12 @@ pub(crate) const INSERT_IMAGE_RELEASE: &str =
     "INSERT INTO image_releases (release_id, image) VALUES (?1, ?2)";
 
 pub(crate) const IMAGE_RELEASE: &str = "SELECT image FROM image_releases WHERE release_id = ?1";
+
+pub(crate) const INSERT_COMPOSE_RELEASE: &str =
+    "INSERT INTO compose_releases (release_id, services) VALUES (?1, ?2)";
+
+pub(crate) const COMPOSE_RELEASE: &str =
+    "SELECT services FROM compose_releases WHERE release_id = ?1";
 
 pub(crate) const APP_NAME_CLEANING: &str =
     "SELECT EXISTS (SELECT 1 FROM app_cleanups WHERE name = ?1)";
@@ -904,6 +910,8 @@ pub(crate) const WRITES: &[&str] = &[
     SET_APP_IMAGE,
     INSERT_IMAGE_RELEASE,
     IMAGE_RELEASE,
+    INSERT_COMPOSE_RELEASE,
+    COMPOSE_RELEASE,
     APP,
     APP_NAME_TAKEN,
     APP_HAS_DOMAINS,

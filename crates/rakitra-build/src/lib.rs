@@ -21,6 +21,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod archive;
+mod compose;
 mod config;
 mod copy;
 mod detect;
@@ -40,6 +41,7 @@ fn fixed<T: std::str::FromStr>(text: &str) -> T {
 }
 
 pub use archive::{ArchiveError, Extract, Extracted, Symlinks, extract_tar_gz};
+pub use compose::{ComposeError, ImageSource, compose};
 pub use copy::{Copied, CopyError, CopyLimits, copy_release};
 pub use detect::{
     DetectError, GO_OUTPUT, Plan, Program, ProjectKind, Start, Step, detect, dockerfile,

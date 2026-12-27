@@ -6271,6 +6271,10 @@
             },
             "description": "The capabilities it gets on top of none, sorted."
           },
+          "compose": {
+            "type": "boolean",
+            "description": "Whether it runs the services of the Compose file of its source."
+          },
           "image": {
             "type": [
               "string",
@@ -7349,6 +7353,10 @@
           "port"
         ],
         "properties": {
+          "compose": {
+            "type": "boolean",
+            "description": "Runs the services of the Compose file of the app's upload or Git\nsource in one pod. It takes no `image`."
+          },
           "image": {
             "type": [
               "string",

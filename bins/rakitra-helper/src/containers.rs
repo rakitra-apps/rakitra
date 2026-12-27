@@ -20,8 +20,12 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use rakitra_core::{AppName, AppPort, ImageDigest, ImageRef, MemorySize};
-use rakitra_ipc::helper::{ContainerUnitSpec, HelperFailure, PULL_TIME_LIMIT, unit_name};
+use rakitra_core::{
+    AppName, AppPort, ImageDigest, ImageRef, MemorySize, PinnedImage, Service, Services,
+};
+use rakitra_ipc::helper::{
+    ContainerRun, ContainerUnitSpec, HelperFailure, PULL_TIME_LIMIT, unit_name,
+};
 
 use crate::app_dirs::{self, Ids};
 use crate::build::{self, Slot};
@@ -302,8 +306,34 @@ fn container_name(app: &AppName, port: AppPort) -> String {
     format!("rakitra-{app}-{port}")
 }
 
-/// The `podman run` arguments of one instance.
-fn run_args(spec: &ContainerUnitSpec, places: &Places) -> Vec<String> {
+/// What every container of an instance gets and may do, `--read-only`
+/// included unless the owner relaxed it.
+fn confinement(spec: &ContainerUnitSpec) -> Vec<String> {
+    let mut args = vec!["--cap-drop=all".to_owned()];
+    args.extend(
+        spec.capabilities
+            .iter()
+            .map(|capability| format!("--cap-add={}", capability.as_str())),
+    );
+    args.push("--security-opt=no-new-privileges".to_owned());
+    if !spec.writable_root {
+        args.push("--read-only".to_owned());
+    }
+    args.push("--tmpfs=/tmp".to_owned());
+    args
+}
+
+/// The network of an instance: its own, with one port published on the
+/// host's loopback and no way to it.
+fn network(spec: &ContainerUnitSpec) -> [String; 2] {
+    [
+        "--network=slirp4netns:allow_host_loopback=false".to_owned(),
+        format!("--publish=127.0.0.1:{}:{}", spec.port, spec.container_port),
+    ]
+}
+
+/// The `podman run` arguments of one instance of one image.
+fn run_args(spec: &ContainerUnitSpec, image: &PinnedImage, places: &Places) -> Vec<String> {
     let name = container_name(&spec.app, spec.port);
     let pid_file = places.run.join(format!("{}.pid", spec.port));
     let mut args = vec![
@@ -318,20 +348,9 @@ fn run_args(spec: &ContainerUnitSpec, places: &Places) -> Vec<String> {
         "--pull=never".to_owned(),
         "--cgroups=split".to_owned(),
         "--log-driver=journald".to_owned(),
-        "--network=slirp4netns:allow_host_loopback=false".to_owned(),
-        format!("--publish=127.0.0.1:{}:{}", spec.port, spec.container_port),
-        "--cap-drop=all".to_owned(),
     ];
-    args.extend(
-        spec.capabilities
-            .iter()
-            .map(|capability| format!("--cap-add={}", capability.as_str())),
-    );
-    args.push("--security-opt=no-new-privileges".to_owned());
-    if !spec.writable_root {
-        args.push("--read-only".to_owned());
-    }
-    args.push("--tmpfs=/tmp".to_owned());
+    args.extend(network(spec));
+    args.extend(confinement(spec));
     args.push(format!("--pids-limit={CONTAINER_PIDS}"));
     args.push(format!("--env=PORT={}", spec.container_port));
     // A name alone: the value comes from the unit's environment, so it is
@@ -342,8 +361,133 @@ fn run_args(spec: &ContainerUnitSpec, places: &Places) -> Vec<String> {
             .iter()
             .map(|name| format!("--env={name}")),
     );
-    args.push(spec.image.as_str().to_owned());
+    args.push(image.as_str().to_owned());
     args
+}
+
+/// The `podman pod create` arguments of one instance of a Compose app.
+fn pod_args(
+    spec: &ContainerUnitSpec,
+    services: &Services<PinnedImage>,
+    places: &Places,
+) -> Vec<String> {
+    let pod = container_name(&spec.app, spec.port);
+    let pid_file = places.run.join(format!("{}.pid", spec.port));
+    let mut args = vec![
+        "pod".to_owned(),
+        "create".to_owned(),
+        format!("--name={pod}"),
+        // Named after the pod, so a build does not take it for one of its
+        // leftovers. No service name can make this one.
+        format!("--infra-name={pod}_infra"),
+        format!("--infra-conmon-pidfile={}", pid_file.display()),
+    ];
+    args.extend(network(spec));
+    args.extend(
+        services
+            .as_slice()
+            .iter()
+            .map(|service| format!("--add-host={}:127.0.0.1", service.name.as_str())),
+    );
+    args
+}
+
+/// The `podman create` arguments of one service in the pod.
+///
+/// The containers stay in the unit's own cgroup, which holds the limits:
+/// with a cgroup each, restarts fail on some systems (ADR 0046).
+fn service_args(spec: &ContainerUnitSpec, service: &Service<PinnedImage>) -> Vec<String> {
+    let pod = container_name(&spec.app, spec.port);
+    let mut args = vec![
+        "create".to_owned(),
+        format!("--pod={pod}"),
+        format!("--name={pod}-{}", service.name.as_str()),
+        format!("--label=io.rakitra.release={}", spec.release),
+        "--init".to_owned(),
+        "--pull=never".to_owned(),
+        "--cgroups=disabled".to_owned(),
+        "--restart=on-failure".to_owned(),
+        "--log-driver=journald".to_owned(),
+    ];
+    args.extend(confinement(spec));
+    // A volume the image declares and the file does not name is gone with
+    // the container, not left behind without a name.
+    args.push("--image-volume=tmpfs".to_owned());
+    args.extend(service.volumes.iter().map(|mount| {
+        let mode = if mount.read_only { ":ro" } else { "" };
+        format!(
+            "--volume={}:{}{mode}",
+            mount.volume.as_str(),
+            mount.path.as_str()
+        )
+    }));
+    args.extend(service.env.iter().map(|var| match &var.value {
+        Some(value) => format!("--env={}={}", var.name, value.as_str()),
+        None if var.name.as_str() == "PORT" => format!("--env=PORT={}", spec.container_port),
+        None => format!("--env={}", var.name),
+    }));
+    args.push(service.image.as_str().to_owned());
+    args.extend(service.command.iter().map(|arg| arg.as_str().to_owned()));
+    args
+}
+
+/// The lines of a unit that start and stop an instance.
+struct Commands {
+    before: String,
+    start: String,
+    stop: String,
+    remove: String,
+    /// What the unit does when the kernel kills one of its processes.
+    oom: &'static str,
+    start_seconds: u32,
+}
+
+/// The commands of the instance `spec` describes.
+fn commands(spec: &ContainerUnitSpec, places: &Places) -> Commands {
+    let name = container_name(&spec.app, spec.port);
+    // Every argument is quoted, so none can become two, or a specifier.
+    let podman = |args: Vec<String>| {
+        places
+            .podman_options()
+            .into_iter()
+            .chain(args)
+            .fold(PODMAN.to_owned(), |mut line, word| {
+                line.push(' ');
+                line.push_str(&exec_word(&word));
+                line
+            })
+    };
+    let words = |words: &[&str]| podman(words.iter().map(|word| (*word).to_owned()).collect());
+    match &spec.run {
+        ContainerRun::Image(image) => Commands {
+            before: String::new(),
+            start: podman(run_args(spec, image, places)),
+            stop: words(&["stop", "--ignore", "--time=10", &name]),
+            remove: words(&["rm", "--ignore", "--force", &name]),
+            oom: "",
+            start_seconds: 60,
+        },
+        ContainerRun::Services(services) => {
+            let remove = words(&["pod", "rm", "--ignore", "--force", &name]);
+            // A pod left behind, by a crash of the server, is removed first.
+            let mut before = format!("ExecStartPre=-{remove}\n");
+            let create = podman(pod_args(spec, services, places));
+            let _ = writeln!(before, "ExecStartPre={create}");
+            for service in services.as_slice() {
+                let create = podman(service_args(spec, service));
+                let _ = writeln!(before, "ExecStartPre={create}");
+            }
+            Commands {
+                before,
+                start: words(&["pod", "start", &name]),
+                stop: words(&["pod", "stop", "--ignore", "--time=10", &name]),
+                remove,
+                // Podman restarts the one service that was killed.
+                oom: "OOMPolicy=continue\n",
+                start_seconds: 120,
+            }
+        }
+    }
 }
 
 /// The text of the unit of one instance.
@@ -356,30 +500,14 @@ pub(crate) fn render_instance(spec: &ContainerUnitSpec, places: &Places, version
     let base = places.base.display();
     let pid_file = places.run.join(format!("{port}.pid"));
     let pid_file = pid_file.display();
-    let name = container_name(app, port);
-    // Every argument is quoted, so none can become two, or a specifier.
-    let command = |args: Vec<String>| {
-        places
-            .podman_options()
-            .into_iter()
-            .chain(args)
-            .fold(PODMAN.to_owned(), |mut line, word| {
-                line.push(' ');
-                line.push_str(&exec_word(&word));
-                line
-            })
-    };
-    let start = command(run_args(spec, places));
-    let stop = command(
-        ["stop", "--ignore", "--time=10", &name]
-            .map(str::to_owned)
-            .to_vec(),
-    );
-    let remove = command(
-        ["rm", "--ignore", "--force", &name]
-            .map(str::to_owned)
-            .to_vec(),
-    );
+    let Commands {
+        before,
+        start,
+        stop,
+        remove,
+        oom,
+        start_seconds,
+    } = commands(spec, places);
     let mut limits = String::new();
     if let Some(memory) = spec.memory {
         let _ = writeln!(limits, "MemoryMax={}", memory.bytes());
@@ -405,10 +533,12 @@ pub(crate) fn render_instance(spec: &ContainerUnitSpec, places: &Places, version
          Environment={runtime}\n\
          EnvironmentFile={ENV_DIR}/{app}.env\n\
          WorkingDirectory={base}\n\
+         {before}\
          ExecStart={start}\n\
          ExecStop={stop}\n\
          ExecStopPost={remove}\n\
-         TimeoutStartSec=60\n\
+         {oom}\
+         TimeoutStartSec={start_seconds}\n\
          TimeoutStopSec=30\n\
          Restart=on-failure\n\
          RestartSec=2\n\
@@ -590,21 +720,32 @@ fn is_image_id(text: &str) -> bool {
     hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The IDs of the images to remove, from lines of "ID digest". An image with
-/// several names has several lines: it stays if any of its digests is kept.
-/// Fails on a line that is neither, so nothing is removed on output this
+/// The repositories of the image that holds a pod together. Podman builds or
+/// downloads it itself, so no release ever names it.
+const PAUSE_REPOSITORIES: [&str; 3] = [
+    "localhost/podman-pause",
+    "k8s.gcr.io/pause",
+    "registry.k8s.io/pause",
+];
+
+/// The IDs of the images to remove, from lines of "ID digest repository". An
+/// image with several names has several lines: it stays if any of its digests
+/// is kept, or if it holds pods together. Fails on a line that is neither, so nothing is removed on output this
 /// module does not understand.
 fn unwanted(lines: &[String], keep: &[ImageDigest]) -> Result<Vec<String>, Failure> {
     let mut images: BTreeMap<&str, bool> = BTreeMap::new();
     for line in lines {
         let mut words = line.split_whitespace();
-        let (Some(id), Some(digest), None) = (words.next(), words.next(), words.next()) else {
+        let (Some(id), Some(digest), Some(repository), None) =
+            (words.next(), words.next(), words.next(), words.next())
+        else {
             return Err(unreadable());
         };
         if !is_image_id(id) {
             return Err(unreadable());
         }
-        let kept = keep.iter().any(|kept| kept.to_string() == digest);
+        let kept = keep.iter().any(|kept| kept.to_string() == digest)
+            || PAUSE_REPOSITORIES.contains(&repository);
         *images.entry(id).or_insert(false) |= kept;
     }
     Ok(images
@@ -642,7 +783,7 @@ pub(crate) async fn remove_images<R: Runner>(
                 "--all",
                 "--no-trunc",
                 "--format",
-                "{{.Id}} {{.Digest}}",
+                "{{.Id}} {{.Digest}} {{.Repository}}",
             ],
             "podman images",
         )
@@ -926,7 +1067,9 @@ mod tests {
         let (kept, old, stubborn) = (id('a'), id('b'), id('c'));
         fixture.runner().print_next(
             " images --all ",
-            format!("{kept} {OTHER}\n{kept} {DIGEST}\n{old} {OTHER}\n{stubborn} <none>\n"),
+            format!(
+                "{kept} {OTHER} a\n{kept} {DIGEST} b\n{old} {OTHER} a\n{stubborn} <none> <none>\n"
+            ),
         );
 
         assert_eq!(fixture.ask(remove_request()).await, HelperResponse::Done);
@@ -946,7 +1089,7 @@ mod tests {
         let (first, second) = (id('a'), id('b'));
         fixture.runner().print_next(
             " images --all ",
-            format!("{first} {OTHER}\n{second} {OTHER}\n"),
+            format!("{first} {OTHER} a\n{second} {OTHER} a\n"),
         );
         fixture.runner().fail_next(" rmi ", Some(2));
 
@@ -960,12 +1103,12 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_is_removed_on_a_listing_that_is_not_understood() {
-        for bad in ["--all x\n", "abc def\n", "one\n"] {
+        for bad in ["--all x y\n", "abc def ghi\n", "one\n", "two words\n"] {
             let fixture = ready();
             store_something(&fixture);
             fixture
                 .runner()
-                .print_next(" images --all ", format!("{} {OTHER}\n{bad}", id('a')));
+                .print_next(" images --all ", format!("{} {OTHER} a\n{bad}", id('a')));
 
             assert_eq!(
                 fixture.ask(remove_request()).await,
@@ -989,7 +1132,7 @@ mod tests {
             app: app(),
             port: crate::system::tests::port(),
             release: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
-            image: format!("docker.io/library/nginx@{DIGEST}").parse().unwrap(),
+            run: ContainerRun::Image(format!("docker.io/library/nginx@{DIGEST}").parse().unwrap()),
             container_port: "80".parse().unwrap(),
             memory: Some("128M".parse().unwrap()),
             cpu: None,
@@ -1052,6 +1195,93 @@ mod tests {
         let start = line(&text, "ExecStart=");
         assert!(start.contains(r#""--cap-drop=all" "--cap-add=NET_BIND_SERVICE""#));
         assert!(!start.contains("--read-only"));
+    }
+
+    fn pod_spec() -> ContainerUnitSpec {
+        let services = serde_json::json!([
+            {
+                "name": "db",
+                "image": format!("docker.io/library/postgres@{DIGEST}"),
+                "command": [],
+                "env": [{"name": "POSTGRES_PASSWORD", "value": null}],
+                "volumes": [{"volume": "data", "path": "/data", "read_only": false}],
+            },
+            {
+                "name": "web",
+                "image": format!("localhost/rakitra/web/web@{DIGEST}"),
+                "command": ["serve", "a b"],
+                "env": [
+                    {"name": "PORT", "value": null},
+                    {"name": "GREETING", "value": "50% off $HOME"},
+                ],
+                "volumes": [{"volume": "data", "path": "/seen", "read_only": true}],
+            },
+        ]);
+        ContainerUnitSpec {
+            run: ContainerRun::Services(serde_json::from_value(services).unwrap()),
+            env: rakitra_ipc::helper::ContainerEnv::default(),
+            ..unit_spec()
+        }
+    }
+
+    #[test]
+    fn a_compose_app_runs_its_services_in_one_pod() {
+        let places = Places {
+            base: PathBuf::from("/b"),
+            run: PathBuf::from("/r"),
+        };
+
+        let text = render_instance(&pod_spec(), &places, 255);
+
+        let before: Vec<_> = text
+            .lines()
+            .filter(|line| line.starts_with("ExecStartPre="))
+            .collect();
+        assert_eq!(before.len(), 4);
+        assert!(before[0].starts_with("ExecStartPre=-"));
+        for word in [
+            r#""--infra-name=rakitra-web-20001_infra""#,
+            r#""--publish=127.0.0.1:20001:80""#,
+            r#""--network=slirp4netns:allow_host_loopback=false""#,
+            r#""--add-host=db:127.0.0.1""#,
+            r#""--add-host=web:127.0.0.1""#,
+        ] {
+            assert!(before[1].contains(word), "{word}: {}", before[1]);
+        }
+        for service in &before[2..] {
+            for word in [
+                r#""--cgroups=disabled""#,
+                r#""--cap-drop=all""#,
+                r#""--security-opt=no-new-privileges""#,
+                r#""--read-only""#,
+                r#""--image-volume=tmpfs""#,
+            ] {
+                assert!(service.contains(word), "{word}: {service}");
+            }
+            assert!(!service.contains("--publish"));
+        }
+        assert!(before[2].contains(r#""--volume=data:/data""#));
+        assert!(before[2].contains(r#""--env=POSTGRES_PASSWORD""#));
+        assert!(before[3].contains(r#""--volume=data:/seen:ro""#));
+        assert!(before[3].contains(r#""--env=PORT=80""#));
+        // Neither a specifier nor a variable is left to systemd.
+        assert!(before[3].contains(r#""--env=GREETING=50%% off $$HOME""#));
+        assert!(before[3].ends_with(r#" "serve" "a b""#));
+        assert!(line(&text, "ExecStart=").ends_with(r#""pod" "start" "rakitra-web-20001""#));
+        assert_eq!(line(&text, "OOMPolicy="), "OOMPolicy=continue");
+        assert_eq!(line(&text, "TimeoutStartSec="), "TimeoutStartSec=120");
+    }
+
+    #[test]
+    fn the_image_of_a_pod_itself_is_never_removed() {
+        let lines: Vec<String> = [
+            format!("{} {OTHER} localhost/podman-pause", id('a')),
+            format!("{} {OTHER} k8s.gcr.io/pause", id('b')),
+            format!("{} {OTHER} docker.io/library/nginx", id('c')),
+        ]
+        .into();
+
+        assert_eq!(unwanted(&lines, &[]).unwrap(), [id('c')]);
     }
 
     #[tokio::test]

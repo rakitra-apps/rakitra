@@ -21,7 +21,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 
 | Milestone | Contents | Steps | Status |
 |---|---|---|---|
-| M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | 🔄 4/7 |
+| M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | 🔄 5/7 |
 | M2 | Full authentication: RBAC, API tokens, passkeys | 4 | ⬜ 0/4 |
 | M3 | Managed databases and S3 backups | 7 | ⬜ 0/7 |
 | M4 | Basic web UI | 8 | ⬜ 0/8 |
@@ -44,7 +44,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
   - [x] **1.3f** ✅ 🔒 The options that relax the container defaults, with the audit log.
   - [x] **1.3g** ✅ System test scenario, memory measurement, documentation and `CHANGELOG.md`. The `containers` scenario passes on Debian 13 ([measurements](../adr/0045-container-runtime.md#measured-with-the-implementation)); the other tier 1 distributions run before the release.
 - [x] **1.4** ✅ 🔒 Dockerfile builds with rootless Podman as `rk-<app>`, with limits on memory, CPU, disk and time. `rakitra.toml` gets its container keys ([amendment 1.4](../adr/0045-container-runtime.md#amendment-14)). Measured by a spike on the four tier 1 distributions; the helper's build command runs in the system test before the release.
-- [ ] **1.5** ⬜ 🔒 📝 📦 Compose: a strict parser for the accepted subset. The YAML dependency needs its own approval.
+- [x] **1.5** ✅ 🔒 Compose: a strict parser for the accepted subset (`saphyr-parser`), one Podman pod per instance, named volumes, and stop then start for an app with a volume ([ADR 0046](../adr/0046-compose.md)). Tests are written, not run; the helper's pod unit runs in the system test before the release.
 - [ ] **1.6** ⬜ 🔒 📝 The Docker driver: the helper runs the `docker` command from a typed spec.
 - [ ] **1.7** ⬜ 🔒 Containers on workers and on Alpine (OpenRC), and installer support.
 

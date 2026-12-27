@@ -486,6 +486,7 @@ impl Database {
                 let capabilities = container.map_or_else(String::new, |container| {
                     workload::capability_list(&container.options.capabilities)
                 });
+                let compose = container.is_some_and(|container| container.compose);
                 let row = params![
                     id,
                     environment,
@@ -498,7 +499,8 @@ impl Database {
                     image,
                     port,
                     writable_root,
-                    capabilities
+                    capabilities,
+                    compose
                 ];
                 tx.execute(sql::INSERT_APP, row)?;
                 let target = target(name, &app.id);

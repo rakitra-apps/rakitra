@@ -269,6 +269,15 @@ fn release_info(release: &Release, live: bool) -> ReleaseInfo {
             }
         }
         ReleaseRun::Image(image) => (ProgramPlace::Image, image.to_string(), Vec::new()),
+        // A Compose app: one "name=image" for each service.
+        ReleaseRun::Services(services) => {
+            let images = services
+                .as_slice()
+                .iter()
+                .map(|service| format!("{}={}", service.name.as_str(), service.image))
+                .collect();
+            (ProgramPlace::Image, "compose".to_owned(), images)
+        }
     };
     ReleaseInfo {
         id: release.id.to_string(),

@@ -1703,6 +1703,7 @@ async fn container_app(f: &Fixture) -> App {
         runtime: AppRuntime::Container(Container {
             engine: ContainerEngine::Podman,
             image: Some(image("docker.io/library/nginx:1.27")),
+            compose: false,
             port: 80_u16.try_into().unwrap(),
             options: ContainerOptions::default(),
         }),
@@ -1771,6 +1772,7 @@ async fn a_container_app_without_an_image_is_built_from_its_source() {
         runtime: AppRuntime::Container(Container {
             engine: ContainerEngine::Podman,
             image: None,
+            compose: false,
             port: 80_u16.try_into().unwrap(),
             options: ContainerOptions::default(),
         }),

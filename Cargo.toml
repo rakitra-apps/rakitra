@@ -89,6 +89,9 @@ instant-acme = { version = "0.8.6", default-features = false, features = ["aws-l
 http-body-util = { version = "0.1.5", default-features = false }
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# The YAML tokenizer of the Compose reader in rakitra-build (ADR 0046, approved by the owner
+# 2026-12-27): events only, so anchors, aliases and tags are seen and refused.
+saphyr-parser = { version = "0.0.11", default-features = false }
 # syn 2 and syn 3 must not both be in the graph (deny.toml bans duplicate
 # versions), and serde_derive still needs syn 2. Until it moves to syn 3,
 # thiserror is held at 2.0.18 here and tokio-macros at 2.7.1 in Cargo.lock;

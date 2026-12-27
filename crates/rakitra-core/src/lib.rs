@@ -8,6 +8,7 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
 mod command;
+mod compose;
 mod domain;
 mod env;
 pub mod failpoint;
@@ -26,6 +27,11 @@ mod text;
 mod webhook;
 
 pub use command::{CommandArg, MAX_COMMAND_ARG_LEN, ParseCommandArgError};
+pub use compose::{
+    MAX_MOUNTS, MAX_SERVICE_ARGS, MAX_SERVICE_VARS, MAX_SERVICES, Mount, MountPath,
+    ParseMountPathError, ParsePlainValueError, ParseServiceNameError, ParseVolumeNameError,
+    PlainValue, Service, ServiceName, ServiceVar, Services, ServicesError, VolumeName,
+};
 pub use domain::{DomainHost, ParseDomainHostError};
 pub use env::{EnvVarName, ParseEnvVarNameError};
 pub use git::{

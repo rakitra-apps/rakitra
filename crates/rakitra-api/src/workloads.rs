@@ -147,6 +147,9 @@ pub struct AppContainer {
     /// whose image is built from its source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// Whether it runs the services of the Compose file of its source.
+    #[serde(default)]
+    pub compose: bool,
     /// The port the app listens on inside the container.
     pub port: u16,
     /// Whether its root filesystem may be written to.
@@ -240,6 +243,10 @@ pub struct NewContainer {
     /// one, the image is built from the app's upload or Git source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// Runs the services of the Compose file of the app's upload or Git
+    /// source in one pod. It takes no `image`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compose: bool,
     /// The port the app listens on inside the container, from 1 to 65535.
     #[schema(minimum = 1)]
     pub port: u16,
@@ -772,7 +779,10 @@ mod tests {
             )
         );
         let (names, required) = properties("NewContainer");
-        assert_eq!((names, required), (set(&["image", "port"]), set(&["port"])));
+        assert_eq!(
+            (names, required),
+            (set(&["compose", "image", "port"]), set(&["port"]))
+        );
     }
 
     #[test]

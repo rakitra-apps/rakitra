@@ -1,4 +1,4 @@
-use rakitra_ipc::helper::{HelperRequest, HelperResponse};
+use rakitra_ipc::helper::{HelperRequest, HelperResponse, ImageBuild};
 
 use super::*;
 use crate::system::tests::{Fixture, app, user_line};
@@ -34,7 +34,19 @@ fn request(deployment: DeploymentId) -> HelperRequest {
     HelperRequest::BuildImage {
         app: app(),
         deployment,
-        dockerfile: "docker/Dockerfile".parse().unwrap(),
+        build: ImageBuild {
+            dockerfile: "docker/Dockerfile".parse().unwrap(),
+            context: None,
+            service: None,
+        },
+    }
+}
+
+fn plain() -> ImageBuild {
+    ImageBuild {
+        dockerfile: "Dockerfile".parse().unwrap(),
+        context: None,
+        service: None,
     }
 }
 
@@ -48,6 +60,31 @@ fn build_line(fixture: &Fixture) -> String {
         .into_iter()
         .find(|line| line.contains(" build --layers=false "))
         .unwrap()
+}
+
+#[tokio::test]
+async fn a_service_is_built_from_its_context_under_its_own_name() {
+    let (fixture, deployment) = ready("5.4.2");
+
+    fixture
+        .ask(HelperRequest::BuildImage {
+            app: app(),
+            deployment,
+            build: ImageBuild {
+                dockerfile: "api/Dockerfile".parse().unwrap(),
+                context: Some("api".parse().unwrap()),
+                service: Some("api".parse().unwrap()),
+            },
+        })
+        .await;
+
+    let line = build_line(&fixture);
+    let tag = format!("--tag localhost/rakitra/web/api:{deployment} ");
+    assert!(line.contains(&tag), "{line}");
+    assert!(
+        line.ends_with(&format!("/sources/{deployment}/api")),
+        "{line}"
+    );
 }
 
 #[tokio::test]
@@ -142,15 +179,9 @@ async fn a_full_disk_builds_nothing() {
         ..DISK_LIMITS
     };
 
-    let failure = run_within(
-        &fixture.system,
-        &app(),
-        deployment,
-        &"Dockerfile".parse().unwrap(),
-        limits,
-    )
-    .await
-    .unwrap_err();
+    let failure = run_within(&fixture.system, &app(), deployment, &plain(), limits)
+        .await
+        .unwrap_err();
 
     assert_eq!(failure.reason, HelperFailure::DiskFull);
     assert!(!fixture.ran().iter().any(|line| line.contains(" build ")));
@@ -168,10 +199,10 @@ async fn a_build_is_stopped_once_the_storage_is_too_big() {
         free: 0,
         ..DISK_LIMITS
     };
-    let dockerfile = "Dockerfile".parse().unwrap();
+    let request = plain();
 
     let app = app();
-    let build = run_within(&fixture.system, &app, deployment, &dockerfile, limits);
+    let build = run_within(&fixture.system, &app, deployment, &request, limits);
     let fill = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
         std::fs::write(&storage, vec![1_u8; 2 << 20]).unwrap();

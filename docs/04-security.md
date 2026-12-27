@@ -224,6 +224,8 @@ Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md)). **A container a
 
 An image built from a Dockerfile runs the `RUN` steps of the app's own source as `rk-<app>`, in the same sandbox, with the internet and without the host's loopback. The app's environment variables are never passed to the build.
 
+A Compose file is read by Rakitra, never by a Compose tool, and only a small subset is accepted: no host paths, no published ports, no privileges ([ADR 0046](adr/0046-compose.md)). The services of an app share a network. A value written in the file ends up in a unit file that local users can read, so secrets belong in the app's env vars.
+
 By default a container has no capabilities and a read-only root filesystem. An app may turn the read-only root off or ask for a capability from a fixed list, and both are recorded in the audit log.
 
 ## Supply chain

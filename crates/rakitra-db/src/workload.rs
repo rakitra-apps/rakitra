@@ -161,7 +161,7 @@ pub(crate) type EnvironmentRow = (String, String, String, i64);
 
 /// The columns of `SELECT id, environment_id, server_id, name,
 /// memory_bytes, cpu_percent, created_at, runtime, image, container_port,
-/// writable_root, capabilities FROM apps`.
+/// writable_root, capabilities, compose FROM apps`.
 pub(crate) type AppRow = (
     String,
     String,
@@ -175,6 +175,7 @@ pub(crate) type AppRow = (
     Option<i64>,
     bool,
     String,
+    bool,
 );
 
 /// The columns of an [`AppRow`] followed by the project's id and name and
@@ -192,6 +193,7 @@ pub(crate) type AppListingRow = (
     Option<i64>,
     bool,
     String,
+    bool,
     String,
     String,
     String,
@@ -262,6 +264,7 @@ pub(crate) fn app(
         container_port,
         writable_root,
         capabilities,
+        compose,
     ): AppRow,
 ) -> Result<App, DbError> {
     let memory = memory
@@ -293,6 +296,7 @@ pub(crate) fn app(
             container_port,
             writable_root,
             &capabilities,
+            compose,
         )?,
         created_at_unix_ms: created,
     })
@@ -305,20 +309,25 @@ fn app_runtime(
     port: Option<i64>,
     writable_root: bool,
     capabilities: &str,
+    compose: bool,
 ) -> Result<AppRuntime, DbError> {
     let corrupt = || DbError::Corrupt {
         what: "app runtime",
     };
     if runtime == "native" {
-        return match (image, port, writable_root, capabilities) {
-            (None, None, false, "") => Ok(AppRuntime::Native),
+        return match (image, port, writable_root, capabilities, compose) {
+            (None, None, false, "", false) => Ok(AppRuntime::Native),
             _ => Err(corrupt()),
         };
     }
     let Some(port) = port else {
         return Err(corrupt());
     };
+    if compose && image.is_some() {
+        return Err(corrupt());
+    }
     Ok(AppRuntime::Container(Container {
+        compose,
         engine: parse(runtime, "app runtime")?,
         image: image
             .as_deref()
@@ -379,6 +388,7 @@ pub(crate) fn app_listing(
         container_port,
         writable_root,
         capabilities,
+        compose,
         project_id,
         project_name,
         environment_name,
@@ -398,6 +408,7 @@ pub(crate) fn app_listing(
             container_port,
             writable_root,
             capabilities,
+            compose,
         ))?,
         project_id: parse(&project_id, "project id")?,
         project_name: parse(&project_name, "project name")?,

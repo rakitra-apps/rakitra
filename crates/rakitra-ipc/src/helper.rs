@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use rakitra_core::{
     AppName, AppPort, Capability, CommandArg, ContainerPort, CpuQuota, DeploymentId, EnvVarName,
     ImageDigest, ImageRef, LogCursor, LogLines, MemorySize, PinnedImage, ReleaseId, ReleasePath,
+    ServiceName, Services,
 };
 use serde::{Deserialize, Serialize};
 
@@ -239,8 +240,8 @@ pub enum HelperRequest {
         app: AppName,
         /// The deployment whose source is built.
         deployment: DeploymentId,
-        /// The Dockerfile, a path inside the source.
-        dockerfile: ReleasePath,
+        /// What to build from it.
+        build: ImageBuild,
     },
     /// Removes the images of a container app, except those with one of the
     /// digests to keep. Read the answer with [`image_answer_limits`].
@@ -488,6 +489,30 @@ pub struct UnitSpec {
     pub cpu: Option<CpuQuota>,
 }
 
+/// One image built from a deployment's source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageBuild {
+    /// The Dockerfile, a path from the top of the source.
+    pub dockerfile: ReleasePath,
+    /// The directory the build sees, or the whole source.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub context: Option<ReleasePath>,
+    /// The service of a Compose app it is for, which names the image.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub service: Option<ServiceName>,
+}
+
+/// The containers of one instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerRun {
+    /// One container of this image.
+    Image(PinnedImage),
+    /// The services of a Compose app, in one pod (ADR 0046).
+    Services(Services<PinnedImage>),
+}
+
 /// What one instance of a container app runs.
 ///
 /// Everything else, such as the user, the sandbox, the mounts, the network
@@ -501,8 +526,8 @@ pub struct ContainerUnitSpec {
     pub port: AppPort,
     /// The release it runs.
     pub release: ReleaseId,
-    /// The image it runs, by digest.
-    pub image: PinnedImage,
+    /// What runs, by digest.
+    pub run: ContainerRun,
     /// The port the process listens on inside the container.
     pub container_port: ContainerPort,
     /// The memory limit, or none of its own.
@@ -511,7 +536,8 @@ pub struct ContainerUnitSpec {
     /// The CPU limit, or none of its own.
     #[serde(deserialize_with = "Option::deserialize")]
     pub cpu: Option<CpuQuota>,
-    /// The variables of the app's env file the container gets.
+    /// The variables of the app's env file the container gets. Empty for
+    /// services, which each name their own.
     pub env: ContainerEnv,
     /// Whether the root filesystem can be written to.
     pub writable_root: bool,

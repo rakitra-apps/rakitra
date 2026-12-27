@@ -133,6 +133,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 27,
         sql: include_str!("../migrations/0027_built_containers.sql"),
     },
+    Migration {
+        version: 28,
+        sql: include_str!("../migrations/0028_compose_apps.sql"),
+    },
 ];
 
 /// The migrations that rebuild a table other tables point at. SQLite cannot
@@ -382,6 +386,7 @@ mod tests {
                 "certificate_attempts",
                 "certificates",
                 "cleanup_ports",
+                "compose_releases",
                 "credentials",
                 "deployments",
                 "dns_providers",

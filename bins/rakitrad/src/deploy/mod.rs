@@ -23,12 +23,12 @@ use rakitra_core::{
 use rakitra_crypto::Keyring;
 use rakitra_db::{
     Actor, App, AppCleanup, Database, DbError, Deployment, DeploymentFailure, DeploymentKind,
-    DeploymentState, Failed, InstanceRole, ServerRole, SiteLive, StartCommand, StartProgram,
-    WentLive,
+    DeploymentState, Failed, InstanceRole, ReleaseRun, ServerRole, SiteLive, StartCommand,
+    StartProgram, WentLive,
 };
 use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, ContainerUnitSpec, FetchSpec, GitAuth,
-    HelperFailure, ImageKeep, Program, SiteKeep, UnitSpec,
+    HelperFailure, ImageBuild, ImageKeep, Program, SiteKeep, UnitSpec,
 };
 use rakitra_runtime::{
     AppLog, InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError,
@@ -170,6 +170,14 @@ impl Driver {
         }
     }
 
+    async fn stop(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.stop(app, port).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.stop(app, port).await,
+        }
+    }
+
     async fn remove_instance(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
         match self {
             Self::Native(driver) => driver.remove_instance(app, port).await,
@@ -202,12 +210,12 @@ impl Driver {
         &self,
         app: &AppName,
         deployment: DeploymentId,
-        dockerfile: &ReleasePath,
+        build: &ImageBuild,
     ) -> Result<ImageDigest, RuntimeError> {
         match self {
-            Self::Native(driver) => driver.build_image(app, deployment, dockerfile).await,
+            Self::Native(driver) => driver.build_image(app, deployment, build).await,
             #[cfg(test)]
-            Self::Fake(driver) => driver.build_image(app, deployment, dockerfile).await,
+            Self::Fake(driver) => driver.build_image(app, deployment, build).await,
         }
     }
 
@@ -738,8 +746,14 @@ impl Deployer {
             .map_err(|e| build_failed("reading the app's server", &e))?;
         // A container app is built into an image, or pulled: either way the
         // image is the release.
-        if app.runtime.container().is_some() && deployment.kind != DeploymentKind::Image {
-            return self.build_image_release(&seat, &app, deployment).await;
+        if let Some(container) = app.runtime.container()
+            && deployment.kind != DeploymentKind::Image
+        {
+            return if container.compose {
+                self.build_services_release(&seat, &app, deployment).await
+            } else {
+                self.build_image_release(&seat, &app, deployment).await
+            };
         }
         let built = match deployment.kind {
             DeploymentKind::Git => match self.fetch_source(&seat, &app, deployment.id).await {
@@ -1032,6 +1046,18 @@ impl Deployer {
         let published = self
             .write_release_unit(&seat, &app, next.port, &release, names)
             .await?;
+        // Two instances must not write one volume at once: the live one stops
+        // first, and `resume_live` starts it again if this deployment fails.
+        if matches!(&release.run, ReleaseRun::Services(services) if services.has_volumes())
+            && let Some(live) = self
+                .live_port(app.id)
+                .await
+                .map_err(|e| start_failed("reading the instances", &e))?
+        {
+            seat.stop(&app.name, live)
+                .await
+                .map_err(|e| helper_failed("stopping the running instance", &e))?;
+        }
         seat.start(&app.name, next.port)
             .await
             .map_err(|e| helper_failed("starting the instance", &e))?;
@@ -1209,6 +1235,7 @@ impl Deployer {
         if let Some(next) = failed.next {
             self.remove_instance(&app.name, next.port).await;
         }
+        self.resume_live(&app).await;
         let pruned: Vec<ReleaseId> = failed.pruned.into_iter().collect();
         self.remove_releases(&app.name, pruned.clone()).await;
         self.remove_sites(&pruned).await;
@@ -1231,6 +1258,39 @@ impl Deployer {
         if let Some(next) = next {
             self.remove_instance(&app.name, next.port).await;
         }
+        self.resume_live(&app).await;
+    }
+
+    /// The port of the app's live instance, if it has one.
+    async fn live_port(&self, app: AppId) -> Result<Option<AppPort>, DbError> {
+        let instances = self.database.instances().await?;
+        Ok(instances
+            .into_iter()
+            .find(|i| i.app_id == app && i.role == InstanceRole::Live)
+            .map(|i| i.port))
+    }
+
+    /// Starts a Compose app's live instance again, which a failed deployment
+    /// may have stopped. Starting one that runs changes nothing.
+    async fn resume_live(&self, app: &App) {
+        if !app
+            .runtime
+            .container()
+            .is_some_and(|container| container.compose)
+        {
+            return;
+        }
+        match self.live_port(app.id).await {
+            Ok(Some(port)) => log_failure(
+                &format!("starting {}'s running instance again", app.name),
+                self.seat_named(&app.name)
+                    .await
+                    .start(&app.name, port)
+                    .await,
+            ),
+            Ok(None) => true,
+            Err(error) => log_failure("reading the instances", Err::<(), _>(error)),
+        };
     }
 
     /// Removes an instance's unit through the helper, logging a failure;

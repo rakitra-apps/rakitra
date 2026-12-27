@@ -90,8 +90,9 @@ Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md), [work plan](road
 
 - **Rootless Podman** is recommended: no daemon and no root socket. Every instance is a systemd unit of its own that runs as the app's user, with ports published on `127.0.0.1` only. Networking uses `slirp4netns` where it exists and `pasta` otherwise. The server needs the packages `podman`, `uidmap`, `slirp4netns` and `catatonit`.
 - **Docker** is supported through the `docker` command, which the helper runs with fixed arguments from a typed spec. Because access to the Docker socket is equivalent to root, `rakitrad` is **not** added to the `docker` group.
-- Supported: images from a registry, Dockerfile and a safe subset of Docker Compose (`image`, `build`, `environment`, named volumes, `depends_on`, one public service; other keys are refused). Images are always built with rootless Podman, also on a server that runs apps with Docker.
+- Supported: images from a registry, Dockerfile and a safe subset of Docker Compose (`image`, `build`, `command`, `environment`, named volumes, `depends_on`, one public port; other keys are refused). Images are always built with rootless Podman, also on a server that runs apps with Docker.
 - A container app without an image is built from its Dockerfile as `rk-<app>`, with 1 GiB of memory, 30 minutes and at most 5 GiB of container storage ([amendment 1.4](adr/0045-container-runtime.md#amendment-14)).
+- A Compose app runs all its services in one pod that systemd runs as one unit. Services reach each other by name over the pod's loopback, named volumes are kept until the app is deleted, and an app with a volume is stopped before its next version starts ([ADR 0046](adr/0046-compose.md)).
 
 ## Hybrid
 

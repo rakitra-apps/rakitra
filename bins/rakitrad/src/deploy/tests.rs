@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use rakitra_core::{AppId, LogCursor, LogLines, ReleaseId};
 use rakitra_db::{Actor, App, Database, DeploymentKind, NewApp, Release, ServerRole, StartCommand};
-use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, SiteKeep};
+use rakitra_ipc::helper::{BuildSpec, ContainerRun, FetchSpec, HelperFailure, SiteKeep};
 use rakitra_runtime::{AppLog, InstanceStatus, RuntimeError, StatusError};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -136,9 +136,9 @@ impl RuntimeDriver for FakeDriver {
         &self,
         app: &AppName,
         _deployment: DeploymentId,
-        dockerfile: &ReleasePath,
+        build: &ImageBuild,
     ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send {
-        let answer = self.record("build-image", &format!("{app} {dockerfile}"));
+        let answer = self.record("build-image", &format!("{app} {}", build.dockerfile));
         let digest = digest_of(self.pulled.lock().unwrap().unwrap_or('a'));
         async move { answer.await.map(|()| digest) }
     }
@@ -153,12 +153,23 @@ impl RuntimeDriver for FakeDriver {
             .iter()
             .map(ToString::to_string)
             .collect();
+        let runs = match &spec.run {
+            ContainerRun::Image(image) => image.to_string(),
+            ContainerRun::Services(services) => {
+                let services: Vec<_> = services
+                    .as_slice()
+                    .iter()
+                    .map(|service| format!("{}={}", service.name.as_str(), service.image))
+                    .collect();
+                services.join(";")
+            }
+        };
         let detail = format!(
             "{} {} {} {} {} {}",
             spec.app,
             spec.port.get(),
             spec.release,
-            spec.image,
+            runs,
             spec.container_port,
             env.join(",")
         );
@@ -2660,6 +2671,7 @@ fn command_of(release: &rakitra_db::Release) -> &StartCommand {
     match &release.run {
         rakitra_db::ReleaseRun::Program(command) => command,
         rakitra_db::ReleaseRun::Image(image) => panic!("an image, not a program: {image}"),
+        rakitra_db::ReleaseRun::Services(_) => panic!("services, not a program"),
     }
 }
 
@@ -2679,6 +2691,7 @@ impl Fixture {
             runtime: rakitra_core::AppRuntime::Container(rakitra_core::Container {
                 engine: rakitra_core::ContainerEngine::Podman,
                 image: Some(NGINX.parse().unwrap()),
+                compose: false,
                 port: "80".parse().unwrap(),
                 options: rakitra_core::ContainerOptions::default(),
             }),
@@ -2793,6 +2806,7 @@ async fn a_container_app_without_an_image_runs_what_was_built_from_its_source() 
         runtime: rakitra_core::AppRuntime::Container(rakitra_core::Container {
             engine: rakitra_core::ContainerEngine::Podman,
             image: None,
+            compose: false,
             port: "80".parse().unwrap(),
             options: rakitra_core::ContainerOptions::default(),
         }),
@@ -2827,6 +2841,129 @@ async fn a_container_app_without_an_image_runs_what_was_built_from_its_source() 
         "{calls:?}"
     );
     assert!(!f.deployer.layout.source(&app.name, deployment.id).exists());
+}
+
+impl Fixture {
+    /// A Compose app `box`: a database with a volume, and a built web app.
+    async fn compose_app(&self) -> App {
+        let new = NewApp {
+            environment_id: self.app.environment_id,
+            server_id: self.app.server_id,
+            name: "box".parse().unwrap(),
+            memory: None,
+            cpu: None,
+            runtime: rakitra_core::AppRuntime::Container(rakitra_core::Container {
+                engine: rakitra_core::ContainerEngine::Podman,
+                image: None,
+                compose: true,
+                port: "80".parse().unwrap(),
+                options: rakitra_core::ContainerOptions::default(),
+            }),
+        };
+        self.db().create_app(&owner(), &new).await.unwrap()
+    }
+
+    async fn compose_deployment(&self, app: &App, volume: &str) -> Deployment {
+        let deployment = self
+            .db()
+            .queue_deployment(&owner(), app.id, DeploymentKind::Upload, None)
+            .await
+            .unwrap();
+        let file = format!(
+            "services:\n  db:\n    image: {NGINX}\n{volume}  web:\n    build: .\n\
+             \x20   depends_on: [db]\nvolumes:\n  data:\n"
+        );
+        write_files(
+            &self.deployer.layout.source(&app.name, deployment.id),
+            &[
+                ("compose.yaml", file.as_str()),
+                ("Dockerfile", "FROM docker.io/library/busybox\n"),
+            ],
+        );
+        deployment
+    }
+}
+
+const VOLUME: &str = "    volumes: [\"data:/data\"]\n";
+
+#[tokio::test]
+async fn a_compose_app_gets_every_image_and_runs_them_as_one_instance() {
+    let f = fixture().await;
+    let app = f.compose_app().await;
+    let deployment = f.compose_deployment(&app, VOLUME).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let calls = f.driver().calls();
+    assert!(calls.contains(&format!("pull box {NGINX}")), "{calls:?}");
+    assert!(
+        calls.contains(&"build-image box Dockerfile".to_owned()),
+        "{calls:?}"
+    );
+    let runs = format!(
+        "db={};web=localhost/rakitra/box/web@{}",
+        pinned('a'),
+        digest_of('a')
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("container box ") && call.contains(&runs)),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_app_with_a_volume_stops_before_it_starts_the_next_instance() {
+    let f = fixture().await;
+    let app = f.compose_app().await;
+    f.compose_deployment(&app, VOLUME).await;
+    f.deployer.drain().await;
+    let before = f.driver().calls().len();
+    f.compose_deployment(&app, VOLUME).await;
+
+    f.deployer.drain().await;
+
+    let calls = f.driver().calls().split_off(before);
+    let at = |call: &str| calls.iter().position(|c| c == call);
+    assert!(at("stop box 20000").unwrap() < at("start box 20001").unwrap());
+}
+
+#[tokio::test]
+async fn an_app_without_a_volume_keeps_running_while_the_next_starts() {
+    let f = fixture().await;
+    let app = f.compose_app().await;
+    f.compose_deployment(&app, "").await;
+    f.deployer.drain().await;
+    f.compose_deployment(&app, "").await;
+
+    f.deployer.drain().await;
+
+    let calls = f.driver().calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("stop ")),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_start_brings_the_stopped_instance_back() {
+    let f = fixture().await;
+    let app = f.compose_app().await;
+    f.compose_deployment(&app, VOLUME).await;
+    f.deployer.drain().await;
+    let before = f.driver().calls().len();
+    f.driver().failing.lock().unwrap().push("start");
+    let deployment = f.compose_deployment(&app, VOLUME).await;
+
+    f.deployer.drain().await;
+
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Failed);
+    let calls = f.driver().calls().split_off(before);
+    let at = |call: &str| calls.iter().position(|c| c == call);
+    assert!(at("start box 20001").unwrap() < at("start box 20000").unwrap());
 }
 
 #[tokio::test]

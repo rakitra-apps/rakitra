@@ -267,6 +267,17 @@ pub async fn app(
     found(database.app(id).await?)
 }
 
+/// The container of a new app, as typed.
+#[derive(Debug, Clone, Copy)]
+pub struct TypedContainer<'a> {
+    /// Its image; without one, it is built from the app's source.
+    pub image: Option<&'a str>,
+    /// Whether it runs the Compose file of its source; then without an image.
+    pub compose: bool,
+    /// The port it listens on inside the container.
+    pub port: u16,
+}
+
 /// An app to create, as typed: its name, and optionally the server to run
 /// it on and its memory and CPU limits.
 #[derive(Debug, Clone, Copy)]
@@ -279,9 +290,8 @@ pub struct TypedApp<'a> {
     pub memory: Option<&'a str>,
     /// Its CPU limit, such as `50%`.
     pub cpu: Option<&'a str>,
-    /// The image and container port of a Podman app; a native app when
-    /// `None`. Without an image, it is built from the app's source.
-    pub container: Option<(Option<&'a str>, u16)>,
+    /// The container of a Podman app; a native app when `None`.
+    pub container: Option<TypedContainer<'a>>,
 }
 
 /// Creates the app `typed` in the environment `environment`.
@@ -312,13 +322,20 @@ pub async fn create_app(
         .map_err(|_| WorkloadError::CpuInvalid)?;
     let runtime = match typed.container {
         None => AppRuntime::Native,
-        Some((image, port)) => AppRuntime::Container(Container {
+        // A Compose file names its own images.
+        Some(container) if container.compose && container.image.is_some() => {
+            return Err(WorkloadError::ImageInvalid);
+        }
+        Some(container) => AppRuntime::Container(Container {
             engine: ContainerEngine::Podman,
-            image: image
+            image: container
+                .image
                 .map(str::parse::<ImageRef>)
                 .transpose()
                 .map_err(|_| WorkloadError::ImageInvalid)?,
-            port: ContainerPort::try_from(port).map_err(|_| WorkloadError::PortInvalid)?,
+            compose: container.compose,
+            port: ContainerPort::try_from(container.port)
+                .map_err(|_| WorkloadError::PortInvalid)?,
             options: ContainerOptions::default(),
         }),
     };

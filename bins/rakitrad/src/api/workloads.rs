@@ -189,7 +189,11 @@ pub(super) async fn create_app(
         container: new
             .container
             .as_ref()
-            .map(|container| (container.image.as_deref(), container.port)),
+            .map(|container| workloads::TypedContainer {
+                image: container.image.as_deref(),
+                compose: container.compose,
+                port: container.port,
+            }),
     };
     let made = workloads::create_app(&app.database, permit, environment, typed).await;
     respond(StatusCode::CREATED, made.map(|found| app_info(&found)))
@@ -437,6 +441,7 @@ fn app_info(app: &AppRow) -> AppInfo {
                 .image
                 .as_ref()
                 .map(|image| image.as_str().to_owned()),
+            compose: container.compose,
             port: container.port.get(),
             writable_root: container.options.writable_root,
             capabilities: container

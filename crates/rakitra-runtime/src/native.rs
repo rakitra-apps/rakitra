@@ -5,7 +5,7 @@ use rakitra_core::{
     ReleaseId, ReleasePath,
 };
 use rakitra_ipc::helper::{
-    BuildSpec, ContainerUnitSpec, FetchSpec, HelperRequest, HelperResponse, ImageKeep,
+    BuildSpec, ContainerUnitSpec, FetchSpec, HelperRequest, HelperResponse, ImageBuild, ImageKeep,
     ServiceAction, SiteKeep, UnitSpec,
 };
 
@@ -111,13 +111,13 @@ impl RuntimeDriver for NativeDriver {
         &self,
         app: &AppName,
         deployment: DeploymentId,
-        dockerfile: &ReleasePath,
+        build: &ImageBuild,
     ) -> Result<ImageDigest, RuntimeError> {
         self.helper
             .image(HelperRequest::BuildImage {
                 app: app.clone(),
                 deployment,
-                dockerfile: dockerfile.clone(),
+                build: build.clone(),
             })
             .await
     }

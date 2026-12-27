@@ -6,8 +6,8 @@
 
 use std::time::Duration;
 
-use rakitra_build::{Arch, CURL, Curl, ProjectKind, Toolchains};
-use rakitra_core::{AppName, CommandArg, DeploymentId, HealthPath, ReleasePath};
+use rakitra_build::{Arch, CURL, Curl, ImageSource, ProjectKind, Toolchains};
+use rakitra_core::{AppName, CommandArg, DeploymentId, HealthPath, ReleasePath, Services};
 use rakitra_db::{StartCommand, StartProgram};
 use rakitra_ipc::helper::BuildSpec;
 use rakitra_link::{WirePlan, WireStart};
@@ -71,6 +71,29 @@ pub(crate) async fn plan_image(
     .map_err(|e| {
         build_failed(
             "finding the Dockerfile",
+            &format!("{:#}", anyhow::Error::new(e)),
+        )
+    })
+}
+
+/// The services of a Compose app, read from the deployment's source.
+pub(crate) async fn plan_compose(
+    layout: &Layout,
+    app: &AppName,
+    deployment: DeploymentId,
+) -> Result<Services<ImageSource>, Failure> {
+    let name = app.clone();
+    on_disk(layout, move |layout| {
+        if !layout.has_source(&name, deployment)? {
+            anyhow::bail!("the deployment has no source directory");
+        }
+        Ok(rakitra_build::compose(&layout.source(&name, deployment)))
+    })
+    .await
+    .map_err(|e| build_failed("reading the source", &format!("{e:#}")))?
+    .map_err(|e| {
+        build_failed(
+            "reading the Compose file",
             &format!("{:#}", anyhow::Error::new(e)),
         )
     })
