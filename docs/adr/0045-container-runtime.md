@@ -209,3 +209,13 @@ On Ubuntu 22.04, Debian 12, Ubuntu 24.04 and Debian 13, building a small image a
 
 A build cache, build arguments, private registries, and builds on workers or Alpine (step 1.7). The helper's own build command has not run in a VM yet: the system test covers it before the release.
 
+## Amendment 1.7b
+
+**Container apps on workers.** Accepted 2026-12-27.
+
+A worker runs a container app with the same helper requests as main: `pull_image`, `build_image`, `write_container_unit` and `remove_images` are relayed over the agent channel ([ADR 0027](0027-agent-channel.md)). Main never reads a worker's source, so two disk requests are new: `plan_image` answers with the Dockerfile's path and `plan_compose` with the services of the Compose file. Services larger than one frame of 64 KiB are refused; their unit would not fit in one request to the helper either. The health check request says whether the port is one a container publishes, so a container without a health path is checked as on main.
+
+The channel's protocol version is 10. A worker of another version is refused, so main and its workers are upgraded together. A worker needs Podman: install it with `--role worker --containers`. The `container_on_worker` error code is gone.
+
+No system test runs a container app on a worker yet; one is needed before the release.
+

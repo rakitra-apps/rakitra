@@ -559,28 +559,22 @@ async fn container_options_need_a_container_app() {
 }
 
 #[tokio::test]
-async fn a_container_app_is_not_put_on_a_worker() {
+async fn a_container_app_is_put_on_a_worker() {
     let f = fixture();
     let t = tree(&f.db).await;
     let worker =
         f.db.add_server(&owner(), &server_name("worker"), ServerRole::Worker)
             .await
             .unwrap();
-    let events = audit(&f.db).await.len();
     let new = NewApp {
         runtime: podman_nginx(),
         ..new_app(&t.environment, &worker, "api")
     };
 
-    assert!(matches!(
-        f.db.create_app(&owner(), &new).await,
-        Err(DbError::ContainerOnWorker)
-    ));
-    assert_eq!(audit(&f.db).await.len(), events);
-    assert_eq!(f.db.app_listings(Some(&new.name)).await.unwrap(), []);
+    f.db.create_app(&owner(), &new).await.unwrap();
 
-    let native = new_app(&t.environment, &worker, "api");
-    f.db.create_app(&owner(), &native).await.unwrap();
+    let listed = f.db.app_listings(Some(&new.name)).await.unwrap();
+    assert_eq!(listed.len(), 1);
 }
 
 #[tokio::test]

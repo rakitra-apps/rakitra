@@ -17,14 +17,16 @@ use anyhow::{Context as _, Result, anyhow};
 use rakitra_build::{CopyLimits, Toolchains};
 use rakitra_core::{AppName, AppPort, DeploymentId, EnvVarName, HealthPath, ReleaseId, ServerName};
 use rakitra_crypto::{WorkerSecretKey, secret_context};
-use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, SealedVar};
+use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, FRAME_LIMIT, SealedVar};
 use rakitra_runtime::StatusSource;
 use secrecy::SecretString;
 
 use crate::deploy::env_file;
 use crate::deploy::health;
 use crate::deploy::layout::Layout;
-use crate::deploy::plan::{pinned_toolchains, plan_source};
+use crate::deploy::plan::{
+    pinned_toolchains, plan_compose, plan_image, plan_source, services_to_wire,
+};
 use crate::worker_upload::Uploads;
 
 /// The most bytes a copy on the worker writes: what a build is allowed.
@@ -92,6 +94,10 @@ pub(crate) struct Disks {
     staging: Mutex<HashMap<AppName, Staging>>,
 }
 
+/// The most bytes the services of a Compose app take in a message to main,
+/// leaving room for the rest of the message.
+const MAX_WIRE_SERVICES: usize = FRAME_LIMIT - 1024;
+
 fn parse<T: FromStr>(text: &str, what: &str) -> Result<T> {
     text.parse()
         .map_err(|_| anyhow!("{what} is not valid: {text:?}"))
@@ -127,7 +133,15 @@ impl Disks {
     pub(crate) async fn run_async(self: Arc<Self>, request: DiskRequest) -> DiskOutcome {
         match request {
             DiskRequest::Plan { app, deployment } => self.plan(&app, &deployment).await,
-            DiskRequest::Probe { port, path } => Self::probe(port, path.as_deref()).await,
+            DiskRequest::Probe {
+                port,
+                path,
+                published,
+            } => Self::probe(port, path.as_deref(), published).await,
+            DiskRequest::PlanImage { app, deployment } => self.plan_image(&app, &deployment).await,
+            DiskRequest::PlanCompose { app, deployment } => {
+                self.plan_compose(&app, &deployment).await
+            }
             DiskRequest::Status { app, port } => Self::status(&app, port).await,
             request @ (DiskRequest::UploadBegin { .. }
             | DiskRequest::UploadChunk { .. }
@@ -213,7 +227,7 @@ impl Disks {
         }
     }
 
-    async fn probe(port: u16, path: Option<&str>) -> DiskOutcome {
+    async fn probe(port: u16, path: Option<&str>, published: bool) -> DiskOutcome {
         let path: Option<HealthPath> = match path.map(str::parse).transpose() {
             Ok(path) => path,
             Err(_) => {
@@ -223,9 +237,58 @@ impl Disks {
             }
         };
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        match health::check(address, path.as_ref()).await {
+        let checked = match path.as_ref() {
+            None if published => health::check_published(address).await,
+            path => health::check(address, path).await,
+        };
+        match checked {
             Ok(()) => DiskOutcome::Done,
             Err(reason) => DiskOutcome::Failed { reason },
+        }
+    }
+
+    /// The Dockerfile a container app is built with.
+    async fn plan_image(&self, app: &str, deployment: &str) -> DiskOutcome {
+        let (Ok(app), Ok(deployment)) = (
+            parse::<AppName>(app, "the app"),
+            parse::<DeploymentId>(deployment, "the deployment"),
+        ) else {
+            return DiskOutcome::Failed {
+                reason: "the app or the deployment is not valid".to_owned(),
+            };
+        };
+        match plan_image(&self.layout, &app, deployment).await {
+            Ok(path) => DiskOutcome::Dockerfile { path },
+            Err((_, reason)) => DiskOutcome::Failed { reason },
+        }
+    }
+
+    /// The services of a Compose app. Services that do not fit in one
+    /// message to main are refused: their unit would not fit in one message
+    /// to the helper either.
+    async fn plan_compose(&self, app: &str, deployment: &str) -> DiskOutcome {
+        let (Ok(app), Ok(deployment)) = (
+            parse::<AppName>(app, "the app"),
+            parse::<DeploymentId>(deployment, "the deployment"),
+        ) else {
+            return DiskOutcome::Failed {
+                reason: "the app or the deployment is not valid".to_owned(),
+            };
+        };
+        let services = match plan_compose(&self.layout, &app, deployment).await {
+            Ok(services) => services,
+            Err((_, reason)) => return DiskOutcome::Failed { reason },
+        };
+        match services_to_wire(&services) {
+            Ok(services)
+                if serde_json::to_vec(&services)
+                    .is_ok_and(|json| json.len() <= MAX_WIRE_SERVICES) =>
+            {
+                DiskOutcome::Services { services }
+            }
+            _ => DiskOutcome::Failed {
+                reason: "the services of the Compose file are too large".to_owned(),
+            },
         }
     }
 
@@ -320,6 +383,8 @@ impl Disks {
                 DiskOutcome::Done
             }
             DiskRequest::Plan { .. }
+            | DiskRequest::PlanImage { .. }
+            | DiskRequest::PlanCompose { .. }
             | DiskRequest::Probe { .. }
             | DiskRequest::Status { .. }
             | DiskRequest::UploadBegin { .. }
@@ -834,6 +899,76 @@ mod tests {
         assert!(matches!(outcome, DiskOutcome::Failed { .. }), "{outcome:?}");
     }
 
+    fn write_source(root: &Path, file: &str, text: &str) -> String {
+        let deployment = DeploymentId::generate();
+        let source = layout_in(root).source(&"shop".parse().unwrap(), deployment);
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join(file), text).unwrap();
+        deployment.to_string()
+    }
+
+    #[tokio::test]
+    async fn the_dockerfile_and_the_services_of_a_source_are_read_for_main() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+        let app = "shop".to_owned();
+        let built = write_source(dir.path(), "Dockerfile", "FROM scratch\n");
+        let composed = write_source(
+            dir.path(),
+            "compose.yaml",
+            "services:\n  web:\n    image: docker.io/library/nginx:1.27\n",
+        );
+
+        let dockerfile = Arc::clone(&disks)
+            .run_async(DiskRequest::PlanImage {
+                app: app.clone(),
+                deployment: built,
+            })
+            .await;
+        let services = disks
+            .run_async(DiskRequest::PlanCompose {
+                app,
+                deployment: composed,
+            })
+            .await;
+
+        assert!(
+            matches!(&dockerfile, DiskOutcome::Dockerfile { path } if path.as_str() == "Dockerfile"),
+            "{dockerfile:?}"
+        );
+        assert!(
+            matches!(&services, DiskOutcome::Services { services } if services.as_slice().len() == 1),
+            "{services:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn container_planning_refuses_a_missing_source_and_bad_names() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+        for (app, deployment) in [
+            ("shop", "00000000-0000-0000-0000-000000000001"),
+            ("../etc", "nope"),
+        ] {
+            let requests = [
+                DiskRequest::PlanImage {
+                    app: app.to_owned(),
+                    deployment: deployment.to_owned(),
+                },
+                DiskRequest::PlanCompose {
+                    app: app.to_owned(),
+                    deployment: deployment.to_owned(),
+                },
+            ];
+            for request in requests {
+                let outcome = Arc::clone(&disks).run_async(request).await;
+                assert!(matches!(outcome, DiskOutcome::Failed { .. }), "{outcome:?}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn planning_and_probing_refuse_names_that_do_not_parse() {
         rakitra_testkit::log::init();
@@ -848,6 +983,7 @@ mod tests {
             .await;
         let probe = disks
             .run_async(DiskRequest::Probe {
+                published: false,
                 port: 1,
                 path: Some("no-slash".to_owned()),
             })
@@ -866,11 +1002,19 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
 
         let open = Arc::clone(&disks)
-            .run_async(DiskRequest::Probe { port, path: None })
+            .run_async(DiskRequest::Probe {
+                published: false,
+                port,
+                path: None,
+            })
             .await;
         drop(listener);
         let closed = disks
-            .run_async(DiskRequest::Probe { port, path: None })
+            .run_async(DiskRequest::Probe {
+                published: false,
+                port,
+                path: None,
+            })
             .await;
 
         assert_eq!(open, DiskOutcome::Done);
@@ -910,6 +1054,7 @@ mod tests {
                 port: 1,
             },
             DiskRequest::Probe {
+                published: false,
                 port: 20001,
                 path: Some("no slash".to_owned()),
             },
@@ -963,7 +1108,15 @@ mod tests {
             .unwrap();
         let port = listener.local_addr().unwrap().port();
 
-        let plain = asked(&disks, DiskRequest::Probe { port, path: None }).await;
+        let plain = asked(
+            &disks,
+            DiskRequest::Probe {
+                published: false,
+                port,
+                path: None,
+            },
+        )
+        .await;
 
         assert_eq!(plain, DiskOutcome::Done);
     }
@@ -1054,6 +1207,7 @@ mod tests {
                 deployment: DeploymentId::generate().to_string(),
             },
             DiskRequest::Probe {
+                published: false,
                 port: 1,
                 path: None,
             },

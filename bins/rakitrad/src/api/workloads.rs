@@ -392,7 +392,6 @@ fn refused(error: &WorkloadError) -> Response {
         WorkloadError::ImageInvalid => ErrorCode::ContainerImageInvalid,
         WorkloadError::PortInvalid => ErrorCode::ContainerPortInvalid,
         WorkloadError::EngineUnsupported => ErrorCode::ContainerEngineUnsupported,
-        WorkloadError::ContainerOnWorker => ErrorCode::ContainerOnWorker,
         WorkloadError::CapabilityInvalid => ErrorCode::ContainerCapabilityInvalid,
         WorkloadError::NotContainerApp => ErrorCode::NotContainerApp,
         WorkloadError::NotFound => ErrorCode::NotFound,

@@ -40,7 +40,6 @@ pub enum WorkloadError {
     /// The engine is not one, or cannot do what was asked.
     EngineUnsupported,
     /// A container app was to be created on a worker.
-    ContainerOnWorker,
     /// A capability is not one a container app may get.
     CapabilityInvalid,
     /// The app does not run in a container.
@@ -66,7 +65,6 @@ impl std::fmt::Display for WorkloadError {
             Self::ImageInvalid => "the image does not name its registry, or is not a reference",
             Self::PortInvalid => "the container port is not a port",
             Self::EngineUnsupported => "the container engine cannot do that",
-            Self::ContainerOnWorker => "a container app runs on the main server only",
             Self::CapabilityInvalid => "a capability is not one a container app may get",
             Self::NotContainerApp => "the app does not run in a container",
             Self::NotFound => "there is no such thing",
@@ -92,7 +90,6 @@ impl From<DbError> for WorkloadError {
         match error {
             DbError::NotFound { .. } => Self::NotFound,
             DbError::Duplicate { .. } => Self::NameTaken,
-            DbError::ContainerOnWorker => Self::ContainerOnWorker,
             DbError::NotContainerApp => Self::NotContainerApp,
             DbError::InUse { .. } => Self::InUse,
             DbError::SudoEnded => Self::SudoEnded,
@@ -306,7 +303,6 @@ pub struct TypedApp<'a> {
 /// [`WorkloadError::NameInvalid`], [`WorkloadError::MemoryInvalid`],
 /// [`WorkloadError::CpuInvalid`], [`WorkloadError::ImageInvalid`],
 /// [`WorkloadError::PortInvalid`], [`WorkloadError::EngineUnsupported`],
-/// [`WorkloadError::ContainerOnWorker`],
 /// [`WorkloadError::NotFound`] for an unknown environment or server, [`WorkloadError::NameTaken`], and
 /// [`WorkloadError::Internal`] when the database fails.
 pub async fn create_app(
@@ -549,10 +545,6 @@ mod tests {
             (
                 WorkloadError::EngineUnsupported,
                 "the container engine cannot do that",
-            ),
-            (
-                WorkloadError::ContainerOnWorker,
-                "a container app runs on the main server only",
             ),
             (WorkloadError::NotFound, "there is no such thing"),
             (WorkloadError::NameTaken, "the name is taken"),

@@ -458,10 +458,7 @@ impl Database {
                 let decode = workload::environment;
                 find(tx, sql::ENVIRONMENT, [&environment], decode, "environment")?;
                 let server = app.server_id.to_string();
-                let server_row = find(tx, sql::SERVER, [&server], workload::server, "server")?;
-                if app.runtime.container().is_some() && server_row.role != ServerRole::Main {
-                    return Err(DbError::ContainerOnWorker);
-                }
+                find(tx, sql::SERVER, [&server], workload::server, "server")?;
                 let name = app.name.as_str();
                 let taken = DbError::Duplicate { what: "app name" };
                 refuse_if(tx, sql::APP_NAME_TAKEN, [name], taken)?;

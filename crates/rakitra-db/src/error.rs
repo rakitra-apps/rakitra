@@ -128,9 +128,6 @@ pub enum DbError {
     /// A native app was asked for something only a container app has.
     #[error("the app does not run in a container")]
     NotContainerApp,
-    /// A container app was to be created on a worker.
-    #[error("a container app runs on the main server only")]
-    ContainerOnWorker,
     /// A change to a user's own credentials came from a session that, by
     /// the time it was written, was gone or no longer in sudo mode.
     #[error("the session making the change is no longer in sudo mode")]

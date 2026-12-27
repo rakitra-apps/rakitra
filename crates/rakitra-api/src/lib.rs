@@ -580,8 +580,6 @@ pub enum ErrorCode {
     BuiltFromSource,
     /// Only a container app is deployed from an image (409).
     NotContainerApp,
-    /// A container app can be created on the main server only (409).
-    ContainerOnWorker,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
@@ -645,7 +643,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 58] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -679,7 +677,6 @@ impl ErrorCode {
         Self::ContainerApp,
         Self::NotContainerApp,
         Self::BuiltFromSource,
-        Self::ContainerOnWorker,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
         Self::PasswordTooShort,
@@ -736,8 +733,7 @@ impl ErrorCode {
             | Self::PanelNotReady
             | Self::ContainerApp
             | Self::NotContainerApp
-            | Self::BuiltFromSource
-            | Self::ContainerOnWorker => 409,
+            | Self::BuiltFromSource => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::PasswordTooShort
@@ -801,7 +797,6 @@ impl ErrorCode {
             Self::ContainerApp => "container_app",
             Self::NotContainerApp => "not_container_app",
             Self::BuiltFromSource => "built_from_source",
-            Self::ContainerOnWorker => "container_on_worker",
             Self::PanelWrongPath => "panel_wrong_path",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedMediaType => "unsupported_media_type",
@@ -866,7 +861,6 @@ impl ErrorCode {
             Self::ContainerApp => "a container app is deployed from its image",
             Self::NotContainerApp => "only a container app has an image and container options",
             Self::BuiltFromSource => "the app is built from its source, so it takes no image",
-            Self::ContainerOnWorker => "a container app runs on the main server only",
             Self::ContainerImageInvalid => {
                 "an image is named with its registry, such as docker.io/library/nginx:1.27, at most 255 characters"
             }
@@ -1862,11 +1856,6 @@ mod tests {
                     409,
                     "container_app",
                     "a container app is deployed from its image"
-                ),
-                (
-                    409,
-                    "container_on_worker",
-                    "a container app runs on the main server only"
                 ),
             ]
         );

@@ -386,7 +386,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                     invalid: "name_invalid, memory_invalid, cpu_invalid, \
                               container_image_invalid, container_port_invalid or \
                               container_engine_unsupported",
-                    taken: "name_taken, or container_on_worker",
+                    taken: "name_taken",
                 },
                 Some(Parent {
                     id: "The environment's id",

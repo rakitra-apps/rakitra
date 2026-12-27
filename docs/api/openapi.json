@@ -3619,7 +3619,7 @@
             }
           },
           "409": {
-            "description": "name_taken, or container_on_worker",
+            "description": "name_taken",
             "content": {
               "application/json": {
                 "schema": {
@@ -6985,7 +6985,6 @@
           "container_app",
           "built_from_source",
           "not_container_app",
-          "container_on_worker",
           "payload_too_large",
           "unsupported_media_type",
           "password_too_short",

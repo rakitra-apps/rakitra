@@ -86,7 +86,7 @@ A static site needs no process at all. The files are served directly by `rakitra
 
 ## Containers (optional)
 
-Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md), [work plan](roadmap/fase-2.md)).
+Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md), [work plan](roadmap/fase-2.md)). A container app runs on the main server or on a worker.
 
 - **Rootless Podman** is recommended: no daemon and no root socket. Every instance is a systemd unit of its own that runs as the app's user, with ports published on `127.0.0.1` only. Networking uses `slirp4netns` where it exists and `pasta` otherwise. The server needs the packages `podman`, `uidmap`, `slirp4netns` and `catatonit`.
 - **Docker** is supported through the `docker` command, which the helper runs with fixed arguments from a typed spec. Because access to the Docker socket is equivalent to root, `rakitrad` is **not** added to the `docker` group. A Docker instance is a systemd unit too, and its container runs as the user IDs of `rk-<app>` with no capabilities, a read-only root and a network of its app ([ADR 0047](adr/0047-docker.md)). Rakitra neither installs nor configures Docker.
