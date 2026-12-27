@@ -39,10 +39,10 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
   - [x] **1.3a** ✅ 📝 Spike on the four tier 1 distributions and [amendment 1.3](../adr/0045-container-runtime.md#amendment-13).
   - [x] **1.3b** ✅ Migration 0026: a release holds a pinned image, the deployment kind `image`, the container options of an app.
   - [x] **1.3c** ✅ 🔒 IPC and helper: per app container storage and keeper unit, subordinate IDs, image pull and removal. `rakitrad` sends the requests in 1.3e. The sandbox of the transient pull unit was not tried in the spike; the system test of 1.3g covers it.
-  - [x] **1.3d** ✅ 🔒 Helper: compose the container unit and its sandbox per `systemd` version, with a fuzz target. The `helper_container_unit` target is not yet in the CI fuzz matrix; adding it is a CI change that waits for approval.
+  - [x] **1.3d** ✅ 🔒 Helper: compose the container unit and its sandbox per `systemd` version, with a fuzz target. The `helper_container_unit` target is in the CI fuzz matrix.
   - [x] **1.3e** ✅ `rakitrad`, API and CLI: deployment, health check, instance switch, rollback, logs, app removal, pruning of old images. Reading a container's journal and the health check through Podman's forwarder are verified by the system test of 1.3g.
   - [x] **1.3f** ✅ 🔒 The options that relax the container defaults, with the audit log.
-  - [x] **1.3g** ✅ System test scenario, memory measurement, documentation and `CHANGELOG.md`. The `containers` scenario passes on Debian 13 ([measurements](../adr/0045-container-runtime.md#measured-with-the-implementation)); the other tier 1 distributions run at the end of the phase.
+  - [x] **1.3g** ✅ System test scenario, memory measurement, documentation and `CHANGELOG.md`. The `containers` scenario passes on Debian 13 ([measurements](../adr/0045-container-runtime.md#measured-with-the-implementation)); the other tier 1 distributions run before the release.
 - [ ] **1.4** ⬜ 🔒 Dockerfile builds with rootless Podman as `rk-<app>`, with limits on memory, CPU, disk and time. `rakitra.toml` gets its container keys.
 - [ ] **1.5** ⬜ 🔒 📝 📦 Compose: a strict parser for the accepted subset. The YAML dependency needs its own approval.
 - [ ] **1.6** ⬜ 🔒 📝 The Docker driver: the helper runs the `docker` command from a typed spec.
@@ -119,3 +119,4 @@ Approved on 2026-12-27.
 | K15 | Installing Podman (step 1.3) | A deployment fails with a clear message without it; the installer adds it in 1.7 |
 | K16 | Changing the image (step 1.3) | `deploy --image` takes a new image and saves it on the app |
 | K17 | Persistent volumes (step 1.3) | Deferred to 1.5 |
+| K18 | Running tests | CI, system tests, gates, fuzzing, mutation runs and reviews run only when Phase 2 is about to be released. Until then a step runs `cargo fmt` and `cargo check` |

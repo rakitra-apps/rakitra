@@ -239,6 +239,7 @@ jobs:
           - { target: helper_build, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
           - { target: helper_fetch, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
           - { target: helper_logs, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
+          - { target: helper_container_unit, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
           - { target: helper_unit, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
           - { target: core_id, paths: crates/rakitra-core }
           - { target: core_domain, paths: crates/rakitra-core }
