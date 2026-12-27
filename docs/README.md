@@ -8,6 +8,11 @@ This folder is the source of truth for Rakitra's design. Code follows the docume
 |---|---|
 | [Installation](guides/installation.md) | Install on a server, secure it, connect the command line, add workers |
 | [First deploy](guides/first-deploy.md) | Apps, sources, environment variables, domains, rollback |
+| [Containers](guides/containers.md) | Images, Dockerfiles, Compose, Docker, safety defaults |
+| [Connections between apps](guides/connections.md) | Which app may reach which, strict mode |
+| [Server management](guides/server-management.md) | Docker, Podman and the server's services |
+| [Web UI](guides/web-ui.md) | Open the panel and what each page does |
+| [Terminal UI](guides/terminal-ui.md) | `rakitra tui` and its keys |
 | [Troubleshooting](guides/troubleshooting.md) | Common failures and how to fix them |
 
 ## Product and architecture

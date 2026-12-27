@@ -26,7 +26,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 | M3 | Docker, Podman and server management | 9 | ✅ 9/9 |
 | M4 | Basic web UI | 9 | ✅ 9/9 |
 | M5 | Terminal UI | 4 | ✅ 4/4 |
-| M6 | Final testing, documentation, release | 5 | ⬜ 0/5 |
+| M6 | Final testing, documentation, release | 5 | 🟨 1/5 |
 
 ## M1 · Containers
 
@@ -117,7 +117,7 @@ VPN devices belong to Phase 3.
 - [ ] **6.1** ⬜ All tests and local gates: fmt, clippy, tests, coverage, `cargo deny`, web lint, system tests on every image, h2spec and fuzzing. Mutation testing runs when the owner asks.
 - [ ] **6.2** ⬜ 🔒 Self review, `/code-review` and `/security-review` of the whole phase diff.
 - [ ] **6.3** ⬜ Acceptance test of the final goal on a 1 vCPU / 512 MB VM, with memory measurements against the budgets.
-- [ ] **6.4** ⬜ User documentation: containers, connections, server management, web UI and terminal UI.
+- [x] **6.4** ✅ User documentation: containers, connections, server management, web UI and terminal UI ([guides](../guides/containers.md)).
 - [ ] **6.5** ⬜ Release `v0.3.0`.
 
 ## Owner decisions
