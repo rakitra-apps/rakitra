@@ -468,7 +468,10 @@ mod tests {
         let file = dir.path().join("file");
         std::fs::write(&file, "").unwrap();
 
-        assert!(names_in(&dir.path().join("missing")).unwrap().is_empty());
+        assert_eq!(
+            names_in(&dir.path().join("missing")).unwrap(),
+            Vec::<String>::new()
+        );
         assert!(names_in(&file).is_err());
     }
 }
