@@ -80,7 +80,7 @@ The containers, images, volumes and networks of the Docker and Podman of a serve
 - [x] **3.2** ✅ 🔒 Inventory of containers, pods, images, volumes, networks and disk use, on the main server and on workers.
 - [x] **3.3** ✅ 🔒 Containers and pods: create, start, stop, restart, remove, inspect, stats and logs.
 - [x] **3.4** ✅ 🔒 A terminal inside a container: `rakitra terminal` and the WebSocket API, on the main server and workers. The exec behaviour of real engines is checked by 3.10.
-- [ ] **3.5** ⬜ 🔒 Images and registries: pull, build, tag, push, remove, registry login, prune.
+- [x] **3.5** ✅ 🔒 Images and registries: pull, build from a Git or archive URL, tag, push, remove, registry login, prune. Building from an uploaded archive is not done. The behaviour of real engines is checked by 3.10.
 - [ ] **3.6** ⬜ 🔒 Volumes and networks.
 - [ ] **3.7** ⬜ 🔒 Rakitra's own secrets and configs, encrypted, and stacks from Compose files.
 - **3.8** Removed: Docker Swarm ([ADR 0051](../adr/0051-server-management-owner-changes.md)).

@@ -53,7 +53,18 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::OpenTerminal { .. }
         | HelperRequest::ReadTerminal { .. }
         | HelperRequest::WriteTerminal { .. }
-        | HelperRequest::CloseTerminal { .. } => {}
+        | HelperRequest::CloseTerminal { .. }
+        | HelperRequest::PullServerImage { .. }
+        | HelperRequest::TagServerImage { .. }
+        | HelperRequest::PushServerImage { .. }
+        | HelperRequest::RemoveServerImage { .. }
+        | HelperRequest::PruneServerImages { .. }
+        | HelperRequest::BuildServerImage { .. }
+        | HelperRequest::RegistryLogout { .. }
+        | HelperRequest::Registries => {}
+        HelperRequest::RegistryLogin { password, .. } => {
+            assert_eq!(format!("{password:?}"), "RegistryPassword(..)");
+        }
         HelperRequest::FetchGit { spec } => {
             if let Some(auth) = &spec.auth {
                 // The token is in the JSON, never in what may be logged:

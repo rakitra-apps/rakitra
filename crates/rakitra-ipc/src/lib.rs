@@ -30,6 +30,7 @@ mod envelope;
 mod error;
 mod frame;
 pub mod helper;
+mod images;
 mod inventory;
 mod manage;
 pub mod network;
@@ -47,6 +48,7 @@ pub use error::IpcError;
 pub use frame::{
     Limits, MAX_FRAME_LEN, PREFIX_LEN, payload_len, prefix_for, read_frame, write_frame,
 };
+pub use images::{BadImageText, ImageSelector, RegistryHost, RegistryPassword, RegistryUser};
 pub use inventory::{
     InventoryItem, InventorySource, MAX_INVENTORY_BYTES, MAX_INVENTORY_ITEMS, ResourceKind,
 };

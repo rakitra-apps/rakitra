@@ -14,15 +14,17 @@ use std::collections::BTreeSet;
 use crate::network::Network;
 use rakitra_core::{
     AppName, AppPort, Capability, CommandArg, ContainerEngine, ContainerPort, CpuQuota,
-    DeploymentId, EnvVarName, ImageDigest, ImageRef, LogCursor, LogLines, ManagementLevel,
-    MemorySize, PinnedImage, ReleaseId, ReleasePath, RequestId, ServiceName, Services,
+    DeploymentId, EnvVarName, GitBranch, GitUrl, ImageDigest, ImageRef, LogCursor, LogLines,
+    ManagementLevel, MemorySize, PinnedImage, ReleaseId, ReleasePath, RequestId, ServiceName,
+    Services,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     ActionTarget, ContainerAction, ContainerDetail, ContainerLogLine, ContainerSpec,
-    ContainerUsage, Engine, InventoryItem, InventorySource, Limits, PodSpec, ResourceKind,
-    ResourceName, TerminalData, TerminalSize,
+    ContainerUsage, Engine, ImageSelector, InventoryItem, InventorySource, Limits, PodSpec,
+    RegistryHost, RegistryPassword, RegistryUser, ResourceKind, ResourceName, TerminalData,
+    TerminalSize,
 };
 
 pub use crate::build::{
@@ -431,6 +433,71 @@ pub enum HelperRequest {
         /// The highest level the caller's way in allows.
         ceiling: ManagementLevel,
     },
+    /// Downloads an image with an engine of the server, from `manage` up.
+    PullServerImage {
+        /// Whose.
+        engine: Engine,
+        /// The image.
+        image: ImageRef,
+    },
+    /// Gives an image another name, from `manage` up.
+    TagServerImage {
+        /// Whose.
+        engine: Engine,
+        /// The image.
+        source: ImageSelector,
+        /// Its new name.
+        target: ImageRef,
+    },
+    /// Uploads an image to its registry, from `manage` up.
+    PushServerImage {
+        /// Whose.
+        engine: Engine,
+        /// The image.
+        image: ImageRef,
+    },
+    /// Removes an image that no container uses, from `manage` up.
+    RemoveServerImage {
+        /// Whose.
+        engine: Engine,
+        /// The image.
+        image: ImageSelector,
+    },
+    /// Removes the images without a name that nothing uses, from `manage`
+    /// up.
+    PruneServerImages {
+        /// Whose.
+        engine: Engine,
+    },
+    /// Builds an image from a Git repository or an archive over `https`,
+    /// from `manage` up. The engine fetches it itself.
+    BuildServerImage {
+        /// Whose.
+        engine: Engine,
+        /// The repository, which ends in `.git`, or the archive.
+        url: GitUrl,
+        /// The branch of a repository; its default without one.
+        branch: Option<GitBranch>,
+        /// The name of the image.
+        tag: ImageRef,
+    },
+    /// Keeps the login of a registry, from `manage` up. It is never read
+    /// back.
+    RegistryLogin {
+        /// The registry.
+        registry: RegistryHost,
+        /// Who signs in.
+        username: RegistryUser,
+        /// With what.
+        password: RegistryPassword,
+    },
+    /// Forgets the login of a registry, from `manage` up.
+    RegistryLogout {
+        /// The registry.
+        registry: RegistryHost,
+    },
+    /// Names the registries with a login, from `view` up.
+    Registries,
     /// Answers with the chosen fields of a container, from `view` up.
     InspectContainer {
         /// Whose.
@@ -492,12 +559,17 @@ impl HelperRequest {
     #[must_use]
     pub fn answer_limits(&self) -> Limits {
         match self {
-            Self::RunBuild { .. } | Self::BuildImage { .. } => build_answer_limits(),
+            Self::RunBuild { .. } | Self::BuildImage { .. } | Self::BuildServerImage { .. } => {
+                build_answer_limits()
+            }
             Self::FetchGit { .. } => fetch_answer_limits(),
             Self::PublishSite { .. } => site_answer_limits(),
-            Self::PullImage { .. } | Self::RemoveImages { .. } | Self::CreateContainer { .. } => {
-                image_answer_limits()
-            }
+            Self::PullImage { .. }
+            | Self::RemoveImages { .. }
+            | Self::CreateContainer { .. }
+            | Self::PullServerImage { .. }
+            | Self::PushServerImage { .. }
+            | Self::PruneServerImages { .. } => image_answer_limits(),
             Self::Ping
             | Self::Version
             | Self::ApplyFirewall { .. }
@@ -508,6 +580,11 @@ impl HelperRequest {
             | Self::Inventory { .. }
             | Self::ContainerAction { .. }
             | Self::CreatePod { .. }
+            | Self::TagServerImage { .. }
+            | Self::RemoveServerImage { .. }
+            | Self::RegistryLogin { .. }
+            | Self::RegistryLogout { .. }
+            | Self::Registries
             | Self::InspectContainer { .. }
             | Self::ContainerUsage { .. }
             | Self::ContainerLogs { .. }
@@ -1092,6 +1169,11 @@ pub enum HelperResponse {
     Inspected {
         /// Its chosen fields.
         container: Box<ContainerDetail>,
+    },
+    /// The answer to [`HelperRequest::Registries`].
+    Registries {
+        /// Those with a login.
+        registries: Vec<RegistryHost>,
     },
     /// The answer to [`HelperRequest::ContainerUsage`].
     Usage {

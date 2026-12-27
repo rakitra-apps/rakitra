@@ -5,7 +5,7 @@
 //! name stands for, such as a volume that binds a host path, is caught too.
 
 use rakitra_core::ManagementLevel;
-use rakitra_ipc::helper::{HelperFailure, HelperResponse, PULL_TIME_LIMIT};
+use rakitra_ipc::helper::{HelperFailure, HelperResponse};
 use rakitra_ipc::{
     ActionTarget, BadSpec, ContainerSpec, Engine, PodSpec, PortMapping, PortProtocol, ResourceName,
     RestartChoice,
@@ -182,8 +182,7 @@ pub(crate) async fn create_container<R: Runner>(
         .await
         .is_err()
     {
-        let pull = command(engine, &["pull", image]).with_timeout(PULL_TIME_LIMIT);
-        run(system, pull).await?;
+        super::images::fetch(system, engine, image).await?;
     }
     let journal = system.init == Init::Systemd;
     let args = container_args(spec, journal);

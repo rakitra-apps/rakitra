@@ -52,6 +52,83 @@ pub const SERVER_CONTAINERS_PATH: &str = "/v1/servers/{id}/containers";
 /// `POST`: create a pod of Podman ([`NewServerPod`]).
 pub const SERVER_PODS_PATH: &str = "/v1/servers/{id}/pods";
 
+/// `POST`: pull an image from its registry ([`ServerImageRequest`]).
+pub const SERVER_IMAGE_PULL_PATH: &str = "/v1/servers/{id}/images/{engine}/pull";
+
+/// `POST`: give an image another name ([`ServerImageTagRequest`]).
+pub const SERVER_IMAGE_TAG_PATH: &str = "/v1/servers/{id}/images/{engine}/tag";
+
+/// `POST`: push an image to its registry ([`ServerImageRequest`]).
+pub const SERVER_IMAGE_PUSH_PATH: &str = "/v1/servers/{id}/images/{engine}/push";
+
+/// `POST`: remove an image ([`ServerImageRequest`]).
+pub const SERVER_IMAGE_REMOVE_PATH: &str = "/v1/servers/{id}/images/{engine}/remove";
+
+/// `POST`: remove the images that have no name and no container.
+pub const SERVER_IMAGE_PRUNE_PATH: &str = "/v1/servers/{id}/images/{engine}/prune";
+
+/// `POST`: build an image from a Git or archive URL
+/// ([`ServerImageBuildRequest`]).
+pub const SERVER_IMAGE_BUILD_PATH: &str = "/v1/servers/{id}/images/{engine}/build";
+
+/// `GET`: the registries the server is logged in to ([`ServerRegistries`]).
+pub const SERVER_REGISTRIES_PATH: &str = "/v1/servers/{id}/registries";
+
+/// `PUT`: log in to a registry ([`RegistryLoginRequest`]). `DELETE`: log out.
+pub const SERVER_REGISTRY_PATH: &str = "/v1/servers/{id}/registries/{host}";
+
+/// The image an operation is about.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerImageRequest {
+    /// A full reference such as `docker.io/library/nginx:1.27`. Removing
+    /// also takes an ID.
+    pub image: String,
+}
+
+/// The body of a tag.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerImageTagRequest {
+    /// The image there is, a full reference or an ID.
+    pub source: String,
+    /// The new full reference.
+    pub target: String,
+}
+
+/// The body of a build.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerImageBuildRequest {
+    /// The `https` URL of a Git repository or of an archive, which the engine
+    /// fetches itself.
+    pub url: String,
+    /// The branch or tag of a Git repository whose URL ends in `.git`.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// The full reference of the image that is made.
+    pub tag: String,
+}
+
+/// The body of a registry login.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryLoginRequest {
+    /// The user name, without `:`.
+    pub username: String,
+    /// The password or token. It is kept on the server, readable by root
+    /// only, and never answered back.
+    pub password: Secret,
+}
+
+/// The registries a server is logged in to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerRegistries {
+    /// Their hosts.
+    pub registries: Vec<String>,
+}
+
 /// One environment variable of a new container.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -469,7 +546,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             ("offset", false, "Where the page starts, from a `next`"),
         ],
     );
-    add_container_paths(paths)
+    add_image_paths(add_container_paths(paths))
         .path(
             SERVER_MANAGEMENT_PATH,
             PathItemBuilder::new()
@@ -494,6 +571,119 @@ fn changed(conflict: &str) -> ResponsesBuilder {
             .response("403", error(CHANGE_FORBIDDEN)),
         conflict,
     )
+}
+
+/// The paths of the images and registries of a server.
+fn add_image_paths(mut paths: PathsBuilder) -> PathsBuilder {
+    let engine = ("engine", "`docker` or `podman` (of root)");
+    let done = |id, summary, conflict: &str| {
+        operation(
+            id,
+            summary,
+            changed(conflict).response("400", error("The body is not what this endpoint takes")),
+        )
+    };
+    let refused = "The level does not allow it, Rakitra made the image for an \
+                   app, a container uses it, or the engine refused";
+    let images = [
+        (
+            SERVER_IMAGE_PULL_PATH,
+            "pull_server_image",
+            "Pulls an image from its registry, from `manage` up",
+            Some("ServerImageRequest"),
+        ),
+        (
+            SERVER_IMAGE_TAG_PATH,
+            "tag_server_image",
+            "Gives an image another name, from `manage` up",
+            Some("ServerImageTagRequest"),
+        ),
+        (
+            SERVER_IMAGE_PUSH_PATH,
+            "push_server_image",
+            "Pushes an image to its registry, from `manage` up. Needs sudo mode",
+            Some("ServerImageRequest"),
+        ),
+        (
+            SERVER_IMAGE_REMOVE_PATH,
+            "remove_server_image",
+            "Removes an image, from `manage` up. Needs sudo mode",
+            Some("ServerImageRequest"),
+        ),
+        (
+            SERVER_IMAGE_PRUNE_PATH,
+            "prune_server_images",
+            "Removes the images without a name or a container, from `manage` \
+             up. Needs sudo mode",
+            None,
+        ),
+        (
+            SERVER_IMAGE_BUILD_PATH,
+            "build_server_image",
+            "Builds an image from a Git or archive URL, from `manage` up. \
+             Needs sudo mode",
+            Some("ServerImageBuildRequest"),
+        ),
+    ];
+    for (path, id, summary, schema) in images {
+        let operation = parameters(done(id, summary, refused), &[engine], &[]);
+        let operation = match schema {
+            Some(schema) => with_body(operation, schema),
+            None => operation,
+        };
+        paths = paths.path(
+            path,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Post, operation)
+                .build(),
+        );
+    }
+    let closed = "The level of the server does not allow it";
+    let registries = with_parameters(
+        operation(
+            "server_registries",
+            "The registries the server is logged in to, from `view` up",
+            server_errors(read("Their hosts", "ServerRegistries"), closed),
+        ),
+        &[],
+    );
+    let host = ("host", "The registry, such as `docker.io`");
+    let login = with_body(
+        parameters(
+            done(
+                "log_in_server_registry",
+                "Keeps the login of a registry for pulls and pushes, from \
+                 `manage` up. Needs sudo mode",
+                closed,
+            ),
+            &[host],
+            &[],
+        ),
+        "RegistryLoginRequest",
+    );
+    let logout = parameters(
+        operation(
+            "log_out_server_registry",
+            "Forgets the login of a registry, from `manage` up. Needs sudo mode",
+            changed(closed),
+        ),
+        &[host],
+        &[],
+    );
+    paths
+        .path(
+            SERVER_REGISTRIES_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Get, registries)
+                .build(),
+        )
+        .path(
+            SERVER_REGISTRY_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Put, login)
+                .operation(HttpMethod::Delete, logout)
+                .build(),
+        )
 }
 
 /// The paths of the containers and pods of a server.

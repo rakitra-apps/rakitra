@@ -306,6 +306,64 @@ impl<R: Runner> System<R> {
                     .await
                     .unwrap_or_else(|failure| failed(&failure));
             }
+            HelperRequest::PullServerImage { engine, image } => {
+                return manage::pull_image(self, *engine, image)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::TagServerImage {
+                engine,
+                source,
+                target,
+            } => {
+                return manage::tag_image(self, *engine, source, target)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::PushServerImage { engine, image } => {
+                return manage::push_image(self, *engine, image)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::RemoveServerImage { engine, image } => {
+                return manage::remove_image(self, *engine, image)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::PruneServerImages { engine } => {
+                return manage::prune_images(self, *engine)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::BuildServerImage {
+                engine,
+                url,
+                branch,
+                tag,
+            } => {
+                return manage::build_image(self, *engine, url, branch.as_ref(), tag)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::RegistryLogin {
+                registry,
+                username,
+                password,
+            } => {
+                return manage::registry_login(self, registry, username, password)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::RegistryLogout { registry } => {
+                return manage::registry_logout(self, registry)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
+            HelperRequest::Registries => {
+                return manage::registries(self)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
+            }
             HelperRequest::OpenTerminal {
                 engine,
                 name,

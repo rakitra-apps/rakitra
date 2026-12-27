@@ -27,6 +27,7 @@ use tracing::error;
 use super::{App, answer, failure};
 use crate::access::{Peer, ops};
 
+pub(super) mod images;
 pub(super) mod terminal;
 
 /// How many log lines are answered when the query does not say.
@@ -65,7 +66,8 @@ async fn ask_within(
             | HelperFailure::NotInstalled
             | HelperFailure::Protected
             | HelperFailure::ReachesHost
-            | HelperFailure::InUse => ErrorCode::Conflict,
+            | HelperFailure::InUse
+            | HelperFailure::BuildFailed => ErrorCode::Conflict,
             HelperFailure::NotFound => ErrorCode::NotFound,
             other => {
                 error!(reason = ?other, "a server management request failed");

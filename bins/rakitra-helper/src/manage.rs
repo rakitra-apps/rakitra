@@ -6,6 +6,7 @@
 //! refused.
 
 mod create;
+mod images;
 mod terminal;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -599,6 +600,11 @@ struct Stats {
 }
 
 pub(crate) use create::{create_container, create_pod};
+pub(crate) use images::{
+    build as build_image, login as registry_login, logout as registry_logout,
+    prune as prune_images, pull as pull_image, push as push_image, registries,
+    remove as remove_image, tag as tag_image,
+};
 pub(crate) use terminal::{Terminals, close as close_terminal, close_all as close_terminals};
 pub(crate) use terminal::{open as open_terminal, read as read_terminal, write as write_terminal};
 

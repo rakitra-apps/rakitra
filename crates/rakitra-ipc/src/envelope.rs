@@ -1,7 +1,7 @@
 //! The message envelope, the protocol version check and rejections.
 //!
 //! Every payload is a JSON object. A message is
-//! `{"v":18,"id":"…","body":…}`; a refusal is `{"v":18,"rejected":"…"}`.
+//! `{"v":19,"id":"…","body":…}`; a refusal is `{"v":19,"rejected":"…"}`.
 //! `v` is the only field every version of the protocol keeps, so a receiver
 //! checks it before reading anything else: a peer on another version gets a
 //! version mismatch, never a confusing parse error or a misread message.
@@ -22,7 +22,7 @@ use crate::frame::{Limits, read_frame, write_frame};
 ///
 /// Any change to the envelope or to any message type raises it. Both sides
 /// must speak exactly the same version; there is no negotiation.
-pub const PROTOCOL_VERSION: u16 = 18;
+pub const PROTOCOL_VERSION: u16 = 19;
 
 /// One message with its request id.
 ///
@@ -418,7 +418,7 @@ mod tests {
         .to_payload(largest())
         .unwrap();
 
-        let expected = format!(r#"{{"v":18,"id":"{ID}","body":{{"echo":{{"text":"hi"}}}}}}"#);
+        let expected = format!(r#"{{"v":19,"id":"{ID}","body":{{"echo":{{"text":"hi"}}}}}}"#);
         assert_eq!(String::from_utf8(payload.to_vec()).unwrap(), expected);
     }
 
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn escaped_keys_mean_the_same_field() {
-        let envelope = decode(&format!(r#"{{"v":18,"id":"{ID}","body":"ping"}}"#)).unwrap();
+        let envelope = decode(&format!(r#"{{"v":19,"id":"{ID}","body":"ping"}}"#)).unwrap();
 
         assert_eq!(envelope, Envelope::new(id(), Message::Ping));
     }
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn malformed_or_mismatched_messages_are_invalid() {
         let deep = format!(
-            r#"{{"v":18,"id":"{ID}","body":{}{}}}"#,
+            r#"{{"v":19,"id":"{ID}","body":{}{}}}"#,
             "[".repeat(100_000),
             "]".repeat(100_000)
         );
@@ -546,22 +546,22 @@ mod tests {
             r#"{"v":-1}"#.to_owned(),
             r#"{"v":65536}"#.to_owned(),
             r#"{"v":true}"#.to_owned(),
-            r#"{"v":18,"v":18}"#.to_owned(),
-            format!(r#"{{"v":18,"id":"{ID}","body":"ping","extra":0}}"#),
-            format!(r#"{{"v":18,"id":"{ID}","id":"{ID}","body":"ping"}}"#),
-            format!(r#"{{"v":18,"id":"{ID}"}}"#),
-            format!(r#"{{"v":18,"id":"{ID}","body":null}}"#),
-            r#"{"v":18,"body":"ping"}"#.to_owned(),
-            r#"{"v":18,"id":"0190f3c4-7a1b-4c2d-8e3f-4a5b6c7d8e9f","body":"ping"}"#.to_owned(),
-            format!(r#"{{"v":18,"id":"{ID}","body":"reboot"}}"#),
-            format!(r#"{{"v":18,"id":"{ID}","body":{{"echo":{{"text":"hi","sudo":true}}}}}}"#),
-            format!(r#"{{"v":18,"id":"{ID}","body":{{"count":18446744073709551616}}}}"#),
-            format!(r#"{{"v":18,"id":"{ID}","body":{{"count":-1}}}}"#),
-            format!(r#"{{"v":18,"id":"{ID}","body":"ping"}} trailing"#),
-            format!(r#"{{"v":18,"id":"{ID}","body":"ping""#),
-            format!(r#"{{"v":18,"id":"{ID}","body":"ping","rejected":null}}"#),
-            r#"{"v":18,"rejected":"bored"}"#.to_owned(),
-            r#"{"v":18,"rejected":"invalid_message","id":"x"}"#.to_owned(),
+            r#"{"v":19,"v":19}"#.to_owned(),
+            format!(r#"{{"v":19,"id":"{ID}","body":"ping","extra":0}}"#),
+            format!(r#"{{"v":19,"id":"{ID}","id":"{ID}","body":"ping"}}"#),
+            format!(r#"{{"v":19,"id":"{ID}"}}"#),
+            format!(r#"{{"v":19,"id":"{ID}","body":null}}"#),
+            r#"{"v":19,"body":"ping"}"#.to_owned(),
+            r#"{"v":19,"id":"0190f3c4-7a1b-4c2d-8e3f-4a5b6c7d8e9f","body":"ping"}"#.to_owned(),
+            format!(r#"{{"v":19,"id":"{ID}","body":"reboot"}}"#),
+            format!(r#"{{"v":19,"id":"{ID}","body":{{"echo":{{"text":"hi","sudo":true}}}}}}"#),
+            format!(r#"{{"v":19,"id":"{ID}","body":{{"count":18446744073709551616}}}}"#),
+            format!(r#"{{"v":19,"id":"{ID}","body":{{"count":-1}}}}"#),
+            format!(r#"{{"v":19,"id":"{ID}","body":"ping"}} trailing"#),
+            format!(r#"{{"v":19,"id":"{ID}","body":"ping""#),
+            format!(r#"{{"v":19,"id":"{ID}","body":"ping","rejected":null}}"#),
+            r#"{"v":19,"rejected":"bored"}"#.to_owned(),
+            r#"{"v":19,"rejected":"invalid_message","id":"x"}"#.to_owned(),
             deep,
         ];
         for json in cases {
@@ -581,7 +581,7 @@ mod tests {
             ("invalid_message", Rejection::InvalidMessage),
         ];
         for (wire, reason) in cases {
-            let result = decode(&format!(r#"{{"v":18,"rejected":"{wire}"}}"#));
+            let result = decode(&format!(r#"{{"v":19,"rejected":"{wire}"}}"#));
             assert!(
                 matches!(result, Err(IpcError::Rejected { reason: r }) if r == reason),
                 "{wire}"
@@ -610,7 +610,7 @@ mod tests {
 
     #[test]
     fn invalid_utf8_is_invalid() {
-        let mut payload = format!(r#"{{"v":18,"id":"{ID}","body":{{"echo":{{"text":"#).into_bytes();
+        let mut payload = format!(r#"{{"v":19,"id":"{ID}","body":{{"echo":{{"text":"#).into_bytes();
         payload.extend_from_slice(b"\"\xff\xfe\"}}}");
 
         let result = Envelope::<Message>::from_payload(&payload);
@@ -623,7 +623,7 @@ mod tests {
 
     #[test]
     fn invalid_message_errors_never_quote_the_payload() {
-        let json = format!(r#"{{"v":18,"id":"{ID}","body":{{"count":"hunter2"}}}}"#);
+        let json = format!(r#"{{"v":19,"id":"{ID}","body":{{"count":"hunter2"}}}}"#);
 
         let error = decode(&json).unwrap_err();
 
