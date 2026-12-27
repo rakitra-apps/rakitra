@@ -905,3 +905,25 @@ fn only_a_typed_yes_agrees_at_a_terminal() {
         assert_eq!(put, agreed, "{answer:?}");
     }
 }
+
+#[test]
+fn a_standard_setup_with_a_panel_domain_set_does_not_ask_for_one() {
+    let private = r#"{"mode":"private","domain":"panel.example.com"}"#;
+    let calls = super::with_swap_when_small(super::Step::ALL.to_vec()).len() + 1;
+    let mut replies = vec![("204 No Content", ""); calls];
+    replies.push(("200 OK", ONE_USER));
+    replies.push(("200 OK", ACME_ON));
+    replies.push(("200 OK", private));
+    let script = Script::new(&replies);
+
+    let outcome = rakitra(
+        &["setup", "--profile", "standard", "--confirm-firewall"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(outcome.stdout.contains("rakitra panel mode public"));
+    assert!(!outcome.stdout.contains("rakitra panel domain HOST"));
+}

@@ -361,3 +361,21 @@ fn remove_of_a_name_that_could_steer_the_path_sends_nothing() {
         assert_eq!(outcome.code, EXIT_USAGE, "{bad}: {}", outcome.stderr);
     }
 }
+
+#[test]
+fn a_name_or_kind_of_the_wrong_shape_is_refused_before_any_request() {
+    let (_dir, context) = nowhere();
+    let long = "a".repeat(33);
+    for args in [
+        &["dns", "remove", "-cf", "--yes"][..],
+        &["dns", "remove", "cf-", "--yes"],
+        &["dns", "remove", "C F", "--yes"],
+        &["dns", "add", "cf", "--kind", ""],
+        &["dns", "add", "cf", "--kind", &long],
+        &["dns", "add", "cf", "--kind", "Cloud"],
+    ] {
+        let outcome = rakitra(args, &context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{args:?}: {}", outcome.stderr);
+    }
+}

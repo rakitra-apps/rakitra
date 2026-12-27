@@ -1767,3 +1767,19 @@ fn app_create_of_a_container_built_from_its_source_names_no_image() {
         assert_eq!(script.seen()[2].body, body, "{flag}");
     }
 }
+
+#[test]
+fn app_connections_says_that_strict_is_on_or_prints_json() {
+    let network = r#"{"strict":true,"connections":[]}"#;
+    for (args, shown) in [
+        (&["app", "connections", "web"][..], "strict: on\n"),
+        (&["--json", "app", "connections", "web"], network),
+    ] {
+        let script = Script::new(&[("200 OK", &listings()), ("200 OK", network)]);
+
+        let outcome = rakitra(args, &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        assert!(outcome.stdout.contains(shown), "{}", outcome.stdout);
+    }
+}

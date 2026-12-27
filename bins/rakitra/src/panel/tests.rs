@@ -203,3 +203,20 @@ fn panel_json_prints_the_answer_as_it_came() {
     assert_eq!(outcome.stdout, "{\"mode\":\"private\"}\n");
     script.seen();
 }
+
+#[test]
+fn a_change_of_the_panel_prints_the_answer_as_sent_with_json() {
+    for args in [
+        &["--json", "panel", "domain", "panel.example.com"][..],
+        &["--json", "panel", "mode", "private"],
+        &["--json", "panel", "confirm"],
+    ] {
+        let script = Script::new(&[("200 OK", r#"{"as":"sent"}"#)]);
+
+        let outcome = rakitra(args, &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_OK, "{args:?}: {}", outcome.stderr);
+        assert_eq!(outcome.stdout, "{\"as\":\"sent\"}\n", "{args:?}");
+        script.seen();
+    }
+}
