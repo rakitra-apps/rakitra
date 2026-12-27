@@ -241,7 +241,7 @@ fn steps(
             "connect",
             boxed,
             "registry",
-            "--to",
+            "--address",
             containers::REGISTRY,
         ],
     )?;
