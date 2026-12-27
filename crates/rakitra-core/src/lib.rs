@@ -21,6 +21,7 @@ mod name;
 mod path;
 mod port;
 mod resource;
+mod runtime;
 mod text;
 mod webhook;
 
@@ -45,6 +46,10 @@ pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName
 pub use path::{ParseReleasePathError, ReleasePath};
 pub use port::{AppPort, ParsePortError};
 pub use resource::{CpuQuota, MemorySize, ParseCpuQuotaError, ParseMemorySizeError};
+pub use runtime::{
+    AppRuntime, Container, ContainerEngine, ContainerPort, ImageRef, MAX_IMAGE_REF_LEN,
+    ParseContainerEngineError, ParseContainerPortError, ParseImageRefError,
+};
 pub use webhook::{
     MAX_WEBHOOK_DELIVERY_LEN, ParseWebhookDeliveryError, ParseWebhookProviderError,
     WebhookDelivery, WebhookProvider,

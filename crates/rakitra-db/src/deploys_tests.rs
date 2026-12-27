@@ -50,6 +50,7 @@ async fn fixture() -> Fixture {
             name: name.parse().unwrap(),
             memory: None,
             cpu: None,
+            runtime: rakitra_core::AppRuntime::Native,
         };
         apps.push(db.create_app(&actor, &new).await.unwrap());
     }
@@ -753,6 +754,7 @@ async fn a_deleted_app_takes_its_instances_and_history_and_waits_for_cleanup() {
         name: f.app.name.clone(),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     let early = f.db.create_app(&owner(), &new).await;
     assert!(matches!(early, Err(DbError::Duplicate { .. })), "{early:?}");
@@ -1193,6 +1195,7 @@ async fn served_domains_name_the_worker_their_app_runs_on() {
                 name: "far".parse().unwrap(),
                 memory: None,
                 cpu: None,
+                runtime: rakitra_core::AppRuntime::Native,
             },
         )
         .await

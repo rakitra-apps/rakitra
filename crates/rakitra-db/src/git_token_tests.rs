@@ -59,6 +59,7 @@ async fn app(db: &Database, environment: rakitra_core::EnvironmentId, name: &str
         name: name.parse().unwrap(),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     db.create_app(&owner(), &new).await.unwrap()
 }

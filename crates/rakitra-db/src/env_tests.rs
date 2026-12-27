@@ -38,9 +38,9 @@ fn schema() -> Schema {
              ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e01', 'e', 0);
          INSERT INTO servers VALUES ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 's', 'main', 0);
          INSERT INTO apps VALUES ('{APP}', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02',
-             '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 'web', NULL, NULL, 0);
+             '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 'web', NULL, NULL, 0, 'native', NULL, NULL);
          INSERT INTO apps VALUES ('{OTHER_APP}', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02',
-             '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 'api', NULL, NULL, 0);"
+             '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 'api', NULL, NULL, 0, 'native', NULL, NULL);"
     ))
     .unwrap();
     Schema { _dir: dir, conn }
@@ -463,6 +463,7 @@ async fn fixture() -> Fixture {
         name: "web".parse().unwrap(),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     let app = db.create_app(&actor, &new).await.unwrap();
     Fixture { parent, db, app }
@@ -923,6 +924,7 @@ async fn the_limit_is_per_app() {
                 name: "api".parse().unwrap(),
                 memory: None,
                 cpu: None,
+                runtime: rakitra_core::AppRuntime::Native,
             },
         )
         .await

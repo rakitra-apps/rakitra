@@ -31,9 +31,12 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 ## M1 · Containers
 
 - [x] **1.1** ✅ 📝 Plan, measurements of rootless Podman on every tier 1 distribution, and [ADR 0045](../adr/0045-container-runtime.md) (accepted 2026-12-27).
-- [ ] **1.2** ⬜ The runtime of an app in the database, `rakitra.toml`, the API and the CLI. `rk-<app>` users get subordinate ID ranges.
-- [ ] **1.3** ⬜ 🔒 The Podman driver for registry images: units composed by the helper, ports on `127.0.0.1`, health checks, zero downtime deployment, rollback, logs, app removal. Measures memory with several containers and checks that a container cannot reach the host's loopback.
-- [ ] **1.4** ⬜ 🔒 Dockerfile builds with rootless Podman as `rk-<app>`, with limits on memory, CPU, disk and time.
+- [ ] **1.2** 🔄 The runtime of an app in the database, the API and the CLI. The `rk-<app>` of a container app gets a range of subordinate IDs ([amendment 1.2](../adr/0045-container-runtime.md#amendment-12)).
+  - [x] **1.2a** ✅ Validated types for the runtime, the image and the container port; migration 0025.
+  - [ ] **1.2b** 🔄 API, OpenAPI and CLI. A container app cannot be deployed before 1.3.
+  - [ ] **1.2c** ⬜ 🔒 IPC request and helper code that give `rk-<app>` its subordinate IDs.
+- [ ] **1.3** ⬜ 🔒 The Podman driver for registry images: units composed by the helper, ports on `127.0.0.1`, health checks, zero downtime deployment, rollback, logs, app removal, and the options that relax the container defaults (API, CLI, audit log). Measures memory with several containers and checks that a container cannot reach the host's loopback.
+- [ ] **1.4** ⬜ 🔒 Dockerfile builds with rootless Podman as `rk-<app>`, with limits on memory, CPU, disk and time. `rakitra.toml` gets its container keys.
 - [ ] **1.5** ⬜ 🔒 📝 📦 Compose: a strict parser for the accepted subset. The YAML dependency needs its own approval.
 - [ ] **1.6** ⬜ 🔒 📝 The Docker driver: the helper runs the `docker` command from a typed spec.
 - [ ] **1.7** ⬜ 🔒 Containers on workers and on Alpine (OpenRC), and installer support.
@@ -101,3 +104,7 @@ Approved on 2026-12-27.
 | K7 | Order after M1 | Authentication, databases, web UI, terminal UI, so that the web pages are built once |
 | K8 | Releases | `v0.3.0` at the end of the phase, with a `v0.3.0-alpha.N` after M1 so containers can be tried earlier |
 | K9 | Containers ([ADR 0045](../adr/0045-container-runtime.md)) | The strongest unit sandbox each distribution accepts; `slirp4netns` where it exists, `pasta` otherwise; no capabilities and a read-only root by default |
+| K10 | `rakitra.toml` for containers (step 1.2) | Its container keys arrive with Dockerfile builds in 1.4, because an app from a registry image has no source |
+| K11 | Relaxing the container defaults (step 1.2) | Stored on the app and set through the API and the CLI in 1.3, not in `rakitra.toml` |
+| K12 | Subordinate IDs (step 1.2) | Only for container apps |
+| K13 | Runtime of an app (step 1.2) | Fixed at creation; the image names its registry host; no container apps on workers before 1.7 |

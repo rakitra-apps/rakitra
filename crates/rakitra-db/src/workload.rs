@@ -9,8 +9,9 @@
 use std::str::FromStr;
 
 use rakitra_core::{
-    AppId, AppName, CpuQuota, DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname,
-    MemorySize, ProjectId, ProjectName, ServerId, ServerName, WildcardHost,
+    AppId, AppName, AppRuntime, Container, ContainerPort, CpuQuota, DomainHost, DomainId,
+    EnvironmentId, EnvironmentName, Hostname, MemorySize, ProjectId, ProjectName, ServerId,
+    ServerName, WildcardHost,
 };
 
 use crate::DbError;
@@ -90,6 +91,8 @@ pub struct NewApp {
     pub memory: Option<MemorySize>,
     /// Its CPU limit; `None` for no limit of its own.
     pub cpu: Option<CpuQuota>,
+    /// How it runs; it never changes.
+    pub runtime: AppRuntime,
 }
 
 /// An app.
@@ -108,6 +111,8 @@ pub struct App {
     pub memory: Option<MemorySize>,
     /// Its CPU limit; `None` for no limit of its own.
     pub cpu: Option<CpuQuota>,
+    /// How it runs, as chosen when it was created.
+    pub runtime: AppRuntime,
     /// When it was created, in Unix milliseconds.
     pub created_at_unix_ms: i64,
 }
@@ -154,7 +159,8 @@ pub(crate) type ProjectRow = (String, String, i64);
 pub(crate) type EnvironmentRow = (String, String, String, i64);
 
 /// The columns of `SELECT id, environment_id, server_id, name,
-/// memory_bytes, cpu_percent, created_at FROM apps`.
+/// memory_bytes, cpu_percent, created_at, runtime, image, container_port FROM
+/// apps`.
 pub(crate) type AppRow = (
     String,
     String,
@@ -163,6 +169,9 @@ pub(crate) type AppRow = (
     Option<i64>,
     Option<i64>,
     i64,
+    String,
+    Option<String>,
+    Option<i64>,
 );
 
 /// The columns of an [`AppRow`] followed by the project's id and name and
@@ -175,6 +184,9 @@ pub(crate) type AppListingRow = (
     Option<i64>,
     Option<i64>,
     i64,
+    String,
+    Option<String>,
+    Option<i64>,
     String,
     String,
     String,
@@ -232,7 +244,18 @@ pub(crate) fn environment(
 
 /// Decodes a stored app.
 pub(crate) fn app(
-    (id, environment_id, server_id, name, memory, cpu, created): AppRow,
+    (
+        id,
+        environment_id,
+        server_id,
+        name,
+        memory,
+        cpu,
+        created,
+        runtime,
+        image,
+        container_port,
+    ): AppRow,
 ) -> Result<App, DbError> {
     let memory = memory
         .map(|bytes| {
@@ -257,8 +280,39 @@ pub(crate) fn app(
         name: parse(&name, "app name")?,
         memory,
         cpu,
+        runtime: app_runtime(&runtime, image, container_port)?,
         created_at_unix_ms: created,
     })
+}
+
+/// Decodes how a stored app runs.
+fn app_runtime(
+    runtime: &str,
+    image: Option<String>,
+    port: Option<i64>,
+) -> Result<AppRuntime, DbError> {
+    let corrupt = || DbError::Corrupt {
+        what: "app runtime",
+    };
+    if runtime == "native" {
+        return match (image, port) {
+            (None, None) => Ok(AppRuntime::Native),
+            _ => Err(corrupt()),
+        };
+    }
+    let (Some(image), Some(port)) = (image, port) else {
+        return Err(corrupt());
+    };
+    Ok(AppRuntime::Container(Container {
+        engine: parse(runtime, "app runtime")?,
+        image: parse(&image, "app image")?,
+        port: u16::try_from(port)
+            .ok()
+            .and_then(|port| ContainerPort::try_from(port).ok())
+            .ok_or(DbError::Corrupt {
+                what: "app container port",
+            })?,
+    }))
 }
 
 /// Decodes an app and the names of where it lives.
@@ -271,13 +325,27 @@ pub(crate) fn app_listing(
         memory,
         cpu,
         created,
+        runtime,
+        image,
+        container_port,
         project_id,
         project_name,
         environment_name,
     ): AppListingRow,
 ) -> Result<AppListing, DbError> {
     Ok(AppListing {
-        app: app((id, environment_id, server_id, name, memory, cpu, created))?,
+        app: app((
+            id,
+            environment_id,
+            server_id,
+            name,
+            memory,
+            cpu,
+            created,
+            runtime,
+            image,
+            container_port,
+        ))?,
         project_id: parse(&project_id, "project id")?,
         project_name: parse(&project_name, "project name")?,
         environment_name: parse(&environment_name, "environment name")?,

@@ -289,6 +289,7 @@ mod tests {
                 name: name.parse().unwrap(),
                 memory: None,
                 cpu: None,
+                runtime: rakitra_core::AppRuntime::Native,
             };
             ids.push(db.create_app(&owner(), &new).await.unwrap().id);
         }

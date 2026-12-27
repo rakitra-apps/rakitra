@@ -447,6 +447,7 @@ impl Database {
             name: new.name.clone(),
             memory: new.memory,
             cpu: new.cpu,
+            runtime: new.runtime.clone(),
             created_at_unix_ms: now_unix_ms(),
         };
         let actor = actor.clone();
@@ -471,7 +472,22 @@ impl Database {
                     .map(|size| i64::try_from(size.bytes()).unwrap_or(i64::MAX));
                 let cpu = app.cpu.map(u16::from);
                 let id = app.id.to_string();
-                let row = params![id, environment, server, name, memory, cpu, now];
+                let runtime = app.runtime.name();
+                let container = app.runtime.container();
+                let image = container.map(|container| container.image.as_str());
+                let port = container.map(|container| container.port.get());
+                let row = params![
+                    id,
+                    environment,
+                    server,
+                    name,
+                    memory,
+                    cpu,
+                    now,
+                    runtime,
+                    image,
+                    port
+                ];
                 tx.execute(sql::INSERT_APP, row)?;
                 let target = target(name, &app.id);
                 Ok((app, target))

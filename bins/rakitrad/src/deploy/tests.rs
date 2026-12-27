@@ -401,6 +401,7 @@ async fn fixture() -> Fixture {
         name: "web".parse().unwrap(),
         memory: Some("256M".parse().unwrap()),
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     let app = database.create_app(&actor, &new).await.unwrap();
     let deployer = fake_engine(database, dir.path());
@@ -1976,6 +1977,7 @@ async fn a_source_is_kept_only_for_its_own_apps_queue() {
         name: "api".parse().unwrap(),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     let api = f.db().create_app(&owner(), &new).await.unwrap();
     let theirs = f

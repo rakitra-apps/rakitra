@@ -807,6 +807,7 @@ async fn on_a_worker(
                 name: "edge".parse().unwrap(),
                 memory: None,
                 cpu: None,
+                runtime: rakitra_core::AppRuntime::Native,
             },
         )
         .await

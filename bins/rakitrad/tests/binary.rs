@@ -221,6 +221,7 @@ mod support {
             name: "web".parse().unwrap(),
             memory: None,
             cpu: None,
+            runtime: rakitra_core::AppRuntime::Native,
         };
         let app = database.create_app(&actor, &new).await.unwrap();
         let value = SecretString::from("v".to_owned());

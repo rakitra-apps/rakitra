@@ -107,3 +107,20 @@ The helper composes the unit and the whole `podman` command from a typed spec, a
 - Compose and Docker get their own ADRs before their steps.
 - New IPC requests and unit rendering get fuzz targets, and the system tests gain a container scenario on every image.
 - Updated on acceptance: [02-runtime](../02-runtime.md), [04-security](../04-security.md), [09-platform-support](../09-platform-support.md), [01-architecture](../01-architecture.md).
+
+## Amendment 1.2
+
+Approved by the owner on 2026-12-27. It replaces two points of the decision and records what step 1.2 stores and sends.
+
+Changes to the decision:
+
+- **Relaxing the container defaults** is stored on the app and set through the API and the CLI, not in `rakitra.toml`. An app that runs an image from a registry has no source, so it has no file to read. The options arrive with the driver in step 1.3. `rakitra.toml` gets its container keys with Dockerfile builds in step 1.4.
+- **Subordinate IDs** are given only to the `rk-<app>` of a container app. A native app needs no user namespace, and a range it does not use is one more thing its user could abuse.
+
+What step 1.2 adds:
+
+- **The runtime of an app** is chosen when it is created and never changes. It is `native` (the default), `podman` or `docker`. The database already accepts `docker`, so step 1.6 does not rebuild the table; the API refuses it until then.
+- **A container app** has an image and the port the process listens on inside the container. The image names its registry host (`docker.io/library/nginx:1.27`): a bare name such as `nginx` is refused, because which registry it means would depend on the server's configuration.
+- **Database**: migration 0025 adds `runtime`, `image` and `container_port` to `apps`. A native app has neither of the last two, a container app has both.
+- **API and CLI**: creating an app takes an optional `container` object (`image`, `port`), and `rakitra app create` takes `--image` and `--port`. Until step 1.3 a container app cannot be deployed, and until step 1.7 it cannot be created on a worker.
+- **IPC**: a new request, `allocate_sub_ids { app }`, gives `rk-<app>` 65,536 IDs in `/etc/subuid` and `/etc/subgid`. It is a request of its own, not a field of `create_app_user`, so an older helper refuses what it does not know.

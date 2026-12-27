@@ -301,6 +301,7 @@ pub async fn create_app(
         name,
         memory,
         cpu,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     Ok(database.create_app(permit.actor(), &new).await?)
 }

@@ -91,22 +91,23 @@ pub(crate) const ENVIRONMENT_HAS_APPS: &str =
 pub(crate) const DELETE_ENVIRONMENT: &str = "DELETE FROM environments WHERE id = ?1";
 
 pub(crate) const INSERT_APP: &str = "INSERT INTO apps \
-     (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at) \
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+     (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at, runtime, \
+     image, container_port) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
 
 pub(crate) const APP: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at FROM apps WHERE id = ?1";
+     cpu_percent, created_at, runtime, image, container_port FROM apps WHERE id = ?1";
 
 pub(crate) const APP_BY_NAME: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at FROM apps WHERE name = ?1";
+     cpu_percent, created_at, runtime, image, container_port FROM apps WHERE name = ?1";
 
 pub(crate) const APPS: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at FROM apps WHERE environment_id = ?1 ORDER BY name";
+     cpu_percent, created_at, runtime, image, container_port FROM apps WHERE environment_id = ?1 ORDER BY name";
 
 /// Every app, or the one named `?1` when it is not NULL, with the project
 /// and environment it lives in.
 pub(crate) const APP_LISTINGS: &str = "SELECT a.id, a.environment_id, a.server_id, a.name, \
-     a.memory_bytes, a.cpu_percent, a.created_at, p.id, p.name, e.name \
+     a.memory_bytes, a.cpu_percent, a.created_at, a.runtime, a.image, a.container_port, p.id, \
+     p.name, e.name \
      FROM apps a JOIN environments e ON e.id = a.environment_id \
      JOIN projects p ON p.id = e.project_id \
      WHERE ?1 IS NULL OR a.name = ?1 ORDER BY a.name";

@@ -6,8 +6,9 @@
 use std::path::PathBuf;
 
 use rakitra_core::{
-    AppId, AppName, CpuQuota, DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname,
-    MemorySize, ProjectId, ProjectName, ServerId, ServerName,
+    AppId, AppName, AppRuntime, Container, ContainerEngine, CpuQuota, DomainHost, DomainId,
+    EnvironmentId, EnvironmentName, Hostname, MemorySize, ProjectId, ProjectName, ServerId,
+    ServerName,
 };
 
 use crate::{
@@ -95,6 +96,7 @@ fn new_app(environment: &Environment, server: &Server, name: &str) -> NewApp {
         name: app_name(name),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     }
 }
 
@@ -452,6 +454,35 @@ async fn environments_need_their_project_and_a_free_name() {
         [t.environment]
     );
     assert_eq!(audit(&f.db).await.len(), events);
+}
+
+#[tokio::test]
+async fn a_container_app_keeps_its_image_and_port() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    for (name, engine, port) in [
+        ("podman", ContainerEngine::Podman, 1_u16),
+        ("docker", ContainerEngine::Docker, u16::MAX),
+    ] {
+        let runtime = AppRuntime::Container(Container {
+            engine,
+            image: "docker.io/library/nginx:1.27".parse().unwrap(),
+            port: port.try_into().unwrap(),
+        });
+        let new = NewApp {
+            runtime: runtime.clone(),
+            ..new_app(&t.environment, &t.server, name)
+        };
+
+        let app = f.db.create_app(&owner(), &new).await.unwrap();
+
+        assert_eq!(app.runtime, runtime);
+        assert_eq!(f.db.app(app.id).await.unwrap(), Some(app.clone()));
+        let listed = f.db.app_listings(Some(&app.name)).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].app, app);
+    }
+    assert_eq!(t.app.runtime, AppRuntime::Native);
 }
 
 #[tokio::test]
@@ -1070,6 +1101,30 @@ fn corruptions() -> Vec<(&'static str, String, &'static str)> {
         ("apps", "cpu_percent = 10001".to_owned(), "app cpu"),
         ("apps", "cpu_percent = 65537".to_owned(), "app cpu"),
         ("apps", "cpu_percent = -1".to_owned(), "app cpu"),
+        ("apps", "runtime = 'lxc'".to_owned(), "app runtime"),
+        ("apps", "runtime = 'podman'".to_owned(), "app runtime"),
+        ("apps", "image = 'a.io/app'".to_owned(), "app runtime"),
+        ("apps", "container_port = 80".to_owned(), "app runtime"),
+        (
+            "apps",
+            "runtime = 'lxc', image = 'a.io/app', container_port = 80".to_owned(),
+            "app runtime",
+        ),
+        (
+            "apps",
+            "runtime = 'podman', image = 'nginx', container_port = 80".to_owned(),
+            "app image",
+        ),
+        (
+            "apps",
+            "runtime = 'podman', image = 'a.io/app', container_port = 0".to_owned(),
+            "app container port",
+        ),
+        (
+            "apps",
+            "runtime = 'docker', image = 'a.io/app', container_port = 65536".to_owned(),
+            "app container port",
+        ),
         ("domains", "id = 'not-a-uuid'".to_owned(), "domain id"),
         (
             "domains",

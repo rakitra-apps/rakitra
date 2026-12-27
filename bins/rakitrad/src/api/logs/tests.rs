@@ -75,6 +75,7 @@ async fn web(f: &Fixture) -> AppId {
         name: "web".parse().unwrap(),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     db.create_app(&actor, &new).await.unwrap().id
 }

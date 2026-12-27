@@ -1038,6 +1038,7 @@ async fn a_round_with_the_real_orderer_books_a_failed_order_against_its_domain()
         name: "web".parse().unwrap(),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     let app = database.create_app(&actor, &new).await.unwrap().id;
     let domain = database
