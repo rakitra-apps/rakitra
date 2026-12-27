@@ -251,6 +251,8 @@ What the rules do **not** cover:
 - **The services of one Compose app**, which share a pod and reach each other.
 - **Other servers.** A connection stays on one server.
 
+A rootless Podman app pulls its images as its own user, so strict mode applies to the pull too. Public registries are not affected. A registry that listens on the server or on a private network has to be declared as a connection of the app, or the next deployment fails while pulling.
+
 ## Supply chain
 
 - Releases are signed and have SHA-256 checksums. The `release.yml` workflow builds static musl binaries from a tag on `main`, writes `SHA256SUMS`, then signs it with keyless cosign: the certificate names the workflow and tag that made it, so there is no private key to protect. To verify release `vX.Y.Z` (cosign 2.4 or newer):

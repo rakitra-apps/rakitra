@@ -232,6 +232,19 @@ fn steps(
     reaches(vm, NATIVE_DOMAIN, &service, true)?;
     reaches(vm, DOCKER_DOMAIN, &from_docker, true)?;
 
+    // A rootless app pulls as its own user, so its rules cover the pull
+    // from the registry of this server.
+    cli(
+        vm,
+        &[
+            "app",
+            "connect",
+            boxed,
+            "registry",
+            "--to",
+            containers::REGISTRY,
+        ],
+    )?;
     restrict(vm, web, boxed)?;
     restrict(vm, boxed, web)?;
     restrict(vm, DOCKER_APP, web)?;
