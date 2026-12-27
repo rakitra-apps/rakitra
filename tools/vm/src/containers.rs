@@ -380,7 +380,7 @@ pub(crate) mod tests {
     use super::*;
 
     use crate::exec::Output;
-    use crate::fake::{fake_tools, ok, with_vm};
+    use crate::fake::{fake_tools, ok, unrunnable, with_vm};
 
     /// What a VM where everything works answers to `line`.
     pub(crate) fn healthy(line: &str, deleted: bool) -> Output {
@@ -483,5 +483,28 @@ pub(crate) mod tests {
             result,
             Err(ContainersError::Unexpected { what, .. }) if what.contains("127.0.0.1 only")
         ));
+    }
+
+    #[test]
+    fn a_vm_that_stops_working_at_any_step_fails_the_scenario() {
+        for broken in 0.. {
+            let cache = rakitra_testkit::private_dir().unwrap();
+            let (_dir, tools) = fake_tools();
+            let mut deleted = false;
+            let (result, lines) = with_vm(
+                move |line, index| {
+                    if index == broken {
+                        return Err(unrunnable());
+                    }
+                    deleted |= line.contains("'delete' 'box2'");
+                    Ok(healthy(line, deleted))
+                },
+                |vm| run(vm, &tools, "debian-13", cache.path()),
+            );
+            if lines.len() <= broken {
+                break;
+            }
+            assert!(result.is_err(), "step {broken}: {}", lines[broken]);
+        }
     }
 }

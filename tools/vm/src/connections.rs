@@ -322,7 +322,7 @@ pub(crate) mod tests {
 
     use crate::app::BODY;
     use crate::exec::Output;
-    use crate::fake::{failed, fake_tools, ok, with_vm};
+    use crate::fake::{failed, fake_tools, ok, unrunnable, with_vm};
 
     /// What a VM where everything works answers to the lines of this
     /// scenario; `None` for the others. `strict` holds the apps made strict
@@ -424,5 +424,28 @@ pub(crate) mod tests {
     fn only_debian_13_needs_the_command_apart() {
         assert!(packages("debian-13").contains(&"docker-cli"));
         assert!(!packages("ubuntu-24.04").contains(&"docker-cli"));
+    }
+
+    #[test]
+    fn a_vm_that_stops_working_at_any_step_fails_the_scenario() {
+        for broken in 0.. {
+            let cache = rakitra_testkit::private_dir().unwrap();
+            let (_dir, tools) = fake_tools();
+            let (mut strict, mut deleted) = (false, false);
+            let (result, lines) = with_vm(
+                move |line, index| {
+                    if index == broken {
+                        return Err(unrunnable());
+                    }
+                    Ok(answers(line, &mut strict, &mut deleted)
+                        .unwrap_or_else(|| ok(&format!("200\n{BODY}v1\n"))))
+                },
+                |vm| run(vm, &tools, "debian-13", cache.path()),
+            );
+            if lines.len() <= broken {
+                break;
+            }
+            assert!(result.is_err(), "step {broken}: {}", lines[broken]);
+        }
     }
 }

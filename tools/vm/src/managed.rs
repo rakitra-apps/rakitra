@@ -465,7 +465,7 @@ pub(crate) mod tests {
     use super::*;
 
     use crate::exec::Output;
-    use crate::fake::{failed, ok, with_vm};
+    use crate::fake::{failed, ok, unrunnable, with_vm};
 
     /// What the fake VM remembers.
     #[derive(Debug, Default)]
@@ -618,6 +618,26 @@ pub(crate) mod tests {
             error.starts_with("the service is as it was told"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_vm_that_stops_working_at_any_step_fails_the_scenario() {
+        let steps = scenario(|_| None).1.len();
+
+        for broken in 0..steps {
+            let mut fake = Fake::default();
+            let (result, lines) = with_vm(
+                move |line, index| {
+                    if index == broken {
+                        return Err(unrunnable());
+                    }
+                    Ok(answers(line, &mut fake).unwrap_or_else(|| ok("")))
+                },
+                run,
+            );
+
+            assert!(result.is_err(), "step {broken}: {:?}", lines.get(broken));
+        }
     }
 
     #[test]
