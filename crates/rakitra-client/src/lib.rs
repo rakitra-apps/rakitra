@@ -221,6 +221,7 @@ pub struct InvalidToken;
 pub struct Client {
     peer: Peer,
     token: Option<SessionToken>,
+    answer_timeout: Duration,
 }
 
 /// A byte stream a connection can go over.
@@ -353,6 +354,7 @@ impl Client {
                 first: Some(first),
             },
             token: None,
+            answer_timeout: ANSWER_TIMEOUT,
         })
     }
 
@@ -361,6 +363,7 @@ impl Client {
         Self {
             peer: Peer::Dialed(Arc::new(connector)),
             token: None,
+            answer_timeout: ANSWER_TIMEOUT,
         }
     }
 
@@ -376,6 +379,7 @@ impl Client {
                 last: Turn::Fresh,
             },
             token: None,
+            answer_timeout: ANSWER_TIMEOUT,
         }
     }
 
@@ -417,6 +421,13 @@ impl Client {
         // driver's own error has nothing more to say.
         let task = tokio::spawn(async move { connection.with_upgrades().await.is_ok() });
         Ok((sender, Driver { task }))
+    }
+
+    /// How long the answer of a request without a stream or an upload is
+    /// waited for, instead of [`ANSWER_TIMEOUT`]: for an operation that is
+    /// known to take long, such as pulling or building an image.
+    pub const fn set_answer_timeout(&mut self, timeout: Duration) {
+        self.answer_timeout = timeout;
     }
 
     /// Sends `token` with every later request.
@@ -692,7 +703,7 @@ impl Client {
         let kind = body.is_some().then_some("application/json");
         let body = RequestBody::Whole(Full::new(body.unwrap_or_default()));
         let request = self.request(method, path, kind, body)?;
-        tokio::time::timeout(ANSWER_TIMEOUT, self.exchange(request))
+        tokio::time::timeout(self.answer_timeout, self.exchange(request))
             .await
             .map_err(|_| Error::Timeout)?
     }

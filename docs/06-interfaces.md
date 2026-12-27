@@ -179,6 +179,22 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 - `POST /v1/servers/{id}/volumes/{engine}/create` and `/remove` take `{"name": ...}`, and `POST /v1/servers/{id}/networks/{engine}/create` takes `{"name": ..., "internal": false}` (`remove` takes `{"name": ...}`). Volumes use the local driver without options and networks are bridges. `.../prune` removes, for volumes, only those without a name that no container uses, and for networks those the engine lets go of. All need `manage` and sudo mode and answer `204`, or `409` for a taken or kept name and for what a container uses. What Rakitra made for its apps is never removed.
 - `/v1/servers/{id}/secrets` and `/configs` are Rakitra's own, for the containers it creates ([ADR 0052](adr/0052-server-secrets-and-configs.md)). `GET` lists names and when they were set, `PUT .../{name}` with `{"value": ...}` makes or replaces one, and `DELETE` removes it (`409` while a container uses it); changes need sudo mode. `GET /v1/servers/{id}/configs/{name}` answers the value; there is no such request for a secret.
 - `rakitra terminal <SERVER> <docker|podman> <CONTAINER>` opens a shell inside a running container, from `manage` up and with sudo mode. It needs a terminal on stdin and stdout, puts it in raw mode so that `Ctrl-C` and `Ctrl-D` reach the container, and sends the size of the window when it changes. Leave the shell to end the session. It also works with `--remote`, over `ssh://` and `https://`. The API is `GET /v1/servers/{id}/containers/{engine}/{name}/terminal?rows=&cols=`, a WebSocket: binary messages carry what is typed and printed, a text message `{"rows":40,"cols":120}` resizes, and the close frame says why it ended. A request with a session cookie must send the panel's own `Origin`.
+- The CLI commands of server management name the server first. `ENGINE` is `docker` or `podman` (of root); a list also takes `app:<name>`, the engine of an app. They work with `--remote` and `--json`, and what is removed or pruned is asked about first unless `--yes` is given.
+
+  | Command | Actions |
+  |---|---|
+  | `rakitra server level <SERVER> [off\|view\|manage]` | show the level, or lower it |
+  | `rakitra container` | `list`, `show`, `usage`, `logs`, `start`, `stop`, `restart`, `create`, `remove` |
+  | `rakitra pod` | `list`, `create`, `start`, `stop`, `restart`, `remove` |
+  | `rakitra image` | `list`, `disk-use`, `pull`, `tag`, `push`, `build`, `remove`, `prune` |
+  | `rakitra volume`, `rakitra network` | `list`, `create`, `remove`, `prune` |
+  | `rakitra registry` | `list`, `login`, `logout` |
+  | `rakitra stack` | `create <SERVER> <ENGINE> <NAME> <FILE>`, from a Compose file |
+  | `rakitra service` | `list`, `start`, `stop`, `restart`, `enable`, `disable`, `logs` |
+  | `rakitra secret` | `list`, `set`, `remove` |
+  | `rakitra config` | `list`, `get`, `set`, `remove` |
+
+  A secret is never an argument. The value of a secret or config and a registry password are asked without echo on a terminal, or read from stdin; `set` also takes `--from-file`. The variables of a new container come from `--env-file`, a `NAME=VALUE` per line.
 
 ### Panel
 

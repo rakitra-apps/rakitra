@@ -30,6 +30,7 @@ mod connections;
 mod deploys;
 mod dns;
 mod domains;
+mod engines;
 pub mod framing;
 mod join;
 mod logs;
@@ -315,6 +316,11 @@ where
         Some(("panel", sub)) => panel::panel(context, &options, sub, &mut io),
         Some(("setup", sub)) => setup::setup(context, &options, sub, &mut io),
         Some(("server-management", sub)) => management::server_management(&options, sub),
+        Some((
+            group @ ("container" | "pod" | "image" | "volume" | "network" | "registry" | "stack"
+            | "service" | "secret" | "config"),
+            sub,
+        )) => engines::engines(context, &options, group, sub, &mut io),
         Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
         Some(("session", sub)) => account::session(context, &options, sub, &mut io),
@@ -381,6 +387,7 @@ fn command() -> Command {
         .subcommand(join::command())
         .subcommand(setup::command())
         .subcommand(management::command())
+        .subcommands(engines::commands())
         .subcommand(users::command())
         .subcommand(account::session_command())
         .subcommand(account::audit_command())
