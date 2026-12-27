@@ -13394,6 +13394,38 @@
         },
         "additionalProperties": false
       },
+      "ServerNetworkRemoveRequest": {
+        "type": "object",
+        "description": "The network to remove.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ServerNetworkRequest": {
+        "type": "object",
+        "description": "The network to create.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "internal": {
+            "type": "boolean",
+            "description": "Its containers cannot reach anything outside the server."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          }
+        },
+        "additionalProperties": false
+      },
       "ServerRegistries": {
         "type": "object",
         "description": "The registries a server is logged in to.",
@@ -13418,6 +13450,20 @@
           "main",
           "worker"
         ]
+      },
+      "ServerVolumeRequest": {
+        "type": "object",
+        "description": "The volume to create or remove.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          }
+        },
+        "additionalProperties": false
       },
       "Servers": {
         "type": "object",

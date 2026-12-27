@@ -1079,6 +1079,9 @@ impl ErrorCode {
     ServerImageRequest,
     ServerImageTagRequest,
     ServerImageBuildRequest,
+    ServerVolumeRequest,
+    ServerNetworkRequest,
+    ServerNetworkRemoveRequest,
     ServerItemSummary,
     ServerItemList,
     ServerItemValueRequest,
@@ -1759,6 +1762,25 @@ mod tests {
             api: 1,
             ipc: 1,
             schema: 1,
+        }
+    }
+
+    #[test]
+    fn every_reference_resolves() {
+        let document = document();
+        let mut pending = vec![&document];
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Object(map) => {
+                    if let Some(reference) = map.get("$ref").and_then(Value::as_str) {
+                        let pointer = reference.strip_prefix('#').unwrap();
+                        assert!(document.pointer(pointer).is_some(), "{reference}");
+                    }
+                    pending.extend(map.values());
+                }
+                Value::Array(items) => pending.extend(items),
+                _ => {}
+            }
         }
     }
 
