@@ -25,6 +25,8 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 - The web UI manages an app's domains and certificates, environment variables,
   Git source (token and webhook) and connections to other apps, and the DNS
   providers used for DNS-01 certificates.
+- The web UI adds and removes worker servers, shows the audit log, and sets
+  the panel domain and whether the panel is public.
 - Server management has CLI commands: `rakitra container`, `pod`, `image`, `volume`, `network`, `registry`, `stack`, `service`, `secret`, `config` and `rakitra server level`. A secret, a registry password and the variables of a new container are read from the terminal, stdin or a file, never from the arguments.
 
 ## [0.2.2] - 2026-12-27

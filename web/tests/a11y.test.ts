@@ -6,6 +6,9 @@ for (const [path, heading] of [
   ['/', 'Overview'],
   ['/account', 'Account'],
   ['/dns-providers', 'DNS providers'],
+  ['/servers', 'Servers'],
+  ['/audit', 'Audit log'],
+  ['/settings', 'Settings'],
   ['/projects', 'Projects'],
 ] as const) {
   test(`${path} has no accessibility violation`, async ({ page }) => {
