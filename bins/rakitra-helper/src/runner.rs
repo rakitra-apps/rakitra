@@ -20,6 +20,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 /// `useradd`, from the `passwd` package on Debian and Ubuntu.
 pub(crate) const USERADD: &str = "/usr/sbin/useradd";
 
+/// `usermod`, from the same package.
+pub(crate) const USERMOD: &str = "/usr/sbin/usermod";
+
 /// `userdel`, from the same package.
 pub(crate) const USERDEL: &str = "/usr/sbin/userdel";
 

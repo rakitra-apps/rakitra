@@ -184,6 +184,12 @@ pub enum HelperRequest {
         /// The app.
         app: AppName,
     },
+    /// Gives the user `rk-<app>` of a container app 65,536 subordinate user
+    /// and group IDs, in ranges no other user holds.
+    AllocateSubIds {
+        /// The app.
+        app: AppName,
+    },
     /// Writes the systemd unit of one instance of an app and reloads systemd.
     WriteUnit {
         /// What the unit runs.
@@ -302,6 +308,7 @@ impl HelperRequest {
             | Self::Harden { .. }
             | Self::CreateAppUser { .. }
             | Self::DeleteAppUser { .. }
+            | Self::AllocateSubIds { .. }
             | Self::WriteUnit { .. }
             | Self::RemoveUnit { .. }
             | Self::Service { .. }
@@ -866,6 +873,10 @@ mod tests {
                 r#"{"delete_app_user":{"app":"web"}}"#.to_owned(),
             ),
             (
+                HelperRequest::AllocateSubIds { app: app() },
+                r#"{"allocate_sub_ids":{"app":"web"}}"#.to_owned(),
+            ),
+            (
                 HelperRequest::WriteUnit { spec: spec() },
                 format!(r#"{{"write_unit":{{"spec":{}}}}}"#, spec_json()),
             ),
@@ -1267,6 +1278,9 @@ b""#,
             r#"{"create_app_user":{"user":"root"}}"#,
             r#"{"create_app_user":{}}"#,
             r#""create_app_user""#,
+            r#"{"allocate_sub_ids":{}}"#,
+            r#"{"allocate_sub_ids":{"app":"web","start":0}}"#,
+            r#"{"allocate_sub_ids":{"app":"../web"}}"#,
             r#"{"remove_unit":{"app":"web"}}"#,
             r#"{"remove_unit":{"app":"web","port":19999}}"#,
             r#"{"service":{"app":"web","port":20001,"action":"enable"}}"#,

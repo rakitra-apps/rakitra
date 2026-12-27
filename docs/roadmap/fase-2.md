@@ -21,7 +21,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 
 | Milestone | Contents | Steps | Status |
 |---|---|---|---|
-| M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | 🔄 1/7 |
+| M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | 🔄 2/7 |
 | M2 | Full authentication: RBAC, API tokens, passkeys | 4 | ⬜ 0/4 |
 | M3 | Managed databases and S3 backups | 7 | ⬜ 0/7 |
 | M4 | Basic web UI | 8 | ⬜ 0/8 |
@@ -31,10 +31,10 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 ## M1 · Containers
 
 - [x] **1.1** ✅ 📝 Plan, measurements of rootless Podman on every tier 1 distribution, and [ADR 0045](../adr/0045-container-runtime.md) (accepted 2026-12-27).
-- [ ] **1.2** 🔄 The runtime of an app in the database, the API and the CLI. The `rk-<app>` of a container app gets a range of subordinate IDs ([amendment 1.2](../adr/0045-container-runtime.md#amendment-12)).
+- [x] **1.2** ✅ The runtime of an app in the database, the API and the CLI. The `rk-<app>` of a container app gets a range of subordinate IDs ([amendment 1.2](../adr/0045-container-runtime.md#amendment-12)).
   - [x] **1.2a** ✅ Validated types for the runtime, the image and the container port; migration 0025.
   - [x] **1.2b** ✅ API, OpenAPI and CLI. A container app cannot be deployed before 1.3.
-  - [ ] **1.2c** 🔄 🔒 IPC request and helper code that give `rk-<app>` its subordinate IDs.
+  - [x] **1.2c** ✅ 🔒 IPC request and helper code that give `rk-<app>` its subordinate IDs. Nothing sends the request before the Podman driver of 1.3.
 - [ ] **1.3** ⬜ 🔒 The Podman driver for registry images: units composed by the helper, ports on `127.0.0.1`, health checks, zero downtime deployment, rollback, logs, app removal, and the options that relax the container defaults (API, CLI, audit log). Measures memory with several containers and checks that a container cannot reach the host's loopback.
 - [ ] **1.4** ⬜ 🔒 Dockerfile builds with rootless Podman as `rk-<app>`, with limits on memory, CPU, disk and time. `rakitra.toml` gets its container keys.
 - [ ] **1.5** ⬜ 🔒 📝 📦 Compose: a strict parser for the accepted subset. The YAML dependency needs its own approval.

@@ -37,6 +37,7 @@ mod runner;
 mod server;
 mod site;
 mod socket;
+mod subids;
 mod system;
 mod unit;
 mod users;
@@ -218,6 +219,7 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         runner: ProcessRunner::default(),
         building: std::sync::atomic::AtomicBool::new(false),
         publishing: std::sync::atomic::AtomicBool::new(false),
+        allocating: std::sync::atomic::AtomicBool::new(false),
         log_reads: std::sync::atomic::AtomicUsize::new(0),
     });
     if let Err(failure) = system.tidy().await {

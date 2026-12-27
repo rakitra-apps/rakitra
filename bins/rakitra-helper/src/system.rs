@@ -19,7 +19,7 @@ use crate::app_dirs::{self, Ids};
 use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
 use crate::runner::{RunError, Runner};
-use crate::{build, env_file, fetch, git_auth, logs, openrc, site, unit, users};
+use crate::{build, env_file, fetch, git_auth, logs, openrc, site, subids, unit, users};
 
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,10 @@ pub(crate) struct Paths {
     pub(crate) degraded_flag: PathBuf,
     /// The user database, `/etc/passwd`.
     pub(crate) passwd: PathBuf,
+    /// The subordinate user IDs of the users, `/etc/subuid`.
+    pub(crate) subuid: PathBuf,
+    /// The subordinate group IDs of the users, `/etc/subgid`.
+    pub(crate) subgid: PathBuf,
     /// Where systemd units are written, `/etc/systemd/system`.
     pub(crate) units: PathBuf,
     /// Where env files are installed, `/etc/rakitra/env`, root `0700`.
@@ -79,6 +83,8 @@ impl Paths {
             log_dir: PathBuf::from(openrc::LOG_DIR),
             degraded_flag: PathBuf::from(openrc::DEGRADED_FLAG),
             passwd: PathBuf::from("/etc/passwd"),
+            subuid: PathBuf::from("/etc/subuid"),
+            subgid: PathBuf::from("/etc/subgid"),
             units: PathBuf::from("/etc/systemd/system"),
             env: PathBuf::from(unit::ENV_DIR),
             env_staging,
@@ -106,7 +112,7 @@ pub(crate) struct System<R> {
     pub(crate) rakitrad: Ids,
     /// The helper's own uid: root, except in tests.
     pub(crate) helper_uid: u32,
-    /// Runs `useradd`, `userdel` and `systemctl`.
+    /// Runs `useradd`, `usermod`, `userdel` and `systemctl`.
     pub(crate) runner: R,
     /// Whether a build is running: one at a time on the whole server
     /// (ADR 0012), so a build never takes more than one connection slot.
@@ -115,6 +121,9 @@ pub(crate) struct System<R> {
     /// publish that `rakitrad` gave up on and asked for again never shares
     /// its copy with the retry.
     pub(crate) publishing: AtomicBool,
+    /// Whether subordinate IDs are being handed out: one at a time, so two
+    /// users never get the same range.
+    pub(crate) allocating: AtomicBool,
     /// How many reads of the journal are running: at most
     /// [`logs::MAX_LOG_READS`], so they never take every connection slot.
     pub(crate) log_reads: AtomicUsize,
@@ -186,6 +195,7 @@ impl<R: Runner> System<R> {
                 Err(failure) => Err(failure),
             },
             HelperRequest::DeleteAppUser { app } => users::delete(self, app).await,
+            HelperRequest::AllocateSubIds { app } => subids::allocate(self, app).await,
             HelperRequest::WriteUnit { spec } => self.init.write(self, spec).await,
             HelperRequest::RemoveUnit { app, port } => self.init.remove(self, app, *port).await,
             HelperRequest::Service { app, port, action } => {
@@ -414,6 +424,8 @@ pub(crate) mod tests {
                 log_dir: root.join("var-log-rakitra"),
                 degraded_flag: root.join("etc-rakitra/run.allow-degraded"),
                 passwd: root.join("passwd"),
+                subuid: root.join("subuid"),
+                subgid: root.join("subgid"),
                 units: root.join("units"),
                 env: root.join("etc-rakitra-env"),
                 env_staging: root.join("staging"),
@@ -462,6 +474,7 @@ pub(crate) mod tests {
                 runner: FakeRunner::default(),
                 building: AtomicBool::new(false),
                 publishing: AtomicBool::new(false),
+                allocating: AtomicBool::new(false),
                 log_reads: AtomicUsize::new(0),
             };
             Self { dir, system }
@@ -555,6 +568,8 @@ pub(crate) mod tests {
                 log_dir: PathBuf::from("/var/log/rakitra"),
                 degraded_flag: PathBuf::from("/etc/rakitra/run.allow-degraded"),
                 passwd: PathBuf::from("/etc/passwd"),
+                subuid: PathBuf::from("/etc/subuid"),
+                subgid: PathBuf::from("/etc/subgid"),
                 units: PathBuf::from("/etc/systemd/system"),
                 env: PathBuf::from("/etc/rakitra/env"),
                 env_staging: PathBuf::from("/var/lib/rakitra/env-staging"),
