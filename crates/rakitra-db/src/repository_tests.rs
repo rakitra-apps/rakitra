@@ -1454,3 +1454,52 @@ async fn removing_a_worker_drops_what_it_still_had_to_clean_up() {
 
     assert_eq!(f.db.app_cleanups().await.unwrap(), []);
 }
+
+#[tokio::test]
+async fn an_app_is_not_deleted_when_any_of_its_tables_is_gone() {
+    let actor = owner();
+    for table in [
+        "app_cleanups",
+        "cleanup_ports",
+        "connections",
+        "instances",
+        "sites",
+        "deployments",
+        "release_args",
+        "releases",
+        "webhook_deliveries",
+        "git_webhooks",
+        "git_tokens",
+        "git_sources",
+    ] {
+        let f = fixture();
+        let t = tree(&f.db).await;
+        tamper(&f.db, format!("DROP TABLE {table}")).await;
+        assert!(f.db.delete_app(&actor, t.app.id).await.is_err(), "{table}");
+        // The whole removal is one transaction.
+        assert!(f.db.app(t.app.id).await.unwrap().is_some(), "{table}");
+    }
+}
+
+#[tokio::test]
+async fn a_worker_is_not_removed_when_any_of_its_tables_is_gone() {
+    let actor = owner();
+    for table in [
+        "join_tokens",
+        "worker_certificates",
+        "worker_keys",
+        "cleanup_ports",
+        "app_cleanups",
+    ] {
+        let f = fixture();
+        let worker =
+            f.db.add_server(&actor, &server_name("edge"), ServerRole::Worker)
+                .await
+                .unwrap();
+        tamper(&f.db, format!("DROP TABLE {table}")).await;
+        assert!(
+            f.db.remove_server(&actor, worker.id).await.is_err(),
+            "{table}"
+        );
+    }
+}
