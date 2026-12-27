@@ -18,6 +18,7 @@ export async function serve(page: Page, answers: Record<string, unknown> = {}) {
     '/v1/version': { version: '0.0.0', api: 1, ipc: 1, schema: 1 },
     '/v1/servers': { servers: [] },
     '/v1/projects': { projects: [] },
+    '/v1/dns-providers': { providers: [] },
     '/v1/account/sessions': { current: 's1', sessions: [session] },
     ...answers,
   };

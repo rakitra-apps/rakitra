@@ -4,5 +4,6 @@ import type { MessageKey } from '../../i18n/index.ts';
 export const pages: { href: string; label: MessageKey; mark: string }[] = [
   { href: '/', label: 'nav.overview', mark: '◉' },
   { href: '/projects', label: 'projects.title', mark: '▤' },
+  { href: '/dns-providers', label: 'dns.title', mark: '◇' },
   { href: '/account', label: 'nav.account', mark: '◎' },
 ];

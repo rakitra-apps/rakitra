@@ -24,7 +24,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 | M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
 | M2 | Connections between apps: declared connections, strict rules per app | 5 | ✅ 5/5 |
 | M3 | Docker, Podman and server management | 9 | ✅ 9/9 |
-| M4 | Basic web UI | 9 | 🟨 5/9 |
+| M4 | Basic web UI | 9 | 🟨 6/9 |
 | M5 | Terminal UI | 4 | ⬜ 0/4 |
 | M6 | Final testing, documentation, release | 5 | ⬜ 0/5 |
 
@@ -96,7 +96,7 @@ The design is in [07-web-ui-design](../07-web-ui-design.md). The logo files it l
 - [x] **4.3** ✅ 🔒 Shell (sidebar, pickers, command palette), login with TOTP, account, active sessions.
 - [x] **4.4** ✅ Server overview, projects and apps.
 - [x] **4.5** ✅ Deployments with live build logs, rollback, and app logs.
-- [ ] **4.6** ⬜ 🔒 Domains and TLS, DNS providers, env vars and secrets, Git sources, connections between apps.
+- [x] **4.6** ✅ 🔒 Domains and TLS, DNS providers, env vars and secrets, Git sources, connections between apps.
 - [ ] **4.7** ⬜ 🔒 Servers, audit log, settings (panel access), and the "Source" link (AGPL section 13).
 - [ ] **4.8** ⬜ 🔒 Docker and Podman: containers, pods, images, volumes, networks and stacks, and Rakitra's secrets and configs.
 - [ ] **4.9** ⬜ 🔒 Container terminal and native services.
