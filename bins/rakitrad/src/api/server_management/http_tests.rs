@@ -1570,3 +1570,119 @@ async fn a_database_call_that_fails_leaves_the_keeper_running() {
 
     assert_eq!(rig.asked().len(), asked);
 }
+
+/// Sends a frame of at most 64 KiB, masked with zeros.
+async fn typed_long(stream: &mut UnixStream, payload: &[u8]) {
+    let len = u16::try_from(payload.len()).unwrap().to_be_bytes();
+    let mut raw = vec![0x82, 0x80 | 126, len[0], len[1], 0, 0, 0, 0];
+    raw.extend_from_slice(payload);
+    // The server may close before it has read it all.
+    let _ = stream.write_all(&raw).await;
+}
+
+/// Waits for the fake helper to be asked to close the terminal.
+async fn closed_terminal(rig: &Rig) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !rig
+            .asked()
+            .iter()
+            .any(|request| matches!(request, HelperRequest::CloseTerminal { .. }))
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// A helper whose terminal reads as `read` says and takes no writes.
+fn deaf(read: Option<HelperResponse>) -> Script {
+    let session = RequestId::generate();
+    Box::new(move |request| match request {
+        HelperRequest::OpenTerminal { .. } => Some(HelperResponse::Terminal { session }),
+        HelperRequest::ReadTerminal { .. } => read.clone(),
+        HelperRequest::WriteTerminal { .. } => Some(failed(HelperFailure::Io)),
+        _ => Some(HelperResponse::Done),
+    })
+}
+
+#[tokio::test]
+async fn a_terminal_that_takes_no_writes_ends() {
+    for size in [1, 100, 60_000] {
+        let rig = rig_with(deaf(None)).await;
+        let (_, mut stream) = open_terminal(&rig).await;
+
+        if size > 125 {
+            typed_long(&mut stream, &vec![b'a'; size]).await;
+        } else {
+            typed(&mut stream, 2, &vec![b'a'; size]).await;
+        }
+        let (opcode, close) = frame(&mut stream).await;
+
+        assert_eq!(
+            (opcode, &close[2..]),
+            (8, &b"the terminal ended"[..]),
+            "{size}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_whose_client_left_is_closed() {
+    // Nothing is printed, then something is printed all the time.
+    for read in [None, Some(output(&[b'a'; 4096], false))] {
+        let rig = rig_with(deaf(read)).await;
+        let (_, stream) = open_terminal(&rig).await;
+
+        drop(stream);
+
+        closed_terminal(&rig).await;
+    }
+}
+
+#[tokio::test]
+async fn output_without_bytes_sends_no_message() {
+    let rig = rig_with(deaf(Some(output(b"", true)))).await;
+
+    let (_, mut stream) = open_terminal(&rig).await;
+    let (opcode, close) = frame(&mut stream).await;
+
+    assert_eq!((opcode, &close[2..]), (8, &b"the terminal ended"[..]));
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_session_opens_nothing() {
+    let rig = rig(HelperResponse::Pong).await;
+
+    let (status, _) = open_terminal(&rig).await;
+
+    assert_eq!(status, 500);
+    assert_eq!(
+        rig.audited("server.container.terminal").await,
+        ["server.container.terminal main docker web failed"]
+    );
+}
+
+#[tokio::test]
+async fn a_database_call_that_fails_ends_or_refuses_a_terminal() {
+    let rig = rig_with(deaf(Some(output(b"", true)))).await;
+
+    let mut walked = false;
+    for n in 0..30 {
+        rig.f.app.database.fail_call(n);
+
+        let (status, mut stream) = open_terminal(&rig).await;
+        let said = match status {
+            101 => Some(frame(&mut stream).await.1),
+            _ => None,
+        };
+
+        if rig.f.app.database.calls_made() <= n {
+            assert_eq!(&said.unwrap()[2..], b"the terminal ended", "{n}");
+            walked = true;
+            break;
+        }
+        assert!(status == 101 || status >= 400, "{n}: {status}");
+    }
+    assert!(walked);
+}
