@@ -121,6 +121,9 @@ pub enum DbError {
     /// it has no Git source or upload.
     #[error("a container app is deployed from its image")]
     ContainerApp,
+    /// A native app was asked for something only a container app has.
+    #[error("the app does not run in a container")]
+    NotContainerApp,
     /// A container app was to be created on a worker.
     #[error("a container app runs on the main server only")]
     ContainerOnWorker,

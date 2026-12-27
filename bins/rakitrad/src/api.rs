@@ -85,7 +85,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use rakitra_api::{
-    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, AGENT_JOIN_PATH, API_VERSION,
+    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, AGENT_JOIN_PATH, API_VERSION, APP_CONTAINER_PATH,
     APP_DEPLOYMENTS_PATH, APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH,
     APP_GIT_TOKEN_PATH, APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH,
     APP_RELEASES_PATH, APPS_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DNS_PROVIDER_PATH,
@@ -347,6 +347,7 @@ fn workload_routes() -> Router<App> {
         )
         .route(APPS_PATH, get(workloads::app_listings))
         .route(APP_PATH, get(workloads::app).delete(workloads::delete_app))
+        .route(APP_CONTAINER_PATH, put(workloads::set_container_options))
         .route(
             SERVERS_PATH,
             get(workloads::servers).post(workloads::add_server),

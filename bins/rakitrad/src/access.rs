@@ -63,6 +63,8 @@ pub enum Operation {
     Change,
     /// Delete a project.
     DeleteProject,
+    /// Relax the defaults of a container app (ADR 0045).
+    RelaxContainer,
     /// Read an env var's value.
     ViewSecret,
     /// Add, change or remove servers and DNS providers.
@@ -98,6 +100,7 @@ impl Operation {
         matches!(
             self,
             Self::DeleteProject
+                | Self::RelaxContainer
                 | Self::ViewSecret
                 | Self::ManageServers
                 | Self::ManageUsers
@@ -170,6 +173,7 @@ ops!(
     Read,
     Change,
     DeleteProject,
+    RelaxContainer,
     ViewSecret,
     ManageServers,
     ManageUsers,
@@ -397,10 +401,11 @@ mod tests {
     use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
     const NOW: i64 = 1_796_947_200_000;
-    const ALL: [Operation; 16] = [
+    const ALL: [Operation; 17] = [
         Operation::Read,
         Operation::Change,
         Operation::DeleteProject,
+        Operation::RelaxContainer,
         Operation::ViewSecret,
         Operation::ManageServers,
         Operation::ManageUsers,
@@ -617,6 +622,7 @@ mod tests {
             ops::Read::OPERATION,
             ops::Change::OPERATION,
             ops::DeleteProject::OPERATION,
+            ops::RelaxContainer::OPERATION,
             ops::ViewSecret::OPERATION,
             ops::ManageServers::OPERATION,
             ops::ManageUsers::OPERATION,
@@ -643,6 +649,7 @@ mod tests {
             sudo,
             [
                 Operation::DeleteProject,
+                Operation::RelaxContainer,
                 Operation::ViewSecret,
                 Operation::ManageServers,
                 Operation::ManageUsers,

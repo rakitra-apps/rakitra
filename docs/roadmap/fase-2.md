@@ -41,7 +41,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
   - [x] **1.3c** ✅ 🔒 IPC and helper: per app container storage and keeper unit, subordinate IDs, image pull and removal. `rakitrad` sends the requests in 1.3e. The sandbox of the transient pull unit was not tried in the spike; the system test of 1.3g covers it.
   - [x] **1.3d** ✅ 🔒 Helper: compose the container unit and its sandbox per `systemd` version, with a fuzz target. The `helper_container_unit` target is not yet in the CI fuzz matrix; adding it is a CI change that waits for approval.
   - [x] **1.3e** ✅ `rakitrad`, API and CLI: deployment, health check, instance switch, rollback, logs, app removal, pruning of old images. Reading a container's journal and the health check through Podman's forwarder are verified by the system test of 1.3g.
-  - [ ] **1.3f** ⬜ 🔒 The options that relax the container defaults, with the audit log.
+  - [x] **1.3f** ✅ 🔒 The options that relax the container defaults, with the audit log.
   - [ ] **1.3g** ⬜ System test scenario, memory measurement, documentation and `CHANGELOG.md`.
 - [ ] **1.4** ⬜ 🔒 Dockerfile builds with rootless Podman as `rk-<app>`, with limits on memory, CPU, disk and time. `rakitra.toml` gets its container keys.
 - [ ] **1.5** ⬜ 🔒 📝 📦 Compose: a strict parser for the accepted subset. The YAML dependency needs its own approval.

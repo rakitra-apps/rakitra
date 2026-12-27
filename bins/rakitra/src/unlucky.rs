@@ -19,6 +19,7 @@ const COMMANDS: &[&[&str]] = &[
     &["app", "list"],
     &["app", "show", "web"],
     &["app", "delete", "web"],
+    &["app", "container", "web"],
     &["domain", "list", "web"],
     &["domain", "add", "web", "web.example.com"],
     &["domain", "renew", "web", "web.example.com"],

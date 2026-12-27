@@ -81,11 +81,11 @@ pub use servers::{
     AGENT_JOIN_PATH, JoinRequest, JoinResponse, NewServerRequest, SERVER_PATH, WorkerInvite,
 };
 pub use workloads::{
-    APP_PATH, APPS_PATH, AppContainer, AppInfo, AppListing, AppListings, Apps,
-    ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo, Environments, NewAppRequest,
-    NewContainer, NewEnvironmentRequest, NewProjectRequest, PROJECT_ENVIRONMENTS_PATH,
-    PROJECT_PATH, PROJECTS_PATH, ProjectInfo, Projects, SERVERS_PATH, ServerInfo, ServerRole,
-    Servers,
+    APP_CONTAINER_PATH, APP_PATH, APPS_PATH, AppContainer, AppInfo, AppListing, AppListings, Apps,
+    ContainerOptionsRequest, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo,
+    Environments, NewAppRequest, NewContainer, NewEnvironmentRequest, NewProjectRequest,
+    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, ProjectInfo, Projects, SERVERS_PATH,
+    ServerInfo, ServerRole, Servers,
 };
 
 /// The major version of the API, the `1` in `/v1`.
@@ -152,6 +152,7 @@ pub const PATHS: &[&str] = &[
     AGENT_JOIN_PATH,
     APPS_PATH,
     APP_PATH,
+    APP_CONTAINER_PATH,
     APP_DEPLOYMENTS_PATH,
     APP_DOMAINS_PATH,
     APP_ENV_PATH,
@@ -620,6 +621,8 @@ pub enum ErrorCode {
     ContainerImageInvalid,
     /// The container port is not a port from 1 to 65535 (422).
     ContainerPortInvalid,
+    /// A capability is not one a container app may get (422).
+    ContainerCapabilityInvalid,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// The most log streams rakitrad serves at once are open (429).
@@ -637,7 +640,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 56] = [
+    pub const ALL: [Self; 57] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -690,6 +693,7 @@ impl ErrorCode {
         Self::DnsProviderInvalid,
         Self::ContainerImageInvalid,
         Self::ContainerPortInvalid,
+        Self::ContainerCapabilityInvalid,
         Self::TooManyRequests,
         Self::TooManyLogStreams,
         Self::Internal,
@@ -744,7 +748,8 @@ impl ErrorCode {
             | Self::GitTokenInvalid
             | Self::DnsProviderInvalid
             | Self::ContainerImageInvalid
-            | Self::ContainerPortInvalid => 422,
+            | Self::ContainerPortInvalid
+            | Self::ContainerCapabilityInvalid => 422,
             Self::TooManyRequests | Self::TooManyLogStreams => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -807,6 +812,7 @@ impl ErrorCode {
             Self::DnsProviderInvalid => "dns_provider_invalid",
             Self::ContainerImageInvalid => "container_image_invalid",
             Self::ContainerPortInvalid => "container_port_invalid",
+            Self::ContainerCapabilityInvalid => "container_capability_invalid",
             Self::TooManyRequests => "too_many_requests",
             Self::TooManyLogStreams => "too_many_log_streams",
             Self::Internal => "internal",
@@ -847,14 +853,15 @@ impl ErrorCode {
                 "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public"
             }
             Self::ContainerApp => "a container app is deployed from its image",
-            Self::NotContainerApp => {
-                "only a container app is deployed from an image; upload this app's source or use its Git source"
-            }
+            Self::NotContainerApp => "only a container app has an image and container options",
             Self::ContainerOnWorker => "a container app runs on the main server only",
             Self::ContainerImageInvalid => {
                 "an image is named with its registry, such as docker.io/library/nginx:1.27, at most 255 characters"
             }
             Self::ContainerPortInvalid => "a container port is a number from 1 to 65535",
+            Self::ContainerCapabilityInvalid => {
+                "a container app may get CHOWN, NET_BIND_SERVICE, SETGID and SETUID"
+            }
             Self::PanelWrongPath => {
                 "use the other path: the server's own socket to go private or to confirm that, the panel domain to confirm going public"
             }
@@ -956,6 +963,7 @@ impl ErrorCode {
     NewAppRequest,
     NewContainer,
     AppContainer,
+    ContainerOptionsRequest,
     ServerInfo,
     ServerRole,
     Servers,
@@ -1955,6 +1963,11 @@ mod tests {
                     "a container port is a number from 1 to 65535"
                 ),
                 (
+                    422,
+                    "container_capability_invalid",
+                    "a container app may get CHOWN, NET_BIND_SERVICE, SETGID and SETUID"
+                ),
+                (
                     429,
                     "too_many_requests",
                     "too many tries; wait as Retry-After says"
@@ -2062,6 +2075,7 @@ mod tests {
                 (AGENT_JOIN_PATH.to_owned(), set(&["post"])),
                 (APPS_PATH.to_owned(), set(&["get"])),
                 (APP_PATH.to_owned(), set(&["get", "delete"])),
+                (APP_CONTAINER_PATH.to_owned(), set(&["put"])),
                 (APP_DEPLOYMENTS_PATH.to_owned(), set(&["get", "post"])),
                 (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
                 (APP_ENV_PATH.to_owned(), set(&["get"])),
@@ -2227,6 +2241,7 @@ mod tests {
             (ENVIRONMENT_APPS_PATH, "post"),
             (APP_PATH, "get"),
             (APP_PATH, "delete"),
+            (APP_CONTAINER_PATH, "put"),
             (APP_DOMAINS_PATH, "get"),
             (APP_DOMAINS_PATH, "post"),
             (DOMAIN_PATH, "get"),
@@ -2315,6 +2330,7 @@ mod tests {
             (PROJECTS_PATH, "post", "NewProjectRequest"),
             (PROJECT_ENVIRONMENTS_PATH, "post", "NewEnvironmentRequest"),
             (ENVIRONMENT_APPS_PATH, "post", "NewAppRequest"),
+            (APP_CONTAINER_PATH, "put", "ContainerOptionsRequest"),
             (APP_DOMAINS_PATH, "post", "NewDomainRequest"),
             (APP_ENV_VAR_PATH, "put", "EnvValueRequest"),
             (APP_GIT_PATH, "put", "GitSourceRequest"),

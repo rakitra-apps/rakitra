@@ -124,6 +124,7 @@ Only for logged-in users. Root without a session gets `401`, because these are n
 - `GET` and `POST /v1/projects`, `GET` and `DELETE /v1/projects/{id}`, `GET` and `POST /v1/projects/{id}/environments`, `GET` and `DELETE /v1/environments/{id}`, `GET` and `POST /v1/environments/{id}/apps`, `GET /v1/apps` (all apps with their project and environment, `?name=` for one app), `GET` and `DELETE /v1/apps/{id}`, and `GET /v1/servers`.
 - Names and limits are parsed once into `rakitra-core` types ([name and value rules](06-interfaces.md#name-and-value-rules)). A name that breaks the rules gets `422 name_invalid`, a memory limit `memory_invalid` and a CPU limit `cpu_invalid`. A taken name gets `409 name_taken`.
 - Deleting something that still has contents (a project with environments, an environment with apps, an app with domains or env vars) gets `409 in_use`. Nothing is deleted in a cascade.
+- Relaxing the defaults of a container app (`PUT /v1/apps/{id}/container`: a writable root filesystem, added capabilities) needs sudo mode, checked again when the change is written, and is recorded as `app.container_options` with the new set ([ADR 0045](adr/0045-container-runtime.md#amendment-13)).
 - Deleting a project needs sudo mode, checked again when the deletion is written. Creating and deleting environments and apps needs only an ordinary session (the `Change` operation).
 - An app runs on the main server unless `server_id` names another. A server that does not exist, including an unreadable id, gets `404 not_found`.
 
@@ -152,7 +153,7 @@ Only for logged-in users. Root without a session gets `401`, because these are n
 ### Other authentication features
 
 - **API tokens:** scoped (per project, read or write), with an expiry, stored as hashes.
-- **Re-authentication** (sudo mode) for sensitive actions: changing panel mode, viewing secrets, deleting projects, managing users, managing servers.
+- **Re-authentication** (sudo mode) for sensitive actions: changing panel mode, viewing secrets, deleting projects, relaxing container defaults, managing users, managing servers.
 
 ## Authorization
 

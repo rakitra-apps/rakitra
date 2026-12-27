@@ -7,9 +7,9 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
-    AppContainer, AppInfo, AppListing, AppListings, Apps, EnvironmentInfo, Environments, ErrorCode,
-    NewAppRequest, NewEnvironmentRequest, NewProjectRequest, NewServerRequest, ProjectInfo,
-    Projects, ServerInfo, ServerRole, Servers, WorkerInvite,
+    AppContainer, AppInfo, AppListing, AppListings, Apps, ContainerOptionsRequest, EnvironmentInfo,
+    Environments, ErrorCode, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
+    NewServerRequest, ProjectInfo, Projects, ServerInfo, ServerRole, Servers, WorkerInvite,
 };
 use rakitra_core::AppName;
 use rakitra_db::{
@@ -252,6 +252,27 @@ pub(super) async fn app(
     respond(StatusCode::OK, found.map(|found| app_info(&found)))
 }
 
+/// `PUT /v1/apps/{id}/container`.
+pub(super) async fn set_container_options(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::RelaxContainer);
+    let id = id!(request.uri());
+    let new = body!(request, ContainerOptionsRequest);
+    let changed = workloads::set_container_options(
+        &app.database,
+        permit,
+        id,
+        new.writable_root,
+        &new.capabilities,
+    )
+    .await;
+    respond(StatusCode::OK, changed.map(|found| app_info(&found)))
+}
+
 /// `DELETE /v1/apps/{id}`.
 pub(super) async fn delete_app(
     State(app): State<App>,
@@ -366,6 +387,8 @@ fn refused(error: &WorkloadError) -> Response {
         WorkloadError::ImageInvalid => ErrorCode::ContainerImageInvalid,
         WorkloadError::PortInvalid => ErrorCode::ContainerPortInvalid,
         WorkloadError::ContainerOnWorker => ErrorCode::ContainerOnWorker,
+        WorkloadError::CapabilityInvalid => ErrorCode::ContainerCapabilityInvalid,
+        WorkloadError::NotContainerApp => ErrorCode::NotContainerApp,
         WorkloadError::NotFound => ErrorCode::NotFound,
         WorkloadError::NameTaken => ErrorCode::NameTaken,
         WorkloadError::InUse => ErrorCode::InUse,
@@ -412,6 +435,13 @@ fn app_info(app: &AppRow) -> AppInfo {
         container: app.runtime.container().map(|container| AppContainer {
             image: container.image.as_str().to_owned(),
             port: container.port.get(),
+            writable_root: container.options.writable_root,
+            capabilities: container
+                .options
+                .capabilities
+                .iter()
+                .map(|capability| capability.as_str().to_owned())
+                .collect(),
         }),
         created_at_unix_ms: app.created_at_unix_ms,
     }
@@ -463,8 +493,9 @@ fn worker_info(worker: &Worker) -> ServerInfo {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use rakitra_api::{
-        APP_DEPLOYMENTS_PATH, APP_GIT_PATH, APP_PATH, APPS_PATH, ENVIRONMENT_APPS_PATH,
-        ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, SERVERS_PATH,
+        APP_CONTAINER_PATH, APP_DEPLOYMENTS_PATH, APP_GIT_PATH, APP_PATH, APPS_PATH,
+        ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
+        PROJECTS_PATH, SERVERS_PATH,
     };
     use rakitra_core::{AppId, EnvironmentId, ProjectId, ServerId};
     use rakitra_db::Actor;
@@ -613,7 +644,10 @@ mod tests {
 
         assert_eq!(made.status, 201, "{made:?}");
         assert_eq!(made.json()["runtime"], "podman");
-        assert_eq!(made.json()["container"], container);
+        assert_eq!(made.json()["container"]["image"], container["image"]);
+        assert_eq!(made.json()["container"]["port"], container["port"]);
+        assert_eq!(made.json()["container"]["writable_root"], false);
+        assert_eq!(made.json()["container"]["capabilities"], json!([]));
         let app = id_of(&made);
         let one = f.send("GET", &at(APP_PATH, &app), &auth, None).await;
         assert_eq!(one.json(), made.json());
@@ -650,6 +684,34 @@ mod tests {
         let kept = f.send("GET", &at(APP_PATH, &app), &auth, None).await;
         assert_eq!(kept.json()["container"]["image"], "ghcr.io/me/web:2");
         let native = create_app(&f, &auth, &production, &json!({"name": "plain"})).await;
+        let options_of = |id: &str| at(APP_CONTAINER_PATH, id);
+        let relaxed = json!({
+            "writable_root": true,
+            "capabilities": ["SETUID", "CHOWN", "SETUID"],
+        });
+        let changed = f
+            .send("PUT", &options_of(&app), &auth, Some(&relaxed))
+            .await;
+        assert_eq!(changed.status, 200, "{changed:?}");
+        assert_eq!(changed.json()["container"]["writable_root"], true);
+        assert_eq!(
+            changed.json()["container"]["capabilities"],
+            json!(["CHOWN", "SETUID"])
+        );
+        for name in ["SYS_ADMIN", "chown", ""] {
+            let body = json!({"capabilities": [name]});
+            let refused = f.send("PUT", &options_of(&app), &auth, Some(&body)).await;
+            assert_error(&refused, ErrorCode::ContainerCapabilityInvalid);
+        }
+        let restored = f
+            .send("PUT", &options_of(&app), &auth, Some(&json!({})))
+            .await;
+        assert_eq!(restored.json()["container"]["writable_root"], false);
+        assert_eq!(restored.json()["container"]["capabilities"], json!([]));
+        let refused = f
+            .send("PUT", &options_of(&id_of(&native)), &auth, Some(&relaxed))
+            .await;
+        assert_error(&refused, ErrorCode::NotContainerApp);
         let refused = f
             .send(
                 "POST",

@@ -1507,3 +1507,54 @@ fn app_delete_of_an_app_already_gone_is_not_found() {
     assert_eq!(outcome.code, EXIT_NOT_FOUND);
     script.seen();
 }
+
+#[test]
+fn app_container_sends_the_whole_set_of_options() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", "{}")]);
+
+    let outcome = rakitra(
+        &[
+            "app",
+            "container",
+            "web",
+            "--writable-root",
+            "--cap",
+            "CHOWN",
+            "--cap",
+            "SETUID",
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        outcome.stdout.contains("next deployment"),
+        "{}",
+        outcome.stdout
+    );
+    let seen = script.seen();
+    assert_eq!(
+        lines(&seen),
+        [
+            "get /v1/apps?name=web",
+            &format!("put /v1/apps/{APP}/container")
+        ]
+    );
+}
+
+#[test]
+fn app_container_refuses_an_unknown_capability_before_calling() {
+    let script = Script::new(&[]);
+
+    let outcome = rakitra(
+        &["app", "container", "web", "--cap", "SYS_ADMIN"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, crate::EXIT_USAGE);
+    assert!(script.seen().is_empty());
+}

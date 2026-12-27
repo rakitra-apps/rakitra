@@ -810,6 +810,123 @@
         ]
       }
     },
+    "/v1/apps/{id}/container": {
+      "put": {
+        "summary": "Replaces what relaxes the defaults of a container app: a writable root filesystem and added capabilities. It takes effect at the next deployment",
+        "operationId": "set_container_options",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContainerOptionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "not_container_app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "container_capability_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/apps/{id}/deployments": {
       "get": {
         "summary": "An app's deployments, newest first",
@@ -6148,6 +6265,13 @@
           "port"
         ],
         "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The capabilities it gets on top of none, sorted."
+          },
           "image": {
             "type": "string",
             "description": "Its image, with the registry it comes from."
@@ -6157,6 +6281,10 @@
             "format": "int32",
             "description": "The port the app listens on inside the container.",
             "minimum": 0
+          },
+          "writable_root": {
+            "type": "boolean",
+            "description": "Whether its root filesystem may be written to."
           }
         }
       },
@@ -6419,6 +6547,24 @@
           "needs_dns01",
           "disabled"
         ]
+      },
+      "ContainerOptionsRequest": {
+        "type": "object",
+        "description": "The body of `PUT /v1/apps/{id}/container`: everything that relaxes the\ndefaults of a container app. What is left out goes back to the default.",
+        "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The capabilities it gets: `CHOWN`, `NET_BIND_SERVICE`, `SETGID` and\n`SETUID`."
+          },
+          "writable_root": {
+            "type": "boolean",
+            "description": "Whether its root filesystem may be written to."
+          }
+        },
+        "additionalProperties": false
       },
       "CurrentSession": {
         "type": "object",
@@ -6852,6 +6998,7 @@
           "dns_provider_invalid",
           "container_image_invalid",
           "container_port_invalid",
+          "container_capability_invalid",
           "too_many_requests",
           "too_many_log_streams",
           "internal",

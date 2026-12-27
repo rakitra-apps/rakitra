@@ -38,6 +38,10 @@ pub const ENVIRONMENT_APPS_PATH: &str = "/v1/environments/{id}/apps";
 /// ([`AppListings`]); `?name=<app>` keeps only that app.
 pub const APPS_PATH: &str = "/v1/apps";
 
+/// `PUT`: replace what relaxes a container app's defaults
+/// ([`ContainerOptionsRequest`], answered with [`AppInfo`]). Needs sudo mode.
+pub const APP_CONTAINER_PATH: &str = "/v1/apps/{id}/container";
+
 /// `GET`: one app ([`AppInfo`]); `DELETE`: delete it, once it has no domain
 /// and no env var left.
 pub const APP_PATH: &str = "/v1/apps/{id}";
@@ -143,6 +147,26 @@ pub struct AppContainer {
     pub image: String,
     /// The port the app listens on inside the container.
     pub port: u16,
+    /// Whether its root filesystem may be written to.
+    #[serde(default)]
+    pub writable_root: bool,
+    /// The capabilities it gets on top of none, sorted.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+/// The body of `PUT /v1/apps/{id}/container`: everything that relaxes the
+/// defaults of a container app. What is left out goes back to the default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerOptionsRequest {
+    /// Whether its root filesystem may be written to.
+    #[serde(default)]
+    pub writable_root: bool,
+    /// The capabilities it gets: `CHOWN`, `NET_BIND_SERVICE`, `SETGID` and
+    /// `SETUID`.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 /// The answer of `GET /v1/environments/{id}/apps`.
@@ -368,6 +392,28 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             ),
         )
         .path(APPS_PATH, app_listings_item())
+        .path(APP_CONTAINER_PATH, app_container_item())
+}
+
+/// `PUT /v1/apps/{id}/container`.
+fn app_container_item() -> PathItem {
+    let set = with_body(
+        operation(
+            "set_container_options",
+            "Replaces what relaxes the defaults of a container app: a \
+             writable root filesystem and added capabilities. It takes \
+             effect at the next deployment",
+            read("The app", "AppInfo")
+                .response("404", error("No such app"))
+                .response("409", error("not_container_app"))
+                .response("422", error("container_capability_invalid"))
+                .response("403", error(SUDO)),
+        ),
+        "ContainerOptionsRequest",
+    );
+    PathItemBuilder::new()
+        .operation(HttpMethod::Put, with_id(signed_in(set), "The app's id"))
+        .build()
 }
 
 /// `GET /v1/apps`.

@@ -9,8 +9,8 @@
 //! The database's UNIQUE and foreign-key constraints stay as the backstop.
 
 use rakitra_core::{
-    AppId, AppName, AuditEventId, DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname,
-    ProjectId, ProjectName, ServerId, ServerName,
+    AppId, AppName, AppRuntime, AuditEventId, ContainerOptions, DomainHost, DomainId,
+    EnvironmentId, EnvironmentName, Hostname, ProjectId, ProjectName, ServerId, ServerName,
 };
 use rusqlite::{Connection, Params, Row, params};
 
@@ -557,6 +557,49 @@ impl Database {
                 |c| find(c, sql::ENVIRONMENT, [&environment], decode, "environment").map(drop),
                 |c| rows(c, sql::APPS, [&environment], workload::app),
             )
+        })
+        .await
+    }
+
+    /// Replaces what relaxes a container app's defaults (ADR 0045), and
+    /// records what it now is in the audit log. It takes effect at the next
+    /// deployment.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown app,
+    /// [`DbError::NotContainerApp`] for a native one, and the errors of
+    /// writing.
+    pub async fn set_container_options(
+        &self,
+        actor: &Actor,
+        id: AppId,
+        options: &ContainerOptions,
+    ) -> Result<App, DbError> {
+        let (actor, options, now) = (actor.clone(), options.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "app.container_options", now, |tx| {
+                let key = id.to_string();
+                let mut app = find(tx, sql::APP, [&key], workload::app, "app")?;
+                let AppRuntime::Container(container) = &mut app.runtime else {
+                    return Err(DbError::NotContainerApp);
+                };
+                let capabilities = workload::capability_list(&options.capabilities);
+                let row = params![key, options.writable_root, capabilities];
+                tx.execute(sql::SET_CONTAINER_OPTIONS, row)?;
+                let target = format!(
+                    "{} writable_root={} capabilities={}",
+                    app.name.as_str(),
+                    options.writable_root,
+                    if capabilities.is_empty() {
+                        "none"
+                    } else {
+                        &capabilities
+                    },
+                );
+                container.options = options;
+                Ok((app, target))
+            })
         })
         .await
     }

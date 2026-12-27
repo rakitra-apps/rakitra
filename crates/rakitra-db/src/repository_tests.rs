@@ -499,6 +499,64 @@ async fn a_container_app_keeps_its_image_and_port() {
 }
 
 #[tokio::test]
+async fn container_options_are_replaced_and_audited() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let new = NewApp {
+        runtime: podman_nginx(),
+        ..new_app(&t.environment, &t.server, "edge")
+    };
+    let app = f.db.create_app(&owner(), &new).await.unwrap();
+    let relaxed = ContainerOptions {
+        writable_root: true,
+        capabilities: Capability::ALL.into_iter().collect(),
+    };
+
+    for options in [relaxed, ContainerOptions::default()] {
+        let changed =
+            f.db.set_container_options(&owner(), app.id, &options)
+                .await
+                .unwrap();
+
+        let AppRuntime::Container(container) = &changed.runtime else {
+            panic!("{changed:?}");
+        };
+        assert_eq!(container.options, options);
+        assert_eq!(f.db.app(app.id).await.unwrap(), Some(changed));
+    }
+    let audit = f.db.audit_events(0, 100).await.unwrap();
+    let written: Vec<Option<&str>> = audit
+        .iter()
+        .filter(|entry| entry.action == "app.container_options")
+        .map(|entry| entry.target.as_deref())
+        .collect();
+    assert_eq!(
+        written,
+        [
+            Some(
+                "edge writable_root=true \
+                 capabilities=CHOWN,NET_BIND_SERVICE,SETGID,SETUID"
+            ),
+            Some("edge writable_root=false capabilities=none"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn container_options_need_a_container_app() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let options = ContainerOptions::default();
+
+    let actor = owner();
+    let native = f.db.set_container_options(&actor, t.app.id, &options);
+    assert!(matches!(native.await, Err(DbError::NotContainerApp)));
+    let unknown =
+        f.db.set_container_options(&actor, AppId::generate(), &options);
+    assert!(matches!(unknown.await, Err(DbError::NotFound { .. })));
+}
+
+#[tokio::test]
 async fn a_container_app_is_not_put_on_a_worker() {
     let f = fixture();
     let t = tree(&f.db).await;

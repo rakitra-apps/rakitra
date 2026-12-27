@@ -95,6 +95,9 @@ pub(crate) const INSERT_APP: &str = "INSERT INTO apps \
      image, container_port, writable_root, capabilities) \
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
 
+pub(crate) const SET_CONTAINER_OPTIONS: &str =
+    "UPDATE apps SET writable_root = ?2, capabilities = ?3 WHERE id = ?1";
+
 pub(crate) const APP: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
      cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities FROM apps WHERE id = ?1";
 

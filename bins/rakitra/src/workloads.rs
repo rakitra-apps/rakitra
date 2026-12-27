@@ -9,14 +9,15 @@
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use rakitra_api::{
-    APP_PATH, APPS_PATH, AppInfo, AppListings, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH,
-    Environments, NewAppRequest, NewContainer, NewEnvironmentRequest, NewProjectRequest,
-    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, Projects,
+    APP_CONTAINER_PATH, APP_PATH, APPS_PATH, AppContainer, AppInfo, AppListings,
+    ContainerOptionsRequest, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, Environments, NewAppRequest,
+    NewContainer, NewEnvironmentRequest, NewProjectRequest, PROJECT_ENVIRONMENTS_PATH,
+    PROJECT_PATH, PROJECTS_PATH, Projects,
 };
 use rakitra_client::Bytes;
 use rakitra_core::{
-    AppName, ContainerPort, CpuQuota, EnvironmentName, GitUrl, ImageRef, MemorySize, ProjectName,
-    ServerName,
+    AppName, Capability, ContainerPort, CpuQuota, EnvironmentName, GitUrl, ImageRef, MemorySize,
+    ProjectName, ServerName,
 };
 use serde::de::DeserializeOwned;
 
@@ -80,6 +81,7 @@ pub(crate) fn commands() -> [Command; 3] {
             .subcommand(Command::new("list").about("List every app"))
             .subcommand(Command::new("show").about("Show an app").arg(name("APP")))
             .subcommand(app_create_command())
+            .subcommand(app_container_command())
             .subcommand(
                 Command::new("delete")
                     .about("Delete an app and stop it")
@@ -87,6 +89,26 @@ pub(crate) fn commands() -> [Command; 3] {
                     .arg(yes()),
             ),
     ]
+}
+
+/// `rakitra app container` and its flags.
+fn app_container_command() -> Command {
+    Command::new("container")
+        .about("Set what relaxes a container app's defaults; without flags, restore them")
+        .arg(Arg::new("name").value_name("APP").required(true))
+        .arg(
+            Arg::new("writable-root")
+                .long("writable-root")
+                .action(ArgAction::SetTrue)
+                .help("Let the app write to its root filesystem"),
+        )
+        .arg(
+            Arg::new("cap")
+                .long("cap")
+                .value_name("CAP")
+                .action(ArgAction::Append)
+                .help("Add CHOWN, NET_BIND_SERVICE, SETGID or SETUID (repeatable)"),
+        )
 }
 
 /// `rakitra app create` and its flags.
@@ -285,6 +307,9 @@ pub(crate) fn app(
             if let Some(container) = &app.container {
                 table.row(["image", &container.image]);
                 table.row(["port".to_owned(), container.port.to_string()]);
+                let writable = if container.writable_root { "yes" } else { "no" };
+                table.row(["writable root", writable]);
+                table.row(["capabilities".to_owned(), capabilities(container)]);
             }
             table.row(["memory".to_owned(), limit(app.memory)]);
             table.row(["cpu".to_owned(), limit(app.cpu)]);
@@ -293,6 +318,7 @@ pub(crate) fn app(
             Ok(table.render().into_bytes())
         }
         Some(("create", sub)) => app_create(&mut run, sub),
+        Some(("container", sub)) => app_container(&mut run, sub),
         Some(("delete", sub)) => {
             let name: AppName = parse(text(sub, "name"), "APP")?;
             run.confirm(
@@ -322,6 +348,39 @@ pub(crate) fn app(
             })
         }
     }
+}
+
+/// The added capabilities of a container app, as `app show` prints them.
+fn capabilities(container: &AppContainer) -> String {
+    if container.capabilities.is_empty() {
+        "none".to_owned()
+    } else {
+        container.capabilities.join(", ")
+    }
+}
+
+/// `rakitra app container`.
+fn app_container(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>, Failure> {
+    let name: AppName = parse(text(matches, "name"), "APP")?;
+    let capabilities = matches
+        .get_many::<String>("cap")
+        .into_iter()
+        .flatten()
+        .map(|text| parse::<Capability>(text, "--cap").map(|found| found.as_str().to_owned()))
+        .collect::<Result<_, _>>()?;
+    let body = ContainerOptionsRequest {
+        writable_root: matches.get_flag("writable-root"),
+        capabilities,
+    };
+    let raw = run.call(&async |client| {
+        let found = call::app(client, &name).await?;
+        client
+            .put_raw(&path(APP_CONTAINER_PATH, &found.id)?, &body)
+            .await
+    })?;
+    Ok(run.done(&raw, || {
+        format!("Set the container options of {name}. They apply from the next deployment.\n")
+    }))
 }
 
 /// `rakitra app create`.

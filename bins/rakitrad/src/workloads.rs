@@ -7,9 +7,9 @@
 //! text and is parsed here, once, into the `rakitra_core` types.
 
 use rakitra_core::{
-    AppId, AppName, AppRuntime, Container, ContainerEngine, ContainerOptions, ContainerPort,
-    CpuQuota, EnvironmentId, EnvironmentName, ImageRef, MemorySize, ProjectId, ProjectName,
-    ServerId, ServerName,
+    AppId, AppName, AppRuntime, Capability, Container, ContainerEngine, ContainerOptions,
+    ContainerPort, CpuQuota, EnvironmentId, EnvironmentName, ImageRef, MemorySize, ProjectId,
+    ProjectName, ServerId, ServerName,
 };
 use rakitra_db::{
     Actor, App, AppListing, Database, DbError, Environment, NewApp, Project, Server, ServerRole,
@@ -39,6 +39,10 @@ pub enum WorkloadError {
     PortInvalid,
     /// A container app was to be created on a worker.
     ContainerOnWorker,
+    /// A capability is not one a container app may get.
+    CapabilityInvalid,
+    /// The app does not run in a container.
+    NotContainerApp,
     /// What the request names does not exist.
     NotFound,
     /// Another one of its kind has the name.
@@ -60,6 +64,8 @@ impl std::fmt::Display for WorkloadError {
             Self::ImageInvalid => "the image does not name its registry, or is not a reference",
             Self::PortInvalid => "the container port is not a port",
             Self::ContainerOnWorker => "a container app runs on the main server only",
+            Self::CapabilityInvalid => "a capability is not one a container app may get",
+            Self::NotContainerApp => "the app does not run in a container",
             Self::NotFound => "there is no such thing",
             Self::NameTaken => "the name is taken",
             Self::InUse => "something still belongs to it",
@@ -84,6 +90,7 @@ impl From<DbError> for WorkloadError {
             DbError::NotFound { .. } => Self::NotFound,
             DbError::Duplicate { .. } => Self::NameTaken,
             DbError::ContainerOnWorker => Self::ContainerOnWorker,
+            DbError::NotContainerApp => Self::NotContainerApp,
             DbError::InUse { .. } => Self::InUse,
             DbError::SudoEnded => Self::SudoEnded,
             other => Self::Internal(other.into()),
@@ -330,6 +337,36 @@ pub async fn create_app(
         runtime,
     };
     Ok(database.create_app(permit.actor(), &new).await?)
+}
+
+/// Replaces what relaxes the defaults of the container app `id`: a writable
+/// root filesystem and the capabilities named. It takes effect at the next
+/// deployment.
+///
+/// # Errors
+///
+/// [`WorkloadError::CapabilityInvalid`], [`WorkloadError::NotFound`],
+/// [`WorkloadError::NotContainerApp`], [`WorkloadError::SudoEnded`], and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn set_container_options(
+    database: &Database,
+    permit: Authorized<'_, ops::RelaxContainer>,
+    id: AppId,
+    writable_root: bool,
+    capabilities: &[String],
+) -> Result<App, WorkloadError> {
+    let capabilities = capabilities
+        .iter()
+        .map(|name| name.parse::<Capability>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| WorkloadError::CapabilityInvalid)?;
+    let options = ContainerOptions {
+        writable_root,
+        capabilities,
+    };
+    Ok(database
+        .set_container_options(permit.actor(), id, &options)
+        .await?)
 }
 
 /// Deletes an app that has no domain, env var or deployment under way
