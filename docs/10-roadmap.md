@@ -41,7 +41,7 @@ Steps and progress: [roadmap/fase-1.md](roadmap/fase-1.md).
 
 - Podman and Docker drivers, Dockerfile, Compose
 - Connections between apps: declared app to app connections for native, Podman and Docker apps, with strict rules per app (optional, off by default)
-- Management of everything in Docker (including Swarm) and Podman, and of the native services of a server
+- Management of Docker and Podman resources and of the native services of a server, with Rakitra's own encrypted secrets and configs and its own logs; Docker Swarm is left out
 - Basic web UI (SvelteKit `adapter-static` in `web/`, assets embedded in `rakitrad` with a strict CSP, TypeScript client from OpenAPI, web lint gate and axe): login with TOTP, server overview, apps, deployments (live build logs), domains and TLS, env and secrets, servers, DNS, Docker and Podman resources, audit log, settings (panel access), active sessions, and a "Source" link (AGPL section 13)
 - Terminal UI
 

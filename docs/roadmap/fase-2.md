@@ -23,7 +23,7 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
 |---|---|---|---|
 | M1 | Containers: Podman, Dockerfile, Compose, Docker | 7 | ✅ 7/7 |
 | M2 | Connections between apps: declared connections, strict rules per app | 5 | ✅ 5/5 |
-| M3 | Docker, Podman and server management | 10 | 🟨 1/10 |
+| M3 | Docker, Podman and server management | 9 | 🟨 1/9 |
 | M4 | Basic web UI | 9 | ⬜ 0/9 |
 | M5 | Terminal UI | 4 | ⬜ 0/4 |
 | M6 | Final testing, documentation, release | 5 | ⬜ 0/5 |
@@ -69,11 +69,12 @@ Rules for which app may reach which, for native, Podman and Docker apps. Added b
 
 ## M3 · Docker, Podman and server management
 
-Everything the Docker and Podman of a server offer, managed from Rakitra, so that an owner sets up a server with one tool (K29). API and CLI come here, the web UI and terminal UI in M4 and M5.
+The containers, images, volumes and networks of the Docker and Podman of a server, managed from Rakitra, so that an owner sets up a server with one tool (K29). API and CLI come here, the web UI and terminal UI in M4 and M5.
 
 - Resources Rakitra did not create are listed and managed too.
 - **This is root equivalent.** Full control of Docker can read and write any file of the server, so a stolen panel session gives the whole server. 3.1 decides the protections: owner only, a second factor, re-authentication, audit log, and typed operations in the helper with no raw access to the socket.
-- Podman has no Swarm, and keeps a separate set of resources per user. Docker configs and secrets exist only in Swarm mode.
+- Podman keeps a separate set of resources per user.
+- Changed by the owner on 2026-12-27 ([ADR 0051](../adr/0051-server-management-owner-changes.md)): Docker Swarm is left out, because Rakitra's workers are the way to run several servers; secrets and configs are Rakitra's own, encrypted; containers Rakitra creates log through Rakitra.
 
 - [x] **3.1** ✅ 🔒 📝 Design and ADR: [ADR 0048](../adr/0048-server-management-security.md) (security, accepted 2026-12-27) and [ADR 0050](../adr/0050-server-management-operations.md) (which operations, resources of root and other users, workers, RAM budgets). Spike on Debian 12, Ubuntu 22.04 and Alpine 3.25. Replaces parts of [ADR 0047](../adr/0047-docker.md) and K25.
 - [ ] **3.2** ⬜ 🔒 Inventory of containers, pods, images, volumes, networks and disk use, on the main server and on workers.
@@ -81,8 +82,8 @@ Everything the Docker and Podman of a server offer, managed from Rakitra, so tha
 - [ ] **3.4** ⬜ 🔒 A terminal inside a container.
 - [ ] **3.5** ⬜ 🔒 Images and registries: pull, build, tag, push, remove, registry login, prune.
 - [ ] **3.6** ⬜ 🔒 Volumes and networks.
-- [ ] **3.7** ⬜ 🔒 Secrets and configs, and stacks from Compose files.
-- [ ] **3.8** ⬜ 🔒 📝 Docker Swarm: init, join, leave, nodes, services, stacks and overlay networks. Its ADR decides how it lives next to Rakitra's own workers and how far the rules of M2 can cover it; this is not verified yet.
+- [ ] **3.7** ⬜ 🔒 Rakitra's own secrets and configs, encrypted, and stacks from Compose files.
+- **3.8** Removed: Docker Swarm ([ADR 0051](../adr/0051-server-management-owner-changes.md)).
 - [ ] **3.9** ⬜ 🔒 📝 Native services of the server: list, start, stop, restart, enable and logs, with `systemd` and OpenRC.
 - [ ] **3.10** ⬜ 🔒 System test, documentation and `CHANGELOG.md`.
 
@@ -97,8 +98,8 @@ The design is in [07-web-ui-design](../07-web-ui-design.md). The logo files it l
 - [ ] **4.5** ⬜ Deployments with live build logs, rollback, and app logs.
 - [ ] **4.6** ⬜ 🔒 Domains and TLS, DNS providers, env vars and secrets, Git sources, connections between apps.
 - [ ] **4.7** ⬜ 🔒 Servers, audit log, settings (panel access), and the "Source" link (AGPL section 13).
-- [ ] **4.8** ⬜ 🔒 Docker and Podman: containers, pods, images, volumes, networks, secrets, configs and stacks.
-- [ ] **4.9** ⬜ 🔒 Container terminal, Swarm and native services.
+- [ ] **4.8** ⬜ 🔒 Docker and Podman: containers, pods, images, volumes, networks and stacks, and Rakitra's secrets and configs.
+- [ ] **4.9** ⬜ 🔒 Container terminal and native services.
 
 VPN devices belong to Phase 3.
 
@@ -109,7 +110,7 @@ VPN devices belong to Phase 3.
 - [ ] **5.1** ⬜ 📦 The app list with status, CPU and RAM.
 - [ ] **5.2** ⬜ Streaming logs, deploy and rollback.
 - [ ] **5.3** ⬜ 🔒 Domains, env vars, connections between apps and panel mode.
-- [ ] **5.4** ⬜ 🔒 Docker and Podman resources, Swarm and native services.
+- [ ] **5.4** ⬜ 🔒 Docker and Podman resources and native services.
 
 ## M6 · Final testing, documentation and release
 
