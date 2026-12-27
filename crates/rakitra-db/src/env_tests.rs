@@ -1543,3 +1543,46 @@ fn errors_name_the_problem_never_the_value() {
         "the sealed value does not match its app and name, or was changed"
     );
 }
+
+#[tokio::test]
+async fn a_missing_table_fails_every_use_of_env_vars() {
+    for sql in ["DROP TABLE env_vars", "DROP TABLE audit_log"] {
+        let f = fixture().await;
+        let keyring = std::sync::Arc::new(ring(&[1]));
+        let (actor, app, token) = (owner(), f.app.id, name("TOKEN"));
+        f.db.set_env_var(&actor, &keyring, app, &token, &secret("v"))
+            .await
+            .unwrap();
+        f.db.write(move |conn| Ok(conn.execute_batch(sql)?))
+            .await
+            .unwrap();
+
+        let set =
+            f.db.set_env_var(&actor, &keyring, app, &name("OTHER"), &secret("v"))
+                .await;
+        let deleted = f.db.delete_env_var(&actor, app, &token).await;
+        let revealed = f.db.reveal_env_var(&actor, &keyring, app, &token).await;
+        assert!(
+            set.is_err() && deleted.is_err() && revealed.is_err(),
+            "{sql}"
+        );
+
+        let kept = f.db.env_values(&keyring, app).await;
+        if sql == "DROP TABLE audit_log" {
+            // Nothing is changed without its audit event.
+            assert_eq!(kept.unwrap().len(), 1);
+            continue;
+        }
+        assert!(kept.is_err());
+        assert!(f.db.env_var(&keyring, app, &token).await.is_err());
+        assert!(f.db.env_vars(app).await.is_err());
+        assert!(
+            f.db.server_env_values(&keyring, f.app.server_id)
+                .await
+                .is_err()
+        );
+        assert!(f.db.env_key_counts().await.is_err());
+        assert!(f.db.env_keys_that_fail(&keyring).await.is_err());
+        assert!(f.db.rekey_env(&keyring).await.is_err());
+    }
+}
