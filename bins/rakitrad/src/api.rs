@@ -1471,4 +1471,51 @@ mod tests {
             assert!(!with("localhost:8080", Some(origin)), "{origin}");
         }
     }
+
+    /// The status `api.sock` answers to `request_line` with `headers`.
+    async fn status_of(
+        f: &super::session::tests::Fixture,
+        request_line: &str,
+        headers: &str,
+    ) -> u16 {
+        let raw = format!("{request_line} HTTP/1.1\r\n{headers}\r\n");
+        f.raw(raw.as_bytes()).await.status
+    }
+
+    #[tokio::test]
+    async fn only_a_local_name_and_its_own_origin_are_answered() {
+        let f = super::session::tests::fixture().await;
+
+        for headers in [
+            "",
+            "Host: rakitra\r\n",
+            "Host: localhost:8443\r\n",
+            "Host: [::1]:80\r\nOrigin: http://[::1]:80\r\n",
+        ] {
+            let status = status_of(&f, "GET /v1/version", headers).await;
+            assert_eq!(status, 200, "{headers:?}");
+        }
+        for headers in [
+            "Host: example.com\r\n",
+            "Host: localhost:web\r\n",
+            "Host: localhost:\r\n",
+            "Host: rakitra\r\nOrigin: http://example.com\r\n",
+            "Host: rakitra\r\nOrigin: https://rakitra\r\n",
+            "Origin: http://rakitra\r\n",
+            "Host: caf\u{e9}\r\n",
+            "Host: rakitra\r\nOrigin: http://caf\u{e9}\r\n",
+        ] {
+            let status = status_of(&f, "GET /v1/version", headers).await;
+            assert_eq!(status, 403, "{headers:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_path_that_is_no_route_is_a_page_only_to_a_read_outside_the_api() {
+        let f = super::session::tests::fixture().await;
+
+        for line in ["GET /v1", "GET /v1/nothing", "POST /projects"] {
+            assert_eq!(status_of(&f, line, "").await, 404, "{line}");
+        }
+    }
 }

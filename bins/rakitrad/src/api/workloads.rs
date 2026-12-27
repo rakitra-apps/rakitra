@@ -888,6 +888,12 @@ mod tests {
             let answer = create_app(&f, &auth, &production, &body).await;
             assert_error(&answer, code);
         }
+        // A Compose file names its own images.
+        let both = json!({"name": "api", "container": {
+            "compose": true, "image": "docker.io/library/nginx", "port": 80
+        }});
+        let answer = create_app(&f, &auth, &production, &both).await;
+        assert_error(&answer, ErrorCode::ContainerImageInvalid);
         for refused in [
             json!({"image": "docker.io/library/nginx", "port": 80, "engine": "lxc"}),
             json!({"image": "docker.io/library/nginx", "port": 80, "engine": ""}),

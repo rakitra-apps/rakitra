@@ -1552,4 +1552,43 @@ mod tests {
             DiskOutcome::Failed { .. }
         ));
     }
+
+    fn written(data: ItemData) -> HelperRequest {
+        HelperRequest::WriteContainerItem {
+            engine: rakitra_ipc::Engine::Podman,
+            container: "web".parse().unwrap(),
+            item: rakitra_ipc::ContainerItem {
+                kind: rakitra_core::ServerItemKind::Secret,
+                name: "token".parse().unwrap(),
+            },
+            data,
+        }
+    }
+
+    #[test]
+    fn a_value_is_opened_for_the_helper_only_when_it_opens() {
+        let key = WorkerSecretKey::generate().unwrap();
+        let kind = rakitra_core::ServerItemKind::Secret.as_str();
+        let context = item_context("web", kind, "token");
+        let value = SecretString::from("hunter2".to_owned());
+        let sealed = key.public().unwrap().seal(&value, &context).unwrap();
+        let sealed = || written(ItemData::Sealed(ItemBytes::new(sealed.clone()).unwrap()));
+        let dir = tempfile::tempdir().unwrap();
+        let keyless = Disks::new(layout_in(dir.path()), None);
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+        let plain = written(ItemData::Plain(
+            ItemBytes::new(b"hunter2".to_vec()).unwrap(),
+        ));
+
+        assert_eq!(disks.open_item(sealed()), Some(plain.clone()));
+        // Main seals every value it sends.
+        assert_eq!(disks.open_item(plain), None);
+        assert_eq!(keyless.open_item(sealed()), None);
+        let changed = written(ItemData::Sealed(ItemBytes::new(vec![0; 64]).unwrap()));
+        assert_eq!(disks.open_item(changed), None);
+        assert_eq!(
+            disks.open_item(HelperRequest::Registries),
+            Some(HelperRequest::Registries)
+        );
+    }
 }
