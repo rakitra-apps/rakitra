@@ -126,3 +126,41 @@ What step 1.2 adds:
 - **IPC**: a new request, `allocate_sub_ids { app }`, gives `rk-<app>` 65,536 IDs in `/etc/subuid` and `/etc/subgid`. It is a request of its own, not a field of `create_app_user`, so an older helper refuses what it does not know.
 - **How the helper allocates**: it takes the lowest 65,536 IDs from 100000 up that no other line of `/etc/subuid` or `/etc/subgid` touches, and writes them with `usermod --add-subuids` and `--add-subgids`. One allocation runs at a time, and both files are read again afterwards: a range that someone else took meanwhile is removed. A line that cannot be parsed, or a range of the app's user that is too small or shared, stops the request without changing anything. Alpine ships without the two files, so the helper creates them empty. `userdel` removes the ranges with the user.
 - **Who sends it**: nothing until step 1.3, where the Podman driver sends it when it prepares a container app.
+
+## Amendment 1.3
+
+Approved by the owner on 2026-12-27. It settles how the Podman driver of step 1.3 runs an app from a registry image.
+
+### What the spike found
+
+Rootless Podman keeps a small pause process that holds the user and mount namespaces of the `rk-<app>` user. Every later command of that user joins them. When the pause process belongs to the unit that happened to run first, it also holds that unit's private `/tmp`, and once the unit stops, other instances of the app can no longer start. On Ubuntu 22.04, Debian 12, Ubuntu 24.04 and Debian 13 a restarted instance failed this way.
+
+The fix is a unit per container app, `rakitra-ctr-<app>.service`, that creates the namespaces before anything else runs (`Type=oneshot`, `RemainAfterExit=yes`, `ExecStart=podman unshare /bin/true`). Every instance unit of the app has `Requires=` and `After=` on it. With it, on all four distributions:
+
+- three instances of an app start, stop and restart independently, also after all of them were stopped;
+- instances come back after a reboot, and keep working when the pause process is killed;
+- native overlay storage works, forced with `--storage-driver=overlay`;
+- instances listen on `127.0.0.1` only;
+- a container cannot reach a server that listens on the host's `127.0.0.1`, with `--network=slirp4netns:allow_host_loopback=false`;
+- an idle BusyBox web server costs 4 MiB per instance (18 MiB on Ubuntu 22.04), the whole cgroup counted;
+- a port below 1024 inside the container needs the `NET_BIND_SERVICE` capability.
+
+The unit name cannot collide with an instance unit: instance units always contain `--<port>`, and an app name cannot contain two hyphens in a row.
+
+### How the app runs
+
+- **Storage** is in `containers/` under the app's data directory, the runtime state in `/run/rakitra-containers/<app>`. Both belong to `rk-<app>` and are closed to others.
+- **The helper composes the whole unit** and the `podman run` command from a typed spec. An instance unit uses `--detach`, the conmon PID file, `--cgroups=split`, `--log-driver=journald`, `--events-backend=none` (otherwise Podman's own events appear in the app's logs) and `SuccessExitStatus=143`.
+- **The image of a release** is `repository@digest`, and it runs with `--pull=never`. A rollback runs exactly the same image, also after the tag moved.
+- **Environment variables** stay in the root-owned environment file. Podman gets `--env=NAME` for each, so values never appear on a command line. `PORT` is set to the container port. A container app may not use names that steer Podman or the loader: `PATH`, `HOME`, `TMPDIR`, `NOTIFY_SOCKET`, `REGISTRY_AUTH_FILE`, and names that begin with `LD_`, `XDG_`, `CONTAINER_`, `CONTAINERS_`, `PODMAN_`, `STORAGE_`, `DOCKER_`, `BUILDAH_`, `NETAVARK_`, `DBUS_`, `LISTEN_` or `SYSTEMD_`.
+- **Defaults and what relaxes them** stay as decided. The options are stored on the app and each change is written to the audit log.
+
+### Formats
+
+- **IPC**, all new requests, so that an older helper refuses them: `pull_image` (app, image, memory limit; answers with the digest), `write_container_unit` (app, port, release, pinned image, container port, limits, names of the environment variables, writable root, capabilities) and `remove_images` (app, digests to keep). Starting, stopping and removing an instance use the existing `service` and `remove_unit`. `remove_app_data` also removes the app's keeper unit, images and container storage.
+- **Database**, migration 0026: a release holds either a program or a pinned image, a deployment can have the kind `image`, and an app stores the writable root option and the added capabilities.
+- **API and CLI**: a deployment of a container app has the kind `image` with an optional `image`, which is also saved to the app (`rakitra deploy --image`).
+
+### Not in step 1.3
+
+Private registries, containers on workers and on Alpine, Dockerfile builds, Compose, and persistent volumes (step 1.5): whatever a container writes is gone after a redeployment. Step 1.3 fails with a clear message when Podman is not installed; the installer adds it in step 1.7.

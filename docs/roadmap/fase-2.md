@@ -35,7 +35,14 @@ The detailed steps for [Phase 2 of the roadmap](../10-roadmap.md#phase-2-contain
   - [x] **1.2a** ✅ Validated types for the runtime, the image and the container port; migration 0025.
   - [x] **1.2b** ✅ API, OpenAPI and CLI. A container app cannot be deployed before 1.3.
   - [x] **1.2c** ✅ 🔒 IPC request and helper code that give `rk-<app>` its subordinate IDs. Nothing sends the request before the Podman driver of 1.3.
-- [ ] **1.3** ⬜ 🔒 The Podman driver for registry images: units composed by the helper, ports on `127.0.0.1`, health checks, zero downtime deployment, rollback, logs, app removal, and the options that relax the container defaults (API, CLI, audit log). Measures memory with several containers and checks that a container cannot reach the host's loopback.
+- [ ] **1.3** 🔄 🔒 The Podman driver for registry images: units composed by the helper, ports on `127.0.0.1`, health checks, zero downtime deployment, rollback, logs, app removal, and the options that relax the container defaults (API, CLI, audit log). Measures memory with several containers and checks that a container cannot reach the host's loopback.
+  - [x] **1.3a** ✅ 📝 Spike on the four tier 1 distributions and [amendment 1.3](../adr/0045-container-runtime.md#amendment-13).
+  - [ ] **1.3b** ⬜ Migration 0026: a release holds a pinned image, the deployment kind `image`, the container options of an app.
+  - [ ] **1.3c** ⬜ 🔒 IPC and helper: per app container storage and keeper unit, subordinate IDs, image pull and removal.
+  - [ ] **1.3d** ⬜ 🔒 Helper: compose the container unit and its sandbox per `systemd` version, with a fuzz target.
+  - [ ] **1.3e** ⬜ `rakitrad`, API and CLI: deployment, health check, instance switch, rollback, logs, app removal.
+  - [ ] **1.3f** ⬜ 🔒 The options that relax the container defaults, with the audit log.
+  - [ ] **1.3g** ⬜ System test scenario, memory measurement, documentation and `CHANGELOG.md`.
 - [ ] **1.4** ⬜ 🔒 Dockerfile builds with rootless Podman as `rk-<app>`, with limits on memory, CPU, disk and time. `rakitra.toml` gets its container keys.
 - [ ] **1.5** ⬜ 🔒 📝 📦 Compose: a strict parser for the accepted subset. The YAML dependency needs its own approval.
 - [ ] **1.6** ⬜ 🔒 📝 The Docker driver: the helper runs the `docker` command from a typed spec.
@@ -108,3 +115,7 @@ Approved on 2026-12-27.
 | K11 | Relaxing the container defaults (step 1.2) | Stored on the app and set through the API and the CLI in 1.3, not in `rakitra.toml` |
 | K12 | Subordinate IDs (step 1.2) | Only for container apps |
 | K13 | Runtime of an app (step 1.2) | Fixed at creation; the image names its registry host; no container apps on workers before 1.7 |
+| K14 | Podman spike (step 1.3) | On Ubuntu 22.04, Debian 12, Ubuntu 24.04 and Debian 13 before the formats are fixed ([amendment 1.3](../adr/0045-container-runtime.md#amendment-13)) |
+| K15 | Installing Podman (step 1.3) | A deployment fails with a clear message without it; the installer adds it in 1.7 |
+| K16 | Changing the image (step 1.3) | `deploy --image` takes a new image and saves it on the app |
+| K17 | Persistent volumes (step 1.3) | Deferred to 1.5 |
