@@ -1291,9 +1291,8 @@ mod tests {
 
     /// The apps `web` and `api` on the main server, made by an owner in
     /// sudo mode; the fixture, its bearer header and their ids.
-    async fn two_apps() -> (Fixture, [(&'static str, String); 1], String, String) {
-        // An engine is told to apply the rules that changed.
-        let f = crate::api::session::tests::fixture_with(true).await;
+    async fn two_apps(engine: bool) -> (Fixture, [(&'static str, String); 1], String, String) {
+        let f = crate::api::session::tests::fixture_with(engine).await;
         workloads::register_main(&f.app.database).await.unwrap();
         let auth = [bearer(&f.signed_in("bearer").await)];
         let (_, environment) = shop(&f, &auth).await;
@@ -1305,39 +1304,42 @@ mod tests {
     #[tokio::test]
     async fn an_app_is_connected_restricted_and_let_go_again() {
         rakitra_testkit::log::init();
-        let (f, auth, web, api) = two_apps().await;
-        let connections = at(APP_CONNECTIONS_PATH, &web);
-        let strict = at(APP_STRICT_PATH, &web);
-        let db = APP_CONNECTION_PATH
-            .replace("{id}", &web)
-            .replace("{name}", "db");
+        // An engine, when there is one, is told to apply what changed.
+        for engine in [true, false] {
+            let (f, auth, web, api) = two_apps(engine).await;
+            let connections = at(APP_CONNECTIONS_PATH, &web);
+            let strict = at(APP_STRICT_PATH, &web);
+            let db = APP_CONNECTION_PATH
+                .replace("{id}", &web)
+                .replace("{name}", "db");
 
-        let to_app = json!({"name": "api", "app_id": api});
-        let made = f.send("POST", &connections, &auth, Some(&to_app)).await;
-        let to_address = json!({"name": "db", "address": "127.0.0.1:5432"});
-        let outside = f.send("POST", &connections, &auth, Some(&to_address)).await;
-        let on = json!({"strict": true});
-        let restricted = f.send("PUT", &strict, &auth, Some(&on)).await;
-        let off = json!({"strict": false});
-        let relaxed = f.send("PUT", &strict, &auth, Some(&off)).await;
-        let listed = f.send("GET", &connections, &auth, None).await;
-        let removed = f.send("DELETE", &db, &auth, None).await;
-        let again = f.send("DELETE", &db, &auth, None).await;
+            let to_app = json!({"name": "api", "app_id": api});
+            let made = f.send("POST", &connections, &auth, Some(&to_app)).await;
+            let to_address = json!({"name": "db", "address": "127.0.0.1:5432"});
+            let outside = f.send("POST", &connections, &auth, Some(&to_address)).await;
+            let on = json!({"strict": true});
+            let restricted = f.send("PUT", &strict, &auth, Some(&on)).await;
+            let off = json!({"strict": false});
+            let relaxed = f.send("PUT", &strict, &auth, Some(&off)).await;
+            let listed = f.send("GET", &connections, &auth, None).await;
+            let removed = f.send("DELETE", &db, &auth, None).await;
+            let again = f.send("DELETE", &db, &auth, None).await;
 
-        assert_eq!(made.status, 201, "{made:?}");
-        assert_eq!(outside.status, 201, "{outside:?}");
-        assert_eq!(restricted.status, 200, "{restricted:?}");
-        assert_eq!(restricted.json()["strict"], true);
-        assert_eq!(relaxed.json()["strict"], false);
-        assert_eq!(names(&listed, "connections"), ["api", "db"]);
-        assert_eq!(removed.status, 204, "{removed:?}");
-        assert_error(&again, ErrorCode::NotFound);
+            assert_eq!(made.status, 201, "{made:?}");
+            assert_eq!(outside.status, 201, "{outside:?}");
+            assert_eq!(restricted.status, 200, "{restricted:?}");
+            assert_eq!(restricted.json()["strict"], true);
+            assert_eq!(relaxed.json()["strict"], false);
+            assert_eq!(names(&listed, "connections"), ["api", "db"]);
+            assert_eq!(removed.status, 204, "{removed:?}");
+            assert_error(&again, ErrorCode::NotFound);
+        }
     }
 
     #[tokio::test]
     async fn a_connection_that_makes_no_sense_is_refused() {
         rakitra_testkit::log::init();
-        let (f, auth, web, api) = two_apps().await;
+        let (f, auth, web, api) = two_apps(false).await;
         let connections = at(APP_CONNECTIONS_PATH, &web);
 
         let invalid = ErrorCode::ConnectionInvalid;

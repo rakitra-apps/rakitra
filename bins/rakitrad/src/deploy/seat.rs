@@ -1024,6 +1024,7 @@ mod tests {
             seat.install_env(&app()).await,
             seat.write_instance(&unit_spec()).await,
             seat.start(&app(), port()).await,
+            seat.stop(&app(), port()).await,
             seat.remove_instance(&app(), port()).await,
             seat.remove_app(&app()).await,
             seat.build(&build_spec()).await,
@@ -1063,7 +1064,7 @@ mod tests {
 
         assert!(results.iter().all(Result::is_ok), "{results:?}");
         // remove_app asks twice: data, then the user.
-        assert_eq!(seen.lock().unwrap().len(), 9);
+        assert_eq!(seen.lock().unwrap().len(), 10);
         assert!(!seat.is_home());
     }
 

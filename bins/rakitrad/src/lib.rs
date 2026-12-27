@@ -1283,6 +1283,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_other_sockets_are_closed_when_the_agents_cannot_be_bound() {
+        let (parent, mut config) = fixture();
+        config.proxy = Some(proxy_routes::ProxyLink {
+            socket: parent.path().join("proxy.sock"),
+            uid: own_uid(),
+        });
+        let file = parent.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        config.agent_dir = SocketDir::new(&file.join("agent")).unwrap();
+        std::fs::create_dir_all(config.socket_dir.as_path()).unwrap();
+
+        let bound = bind_sockets(&config, own_uid());
+
+        assert!(bound.is_err());
+        let panel = config.panel_dir.as_path().join(socket::PANEL_SOCKET_NAME);
+        assert!(!panel.exists());
+    }
+
+    #[tokio::test]
     async fn the_panel_socket_exists_only_with_a_proxy_and_only_it_is_served() {
         let (parent, mut config) = fixture();
         let socket = parent.path().join("proxy.sock");

@@ -629,6 +629,10 @@ async fn the_files_of_a_container_are_written_again_when_they_are_needed() {
     let after_create = writes(&rig.asked());
     let restart = json!({"action": "restart"});
     let actions = "containers/docker/web/actions";
+    // The other engine's container of the same name uses nothing of this.
+    let other = "containers/podman/web/actions";
+    rig.call("POST", other, Some(&restart)).await;
+    let after_other = writes(&rig.asked());
     let restarted = rig.call("POST", actions, Some(&restart)).await;
     let after_restart = writes(&rig.asked());
     keep_until(&rig, |asked| {
@@ -641,7 +645,7 @@ async fn the_files_of_a_container_are_written_again_when_they_are_needed() {
 
     assert_eq!(made.status, 201, "{made:?}");
     assert_eq!(restarted.status, 204, "{restarted:?}");
-    assert_eq!((after_create, after_restart), (2, 4));
+    assert_eq!((after_create, after_other, after_restart), (2, 2, 4));
     assert_eq!(writes(&rig.asked()), 6);
     let stop = json!({"action": "stop"});
     let stopped = rig.call("POST", actions, Some(&stop)).await;
