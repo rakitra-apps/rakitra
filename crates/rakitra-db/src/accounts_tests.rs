@@ -1179,3 +1179,68 @@ async fn a_second_factor_reset_of_an_unknown_user_writes_nothing() {
     assert_eq!(not_found(ghost), "user");
     assert_eq!(events(&f.db).await.len(), before);
 }
+
+#[tokio::test]
+async fn a_missing_credential_table_fails_every_use_of_a_credential() {
+    let f = fixture().await;
+    let keyring = ring(&[1]);
+    let (actor, id) = (owner(), f.user.id);
+    f.db.set_totp(&actor, &keyring, id, &secret(), Some(1), None)
+        .await
+        .unwrap();
+    f.db.write(|conn| {
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE credentials;")?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    assert!(f.db.password_hash(id).await.is_err());
+    assert!(f.db.set_password(&actor, id, &hash(), None).await.is_err());
+    assert!(
+        f.db.set_totp(&actor, &keyring, id, &secret(), None, None)
+            .await
+            .is_err()
+    );
+    assert!(f.db.remove_totp(&actor, id, None).await.is_err());
+    assert!(f.db.reset_second_factor(&actor, id).await.is_err());
+    assert!(f.db.totp(&keyring, id).await.is_err());
+    assert!(f.db.has_totp(id).await.is_err());
+    assert!(f.db.recovery_codes(id).await.is_err());
+    assert!(f.db.totp_key_counts().await.is_err());
+    assert!(
+        f.db.totp_users_without_recovery(KeyId::new(1).unwrap())
+            .await
+            .is_err()
+    );
+    assert!(f.db.totp_keys_that_fail(&keyring).await.is_err());
+    assert!(f.db.rekey_totp(&keyring).await.is_err());
+}
+
+#[tokio::test]
+async fn a_missing_user_table_fails_every_use_of_accounts() {
+    let f = fixture().await;
+    let (actor, id) = (owner(), f.user.id);
+    f.db.write(|conn| {
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE users;")?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    assert!(
+        f.db.create_user(&actor, &name("new"), Role::Owner, &hash())
+            .await
+            .is_err()
+    );
+    assert!(
+        f.db.create_first_owner(&actor, &name("new"), &hash())
+            .await
+            .is_err()
+    );
+    assert!(f.db.user(id).await.is_err());
+    assert!(f.db.user_by_name(&name("ops")).await.is_err());
+    assert!(f.db.sign_in_record("ops").await.is_err());
+    assert!(f.db.users().await.is_err());
+    assert!(f.db.delete_user(&actor, id).await.is_err());
+}
