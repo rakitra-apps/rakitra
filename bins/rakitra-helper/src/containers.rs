@@ -955,6 +955,10 @@ pub(crate) async fn remove_images<R: Runner>(
     let user = users::require_ours(system, app).await?;
     let keep = if engine == ContainerEngine::Docker {
         docker::remove_images(system, app, keep).await?;
+        // Podman is only needed to build: a Docker host may not have it.
+        if !system.paths.podman.is_file() {
+            return Ok(());
+        }
         // Podman only built them: nothing in its storage is run.
         &[]
     } else {
