@@ -1,5 +1,6 @@
 mod keys;
 mod session;
+mod shown;
 
 use rakitra_api::{AppListing, ErrorCode};
 use ratatui::Terminal;
