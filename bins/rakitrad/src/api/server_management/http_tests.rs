@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rakitra_api::ErrorCode;
-use rakitra_core::{AppId, DeploymentId, RequestId, ServerId};
-use rakitra_db::{Actor, DeploymentKind, ServerRole};
+use rakitra_core::{AppId, DeploymentId, RequestId, ServerId, ServerItemKind};
+use rakitra_db::{Actor, ContainerItemsRecord, DeploymentKind, ServerRole};
 use rakitra_ipc::helper::{
     AppUsage, HelperFailure, HelperRequest, HelperResponse, HostUsage, helper_limits,
 };
@@ -1260,4 +1260,313 @@ async fn a_registry_list_names_each_login() {
     .await;
     let found = rig.get("registries").await;
     assert_eq!(found.json()["registries"], json!(["ghcr.io"]), "{found:?}");
+}
+
+/// Every restart policy, a UDP port on one address and an alias.
+const POLICIES: &str = "services:
+  a:
+    image: docker.io/library/nginx:1
+    ports: [\"127.0.0.1:53:53/udp\"]
+    restart: on-failure
+    configs: [app]
+  b:
+    image: docker.io/library/nginx:1
+    restart: unless-stopped
+  c:
+    image: docker.io/library/nginx:1
+    restart: \"no\"
+configs:
+  app:
+    external: true
+";
+
+#[tokio::test]
+async fn a_stack_keeps_each_services_policy_ports_and_alias() {
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
+    keep_items(&rig).await;
+
+    let made = rig.call("POST", "stacks", Some(&compose(POLICIES))).await;
+
+    assert_eq!(made.status, 201, "{made:?}");
+    let aliases: Vec<_> = rig
+        .asked()
+        .into_iter()
+        .filter_map(|request| match request {
+            HelperRequest::CreateContainer { spec, .. } => {
+                Some(spec.alias.unwrap().as_str().to_owned())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(aliases, ["a", "b", "c"]);
+}
+
+#[tokio::test]
+async fn an_answer_to_another_question_stops_a_stack() {
+    for step in ["network", "item", "container"] {
+        let script: Script = Box::new(move |request| {
+            let wrong = match request {
+                HelperRequest::CreateNetwork { .. } => step == "network",
+                HelperRequest::WriteContainerItem { .. } => step == "item",
+                HelperRequest::CreateContainer { .. } => step == "container",
+                _ => false,
+            };
+            Some(if wrong {
+                HelperResponse::Pong
+            } else {
+                created(request)
+            })
+        });
+        let rig = rig_with(script).await;
+        keep_items(&rig).await;
+
+        let made = rig.call("POST", "stacks", Some(&compose(SHOP))).await;
+
+        assert_error(&made, ErrorCode::Internal);
+        let records = rig.audited("server.stack").await;
+        assert!(records[0].ends_with("failed"), "{records:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_a_stack_half_answered() {
+    for broken in [false, true] {
+        let script: Script = Box::new(move |request| match request {
+            HelperRequest::CreateContainer { spec, .. }
+                if broken && spec.name.as_str() == "shop-db" =>
+            {
+                Some(failed(HelperFailure::Io))
+            }
+            other => Some(created(other)),
+        });
+        let rig = rig_with(script).await;
+        keep_items(&rig).await;
+
+        let mut walked = false;
+        for n in 0..60 {
+            rig.f.app.database.fail_call(n);
+
+            let made = rig.call("POST", "stacks", Some(&compose(SHOP))).await;
+
+            assert!(made.status == 201 || made.status >= 400, "{n}: {made:?}");
+            if rig.f.app.database.calls_made() <= n {
+                assert_eq!(made.status == 201, !broken, "{n}: {made:?}");
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked);
+    }
+}
+
+#[tokio::test]
+async fn a_database_call_that_fails_during_an_action_is_told_or_logged() {
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
+    keep_items(&rig).await;
+
+    for action in ["restart", "stop", "remove"] {
+        let mut walked = false;
+        for n in 0..40 {
+            let made = rig.call("POST", "containers", Some(&reading())).await;
+            assert_eq!(made.status, 201, "{n}: {made:?}");
+            rig.f.app.database.fail_call(n);
+
+            let body = json!({"action": action});
+            let done = if action == "remove" {
+                rig.call("DELETE", "containers/docker/web", None).await
+            } else {
+                rig.call("POST", "containers/docker/web/actions", Some(&body))
+                    .await
+            };
+
+            assert!(done.status == 204 || done.status >= 400, "{n}: {done:?}");
+            if rig.f.app.database.calls_made() <= n {
+                assert_eq!(done.status, 204, "{n}: {done:?}");
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked, "{action}");
+        rig.f.app.database.fail_call(u64::MAX);
+    }
+}
+
+fn kept_record(server: &str, engine: &str, container: &str) -> ContainerItemsRecord {
+    ContainerItemsRecord {
+        server: server.parse().unwrap(),
+        engine: engine.to_owned(),
+        container: container.to_owned(),
+        container_id: "0123456789abcdef".to_owned(),
+        pod: Some("group".to_owned()),
+        items: vec![(ServerItemKind::Secret, "token".parse().unwrap())],
+        restarts: true,
+        stopped: false,
+    }
+}
+
+/// Runs one pass of the loop that puts files back. The containers are taken
+/// by name, so asking for the files of `zz` ends the pass over the others.
+async fn one_pass(rig: &Rig) {
+    let before = rig.asked().len();
+    keep_until(rig, |asked| {
+        asked.iter().skip(before).any(|request| {
+            matches!(request, HelperRequest::ContainerItems { container, .. }
+                if container.as_str() == "zz")
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_the_keeper_is_told_decides_what_it_does() {
+    for (present, write, start, stopped, expected) in [
+        ("all", "done", "done", false, (0, 0)),
+        ("pong", "done", "done", false, (0, 0)),
+        ("broken", "done", "done", false, (0, 0)),
+        ("gone", "pong", "done", false, (1, 0)),
+        ("gone", "done", "done", true, (1, 0)),
+        ("gone", "done", "done", false, (1, 1)),
+        ("gone", "done", "failed", false, (1, 1)),
+    ] {
+        let script: Script = Box::new(move |request| {
+            Some(match request {
+                HelperRequest::ContainerItems { container, .. } => match present {
+                    _ if container.as_str() == "zz" => HelperResponse::ItemsPresent { all: true },
+                    "all" => HelperResponse::ItemsPresent { all: true },
+                    "pong" => HelperResponse::Pong,
+                    "broken" => failed(HelperFailure::Io),
+                    _ => HelperResponse::ItemsPresent { all: false },
+                },
+                HelperRequest::WriteContainerItem { .. } if write == "pong" => HelperResponse::Pong,
+                HelperRequest::ContainerAction { .. } if start == "failed" => {
+                    failed(HelperFailure::Io)
+                }
+                other => created(other),
+            })
+        });
+        let rig = rig_with(script).await;
+        keep_items(&rig).await;
+        for name in ["web", "zz"] {
+            let record = ContainerItemsRecord {
+                stopped,
+                ..kept_record(&rig.main, "docker", name)
+            };
+            rig.f
+                .app
+                .database
+                .record_container_items(record)
+                .await
+                .unwrap();
+            if stopped {
+                rig.f
+                    .app
+                    .database
+                    .set_container_stopped(rig.main.parse().unwrap(), "docker", name, true)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        one_pass(&rig).await;
+
+        let asked = rig.asked();
+        let started = asked
+            .iter()
+            .filter(|request| matches!(request, HelperRequest::ContainerAction { .. }))
+            .count();
+        assert_eq!(
+            (writes(&asked), started),
+            expected,
+            "{present} {write} {start}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_record_the_keeper_cannot_read_is_passed_over() {
+    let script: Script = Box::new(|_| Some(HelperResponse::ItemsPresent { all: true }));
+    let rig = rig_with(script).await;
+    let database = &rig.f.app.database;
+    let strange = [
+        kept_record(&rig.main, "lxc", "a"),
+        kept_record(&rig.main, "docker", "-b"),
+        kept_record(&ServerId::generate().to_string(), "docker", "c"),
+        kept_record(&rig.main, "podman", "zz"),
+    ];
+    for record in strange {
+        // A row the database itself refuses cannot reach the keeper.
+        let _ = database.record_container_items(record).await;
+    }
+
+    one_pass(&rig).await;
+
+    assert_eq!(rig.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn an_action_on_a_pod_writes_the_files_of_its_containers() {
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
+    keep_items(&rig).await;
+    let record = kept_record(&rig.main, "podman", "web");
+    rig.f
+        .app
+        .database
+        .record_container_items(record)
+        .await
+        .unwrap();
+
+    let body = json!({"action": "start"});
+    let started = rig.call("POST", "pods/group/actions", Some(&body)).await;
+
+    assert_eq!(started.status, 204, "{started:?}");
+    assert_eq!(writes(&rig.asked()), 1);
+}
+
+#[tokio::test]
+async fn a_database_call_that_fails_leaves_the_keeper_running() {
+    let script: Script = Box::new(|request| match request {
+        HelperRequest::ContainerItems { container, .. } => Some(HelperResponse::ItemsPresent {
+            all: container.as_str() == "zz",
+        }),
+        other => Some(created(other)),
+    });
+    let rig = rig_with(script).await;
+    keep_items(&rig).await;
+    for name in ["web", "zz"] {
+        let record = kept_record(&rig.main, "docker", name);
+        rig.f
+            .app
+            .database
+            .record_container_items(record)
+            .await
+            .unwrap();
+    }
+
+    // Call 0 reads the records; without them the pass asks for nothing.
+    for n in 1..30 {
+        let before = rig.asked().len();
+        rig.f.app.database.fail_call(n);
+
+        keep_until(&rig, |asked| {
+            rig.f.app.database.calls_made() > n
+                || asked.iter().skip(before).any(|request| {
+                    matches!(request, HelperRequest::ContainerItems { container, .. }
+                        if container.as_str() == "zz")
+                })
+        })
+        .await;
+
+        if rig.f.app.database.calls_made() <= n {
+            break;
+        }
+    }
+    let asked = rig.asked().len();
+    rig.f.app.database.fail_call(0);
+    let kept = tokio::spawn(keep_containers(rig.f.app.clone()));
+    while rig.f.app.database.calls_made() == 0 {
+        tokio::task::yield_now().await;
+    }
+    kept.abort();
+
+    assert_eq!(rig.asked().len(), asked);
 }
