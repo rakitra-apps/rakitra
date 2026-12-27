@@ -124,3 +124,18 @@ async fn an_app_on_docker_is_not_measured() {
 
     assert_eq!(measured.unwrap(), HelperResponse::AppUsage { usage: None });
 }
+
+#[tokio::test]
+async fn a_host_without_the_apps_disk_is_not_measured() {
+    let fixture = Fixture::new();
+    let proc = &fixture.system.paths.proc;
+    std::fs::create_dir_all(proc).unwrap();
+    std::fs::write(proc.join("loadavg"), "0.10 0.20 0.30 1/2 3\n").unwrap();
+    std::fs::write(proc.join("meminfo"), "MemTotal: 4 kB\nMemAvailable: 2 kB\n").unwrap();
+    std::fs::write(proc.join("uptime"), "60.00 1.00\n").unwrap();
+    std::fs::remove_dir_all(&fixture.system.paths.apps).ok();
+
+    let measured = host(&fixture.system).await;
+
+    assert_eq!(measured.unwrap_err().reason, HelperFailure::Io);
+}
