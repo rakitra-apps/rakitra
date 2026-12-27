@@ -1220,7 +1220,13 @@ async fn a_terminal_nobody_reads_is_ended_with_what_it_left_running() {
         .to_owned();
     let process = fixture.system.paths.proc.join(i32::MAX.to_string());
     std::fs::create_dir_all(&process).unwrap();
-    std::fs::write(process.join("environ"), marker).unwrap();
+    std::fs::write(process.join("environ"), &marker).unwrap();
+    // Neither a name that is no number nor the first process is killed.
+    for name in ["self", "1"] {
+        let other = fixture.system.paths.proc.join(name);
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("environ"), &marker).unwrap();
+    }
 
     tokio::time::sleep(std::time::Duration::from_secs(66)).await;
 

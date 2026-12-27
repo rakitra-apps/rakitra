@@ -465,3 +465,26 @@ async fn a_docker_app_is_refused_where_it_cannot_run() {
         ));
     }
 }
+
+#[tokio::test]
+async fn a_digest_docker_does_not_name_is_refused() {
+    for digests in [
+        "docker.io/library/other@sha256:00\n".to_owned(),
+        "nginx@sha256:short\n".to_owned(),
+    ] {
+        let fixture = ready();
+        fixture.runner().print_next("image inspect", "there\n");
+        fixture
+            .runner()
+            .print_next("image inspect", digests.clone());
+
+        let answer = fixture
+            .ask(pull_request("docker.io/library/nginx:1.27"))
+            .await;
+
+        assert!(
+            matches!(answer, HelperResponse::Failed { .. }),
+            "{digests:?}: {answer:?}"
+        );
+    }
+}
