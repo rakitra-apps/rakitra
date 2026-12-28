@@ -249,6 +249,9 @@ fn apt_get<'a>(sources: &'a str, args: &[&'a str]) -> Vec<&'a str> {
         // Nor command-not-found's lists, which Ubuntu asks for.
         "-o",
         "Acquire::IndexTargets::deb::CNF::DefaultEnabled=false",
+        // Nor AppStream's metadata.
+        "-o",
+        "Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false",
     ];
     line.extend_from_slice(args);
     line
@@ -428,6 +431,10 @@ mod tests {
                 .any(|l| l.ends_with("'podman' 'uidmap' 'slirp4netns' 'catatonit'")),
             "{lines:?}"
         );
+        for unmirrored in ["CNF", "DEP-11"] {
+            let off = format!("IndexTargets::deb::{unmirrored}::DefaultEnabled=false");
+            assert!(lines.iter().any(|line| line.contains(&off)), "{lines:?}");
+        }
     }
 
     #[test]
