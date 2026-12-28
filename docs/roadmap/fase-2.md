@@ -114,7 +114,7 @@ VPN devices belong to Phase 3.
 
 ## M6 · Final testing, documentation and release
 
-- [ ] **6.1** ⬜ All tests and local gates: fmt, clippy, tests, coverage, `cargo deny`, web lint, system tests on every image, h2spec and fuzzing. Mutation testing runs when the owner asks. Open: the CI fuzz matrix lacks `compose_stack`, `cargo deny` reports duplicate versions, and three binaries are over their size budget.
+- [x] **6.1** ✅ All tests and local gates: fmt, clippy, tests, coverage, `cargo deny`, web lint, system tests on every image, h2spec and fuzzing. Mutation testing runs when the owner asks.
 - [x] **6.2** ✅ 🔒 Self review, `/code-review` and `/security-review` of the whole phase diff.
 - [x] **6.3** ✅ Acceptance test of the final goal on a 1 vCPU / 512 MB VM, with memory measurements against the budgets.
 - [x] **6.4** ✅ User documentation: containers, connections, server management, web UI and terminal UI ([guides](../guides/containers.md)).
