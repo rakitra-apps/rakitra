@@ -251,7 +251,7 @@ What the rules do **not** cover:
 - **The services of one Compose app**, which share a pod and reach each other.
 - **Other servers.** A connection stays on one server.
 
-A rootless Podman app pulls its images as its own user, so strict mode applies to the pull too. Public registries are not affected. A registry that listens on the server or on a private network has to be declared as a connection of the app, or the next deployment fails while pulling.
+A rootless Podman app pulls its images as its own user, so its rules apply to the pull too, once it is strict or has any connection. Public registries are not affected. A registry that listens on the server or on a private network has to be declared as a connection of the app to its address, or the next deployment fails while pulling. A declared address is therefore open to the app under its own `ip:port` as well as through the connection's port.
 
 ## Supply chain
 

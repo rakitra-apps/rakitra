@@ -149,6 +149,13 @@ fn app_chain(app: &NetworkApp, uid: u32) -> String {
                     "\t\tmeta l4proto tcp ct status dnat ct original ip daddr 127.0.0.1 \
                      ct original proto-dst {port} accept"
                 );
+                // As with a private address, a declared address is also
+                // open under its own port: a rootless Podman app pulls its
+                // image from there as its own user.
+                if let NetworkTarget::Address { address } = &connection.target {
+                    let (ip, port) = (address.ip(), address.port());
+                    let _ = writeln!(chain, "\t\tip daddr {ip} tcp dport {port} accept");
+                }
             }
             Destination::Private(ip, port) => {
                 let _ = writeln!(chain, "\t\tip daddr {ip} tcp dport {port} accept");
@@ -929,6 +936,11 @@ mod tests {
             "{rules}"
         );
         assert!(!rules.contains("169.254.0.0/16"), "{rules}");
+        // The declared address is open under its own port too, ahead of the
+        // refusal of the rest of the loopback: the image is pulled from it.
+        let direct = rules.find("ip daddr 127.0.0.1 tcp dport 5432 accept");
+        let refused = rules.find("oifname \"lo\" reject");
+        assert!(direct.is_some() && direct < refused, "{rules}");
         assert_eq!(
             env_text(&web, Init::Systemd, None),
             "RAKITRA_CONNECT_DB=\"10.0.2.2:30000\"\n"
@@ -937,6 +949,28 @@ mod tests {
             env_text(&web, Init::OpenRc, None),
             "RAKITRA_CONNECT_DB=\"127.0.0.1:30000\"\n"
         );
+    }
+
+    #[test]
+    fn only_an_address_is_open_under_its_own_port() {
+        let network = Network::try_from(vec![app(
+            "web",
+            20000,
+            true,
+            vec![
+                to_app("api", 30000, "api", Some(20002)),
+                to_address("cache", 30001, "127.0.0.2:6379"),
+            ],
+        )])
+        .unwrap();
+
+        let rules = render(&network, &known(&[("web", 1001)]), &BTreeMap::new());
+
+        assert!(
+            rules.contains("ip daddr 127.0.0.2 tcp dport 6379 accept"),
+            "{rules}"
+        );
+        assert!(!rules.contains("dport 20002 accept"), "{rules}");
     }
 
     #[test]
