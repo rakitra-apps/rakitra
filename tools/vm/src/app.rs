@@ -281,6 +281,9 @@ fn read_head(stream: &mut impl Read) -> io::Result<Vec<u8>> {
     Ok(head)
 }
 
+/// The first byte of a TLS connection: a handshake record.
+const TLS_HANDSHAKE: u8 = 0x16;
+
 /// The `Content-Length` of a request head, or zero.
 fn content_length(head: &[u8]) -> u64 {
     String::from_utf8_lossy(head)
@@ -430,7 +433,20 @@ pub fn registry_object(dir: &Path, target: &str) -> Option<(&'static str, String
 ///
 /// When the request cannot be read or the answer written.
 pub fn registry_answer(stream: &mut (impl Read + Write), dir: &Path) -> io::Result<()> {
-    let (head_only, target) = request(stream)?;
+    let mut first = [0u8; 1];
+    let read = stream.read(&mut first)?;
+    // Docker tries TLS first, even on the loopback, and goes on in plain HTTP
+    // only when the answer to it is HTTP.
+    if first[..read] == [TLS_HANDSHAKE] {
+        // The rest of the greeting: closing with it unread would reset.
+        let mut hello = [0u8; MAX_HEAD];
+        let _ = stream.read(&mut hello)?;
+        stream.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
+        return stream.flush();
+    }
+    let (head_only, target) = request(&mut Read::chain(&first[..read], Read::by_ref(stream)))?;
     let Some((kind, digest, content)) = registry_object(dir, &target) else {
         stream.write_all(
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1266,6 +1282,17 @@ mod tests {
         let head = ask(format!("HEAD /v2/app/blobs/{digest} HTTP/1.1\r\n\r\n"));
         assert!(head.ends_with("\r\n\r\n"), "{head}");
         assert!(ask("GET /v2/no HTTP/1.1\r\n\r\n".to_owned()).starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn a_tls_greeting_is_answered_in_plain_http() {
+        let (dir, _) = layout();
+        for greeting in [&[TLS_HANDSHAKE, 3, 1, 0, 0][..], &[TLS_HANDSHAKE]] {
+            let mut stream = duplex(greeting);
+            registry_answer(&mut stream, dir.path()).unwrap();
+            let answer = String::from_utf8(stream.output).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        }
     }
 
     #[test]
