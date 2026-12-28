@@ -1506,3 +1506,16 @@ async fn its_own_items_a_plain_volume_and_a_user_network_do_not_reach_the_host()
         "{answer:?}"
     );
 }
+
+#[test]
+fn podman_finds_the_programs_of_its_networks() {
+    let path = |engine| {
+        let command = command(engine, &["start", "web"]);
+        let found = command.env.0.iter().find(|(name, _)| name == "PATH");
+        found.map(|(_, value)| value.to_string())
+    };
+
+    let podman = path(Engine::Podman).unwrap();
+    assert!(podman.split(':').any(|dir| dir == "/usr/sbin"), "{podman}");
+    assert_eq!(path(Engine::Docker), None);
+}

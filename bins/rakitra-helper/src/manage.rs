@@ -59,10 +59,18 @@ const MAX_REASONS: usize = 16;
 const OWN_LABELS: [&str; 2] = ["io.rakitra.app", "io.rakitra.release"];
 const NAME_PREFIX: &str = "rakitra-";
 
+/// Where the system keeps the programs run as root.
+const ROOT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 fn command(engine: Engine, args: &[&str]) -> SystemCommand {
     match engine {
         Engine::Docker => docker::docker(args),
-        Engine::Podman => SystemCommand::new(PODMAN, args.iter().copied()),
+        // Podman sets up networks itself, with programs such as `iptables`
+        // that `netavark` finds in `PATH`. No variable of a container may
+        // be named `PATH`.
+        Engine::Podman => {
+            SystemCommand::new(PODMAN, args.iter().copied()).with_env("PATH", ROOT_PATH)
+        }
     }
     .with_timeout(TIME_LIMIT)
 }
