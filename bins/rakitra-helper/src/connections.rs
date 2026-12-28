@@ -17,6 +17,7 @@ use rakitra_core::{AppName, ContainerEngine};
 use rakitra_ipc::helper::HelperFailure;
 use rakitra_ipc::network::{Network, NetworkApp, NetworkConnection, NetworkTarget};
 
+use crate::containers::OPEN_LOOPBACK;
 use crate::docker::{self, Bridge};
 use crate::manager::Init;
 use crate::openrc::make_private_dir;
@@ -104,6 +105,8 @@ struct Uids {
     apps: BTreeMap<AppName, u32>,
     /// Root, `rakitrad` and the proxy, which reach every app.
     system: BTreeSet<u32>,
+    /// The Podman apps with a unit that still opens the host's loopback.
+    open: BTreeSet<AppName>,
 }
 
 /// `{ a, b }`.
@@ -115,9 +118,11 @@ fn set<T: std::fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
 /// The app has its own chain in the table: it is strict, or it is a Podman
 /// app with a connection, whose container is shown the host's loopback. A
 /// Docker app's chain is empty: it shows that the table has the app's rules.
-fn has_chain(app: &NetworkApp) -> bool {
+fn has_chain(app: &NetworkApp, uids: &Uids) -> bool {
     match app.engine {
-        Some(ContainerEngine::Podman) => app.strict || !app.connections.is_empty(),
+        Some(ContainerEngine::Podman) => {
+            app.strict || !app.connections.is_empty() || uids.open.contains(&app.app)
+        }
         None | Some(ContainerEngine::Docker) => app.strict,
     }
 }
@@ -294,11 +299,11 @@ fn render(network: &Network, uids: &Uids, bridges: &BTreeMap<AppName, Bridge>) -
         if app.engine == Some(ContainerEngine::Docker) {
             if let Some(bridge) = bridges.get(&app.app) {
                 docker.add(app, bridge, &uids.system);
-                if has_chain(app) {
+                if has_chain(app, uids) {
                     let _ = writeln!(chains, "\tchain app_{uid} {{\n\t}}");
                 }
             }
-        } else if has_chain(app) {
+        } else if has_chain(app, uids) {
             let _ = writeln!(jumps, "\t\tmeta skuid {uid} jump app_{uid}");
             chains.push_str(&app_chain(app, uid));
         }
@@ -373,19 +378,61 @@ fn env_text(app: &NetworkApp, init: Init, bridge: Option<&Bridge>) -> String {
     text
 }
 
-/// The apps that get variables and are held back until their rules are
-/// loaded.
-fn held(network: &Network) -> impl Iterator<Item = &NetworkApp> {
+/// The apps that get variables or are kept off the host's loopback, and are
+/// held back until their rules are loaded.
+fn held<'a>(network: &'a Network, uids: &'a Uids) -> impl Iterator<Item = &'a NetworkApp> {
     network
         .apps()
         .iter()
-        .filter(|app| app.strict || !app.connections.is_empty())
+        .filter(|app| app.strict || !app.connections.is_empty() || uids.open.contains(&app.app))
+}
+
+/// The apps with an instance unit that opens the host's loopback to its
+/// container. It stays so until a deployment replaces the unit, also after
+/// the app's last connection is removed (ADR 0049).
+fn open_units(units: &Path) -> Result<BTreeSet<AppName>, Failure> {
+    let entries = std::fs::read_dir(units).map_err(Failure::io_with("listing", units))?;
+    let mut open = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(Failure::io_with("listing", units))?;
+        let name = entry.file_name();
+        let instance = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("rakitra-")?.strip_suffix(".service"))
+            .and_then(|name| name.rsplit_once("--"));
+        let Some(app) = instance.and_then(|(app, _)| app.parse::<AppName>().ok()) else {
+            continue;
+        };
+        let path = entry.path();
+        let text = std::fs::read_to_string(&path).map_err(Failure::io_with("reading", &path))?;
+        if text.contains(OPEN_LOOPBACK) {
+            open.insert(app);
+        }
+    }
+    Ok(open)
+}
+
+/// `network` with the apps of `open` that no longer have rules of their own.
+fn with_open(network: &Network, open: &BTreeSet<AppName>) -> Result<Network, Failure> {
+    let mut apps = network.apps().to_vec();
+    apps.extend(
+        open.iter()
+            .filter(|name| network.app(name).is_none())
+            .map(|name| NetworkApp {
+                app: name.clone(),
+                engine: Some(ContainerEngine::Podman),
+                strict: false,
+                ports: Vec::new(),
+                connections: Vec::new(),
+            }),
+    );
+    Network::try_from(apps).map_err(|error| Failure::new(HelperFailure::Io, error.to_string()))
 }
 
 /// The chain an app's instances wait for.
 fn chain_name(app: &NetworkApp, uids: &Uids) -> String {
     match uids.apps.get(&app.app) {
-        Some(uid) if has_chain(app) => format!("app_{uid}"),
+        Some(uid) if has_chain(app, uids) => format!("app_{uid}"),
         _ => "dnat_out".to_owned(),
     }
 }
@@ -650,27 +697,40 @@ fn write_drop_ins(units: &Path, wanted: &BTreeMap<String, String>) -> Result<boo
 }
 
 /// The users the rules name, from the user database.
-async fn uids<R: Runner>(system: &System<R>, network: &Network) -> Result<Uids, Failure> {
+async fn uids<R: Runner>(
+    system: &System<R>,
+    network: &Network,
+    open: BTreeSet<AppName>,
+) -> Result<Uids, Failure> {
     let names = network.apps().iter().map(|app| app.app.clone()).collect();
     let (apps, mut others) = users::uids(&system.paths.passwd, names, &SYSTEM_USERS).await?;
     others.extend([0, system.rakitrad.uid]);
     Ok(Uids {
         apps,
         system: others,
+        open,
     })
 }
 
 /// Loads the rules of `network` and keeps them for the next boot.
 pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> Result<(), Failure> {
-    let uids = uids(system, network).await?;
+    let units = system.paths.units.clone();
+    let open = match system.init {
+        Init::Systemd => blocking(move || open_units(&units)).await?,
+        // pasta only forwards the declared ports, which lead nowhere once
+        // the connection is gone.
+        Init::OpenRc => BTreeSet::new(),
+    };
+    let everyone = with_open(network, &open)?;
+    let uids = uids(system, &everyone, open).await?;
     let mut bridges = BTreeMap::new();
-    for app in held(network) {
+    for app in held(&everyone, &uids) {
         // An app without a user has never been deployed.
         if app.engine == Some(ContainerEngine::Docker) && uids.apps.contains_key(&app.app) {
             bridges.insert(app.app.clone(), docker::bridge(system, &app.app).await?);
         }
     }
-    let rules = render(network, &uids, &bridges);
+    let rules = render(&everyone, &uids, &bridges);
     let dir = system.paths.connections.clone();
     let staged = dir.join(RULES_NEW);
     let (to, text) = (dir.clone(), rules.clone());
@@ -686,7 +746,7 @@ pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> R
 
     let state = serde_json::to_string(network)
         .map_err(|error| Failure::new(HelperFailure::Io, format!("encoding the state: {error}")))?;
-    let env: BTreeMap<String, String> = held(network)
+    let env: BTreeMap<String, String> = held(&everyone, &uids)
         .filter(|app| !app.connections.is_empty())
         .filter(|app| app.engine != Some(ContainerEngine::Docker) || bridges.contains_key(&app.app))
         .map(|app| {
@@ -694,12 +754,12 @@ pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> R
             (format!("{}.env", app.app), text)
         })
         .collect();
-    let marks: BTreeMap<String, String> = held(network)
+    let marks: BTreeMap<String, String> = held(&everyone, &uids)
         .map(|app| (app.app.to_string(), chain_name(app, &uids)))
         .collect();
     let mut drop_ins = BTreeMap::new();
     let mut forwarding = BTreeMap::new();
-    for app in held(network) {
+    for app in held(&everyone, &uids) {
         let mut sockets = Vec::new();
         if let Some(bridge) = bridges.get(&app.app) {
             for port in gateway_ports(app) {
@@ -845,6 +905,7 @@ mod tests {
         Uids {
             apps: apps.iter().map(|(app, uid)| (name(app), *uid)).collect(),
             system: BTreeSet::from([0, 990, 991]),
+            open: BTreeSet::new(),
         }
     }
 
@@ -1173,6 +1234,52 @@ mod tests {
             loopback_ports(&fixture.system, &name("web")).await.unwrap(),
             Vec::<u16>::new()
         );
+    }
+
+    #[tokio::test]
+    async fn an_instance_that_still_opens_the_loopback_keeps_its_app_closed() {
+        let fixture = fixture();
+        let units = &fixture.system.paths.units;
+        let unit = units.join("rakitra-web--20000.service");
+        std::fs::write(&unit, format!("ExecStart=podman run {OPEN_LOOPBACK}\n")).unwrap();
+        // Neither of these is an instance of an app.
+        std::fs::write(units.join("rakitra-ctr-web.service"), OPEN_LOOPBACK).unwrap();
+        std::fs::write(units.join("other.service"), OPEN_LOOPBACK).unwrap();
+
+        // The last connection of the app is gone.
+        apply(&fixture.system, &Network::default()).await.unwrap();
+
+        let dir = &fixture.system.paths.connections;
+        let rules = std::fs::read_to_string(dir.join(RULES)).unwrap();
+        assert!(rules.contains("meta skuid 1001 jump app_1001"), "{rules}");
+        assert!(rules.contains("oifname \"lo\" reject"), "{rules}");
+        assert!(!rules.contains("proto-dst"), "{rules}");
+        assert!(!dir.join("connect/web.env").exists());
+        let held = units.join("rakitra-web--.service.d").join(DROP_IN);
+        assert!(held.exists());
+
+        // A deployment replaces the unit with a closed one.
+        std::fs::write(&unit, "ExecStart=podman run\n").unwrap();
+        apply(&fixture.system, &Network::default()).await.unwrap();
+
+        let rules = std::fs::read_to_string(dir.join(RULES)).unwrap();
+        assert!(!rules.contains("app_1001"), "{rules}");
+        assert!(!held.exists());
+    }
+
+    #[tokio::test]
+    async fn a_unit_that_cannot_be_read_fails_the_apply() {
+        let fixture = fixture();
+        let unit = fixture
+            .system
+            .paths
+            .units
+            .join("rakitra-web--20000.service");
+        std::fs::create_dir_all(unit).unwrap();
+
+        let applied = apply(&fixture.system, &Network::default()).await;
+
+        assert_eq!(applied.unwrap_err().reason, HelperFailure::Io);
     }
 
     /// What `docker network inspect` prints for the app's network.

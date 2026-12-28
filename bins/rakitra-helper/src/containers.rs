@@ -341,13 +341,17 @@ pub(crate) const fn network_flag(init: Init) -> &'static str {
     }
 }
 
+/// The network of an instance that has a connection through the host's
+/// loopback.
+pub(crate) const OPEN_LOOPBACK: &str = "--network=slirp4netns:allow_host_loopback=true";
+
 /// The network of an instance: its own, with one port published on the
 /// host's loopback and no way to it, unless it has a connection through it.
 /// The rules of the helper then keep it to the declared ports (ADR 0049).
 fn network(spec: &ContainerUnitSpec, places: &Places, init: Init) -> [String; 2] {
     let flag = match init {
         _ if places.host_ports.is_empty() => network_flag(init).to_owned(),
-        Init::Systemd => "--network=slirp4netns:allow_host_loopback=true".to_owned(),
+        Init::Systemd => OPEN_LOOPBACK.to_owned(),
         Init::OpenRc => {
             places
                 .host_ports

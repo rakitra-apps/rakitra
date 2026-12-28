@@ -32,7 +32,7 @@ A **connection** belongs to a source app. It has a name, unique in that app, and
 - **an app** on the same server, or
 - **an address**, `ip:port` on the server's loopback or a private IPv4 network, for example a database the owner runs. The ports of apps (20000 to 29999) and of connections (30000 to 30999), link local addresses (cloud metadata) and public addresses (already reachable) are refused.
 
-A connection to an app gets a **connection port** from 30000 to 30999. It never changes, while the target's instance port changes on every deployment. The source finds its targets in environment variables, `RAKITRA_CONNECT_<NAME>=<ip>:<port>`, whose value depends on the runtime. A new connection needs a redeployment of the source to set the variable (and, for a container, to open the path); removing one takes effect at once.
+A connection to an app gets a **connection port** from 30000 to 30999. It never changes, while the target's instance port changes on every deployment. The source finds its targets in environment variables, `RAKITRA_CONNECT_<NAME>=<ip>:<port>`, whose value depends on the runtime. A new connection needs a redeployment of the source to set the variable (and, for a container, to open the path); removing one takes effect at once. A rootless Podman app on systemd that had a connection keeps the rules that hold its container off the rest of the loopback until a deployment replaces its instances.
 
 ### Strict rules
 
