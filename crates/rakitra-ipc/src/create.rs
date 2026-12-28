@@ -4,7 +4,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroU16;
 
-use rakitra_core::{EnvVarName, ImageRef};
+use rakitra_core::{ImageRef, ServiceVarName};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
 
@@ -67,8 +67,8 @@ impl<'de> Deserialize<'de> for EnvValue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnvPair {
-    /// Its name.
-    pub name: EnvVarName,
+    /// Its name. A container of the server is no app, so `PORT` is its own.
+    pub name: ServiceVarName,
     /// Its value.
     pub value: EnvValue,
 }
@@ -413,6 +413,18 @@ mod tests {
             all[key] = value;
         }
         serde_json::from_value(all).unwrap()
+    }
+
+    #[test]
+    fn port_is_a_variable_like_another_and_rakitras_names_are_not() {
+        let with = |name: &str| {
+            json!({"name": "web", "image": "docker.io/library/nginx:1.27",
+                   "env": [{"name": name, "value": "8000"}]})
+        };
+
+        let spec: ContainerSpec = serde_json::from_value(with("PORT")).unwrap();
+        assert_eq!(spec.check(), Ok(()));
+        assert!(serde_json::from_value::<ContainerSpec>(with("RAKITRA_X")).is_err());
     }
 
     #[test]

@@ -163,7 +163,8 @@ text_type!(
 
 impl ServiceVarName {
     /// Whether it is a name [`EnvVarName::steers_container_engine`] refuses.
-    fn steers_container_engine(&self) -> bool {
+    #[must_use]
+    pub fn steers_container_engine(&self) -> bool {
         self.as_str()
             .parse::<EnvVarName>()
             .is_ok_and(|name| name.steers_container_engine())
