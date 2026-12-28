@@ -237,6 +237,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_without_its_peer_is_not_let_through_the_gate() {
+        rakitra_testkit::log::init();
+        let p = panel().await;
+        // The gate as `panel_router` has it, behind a layer that loses the
+        // peer the server names.
+        let strangers = start_with(settings(), |_| {
+            axum::Router::new()
+                .route(HEALTH_PATH, axum::routing::get(|| async {}))
+                .layer(axum::middleware::from_fn_with_state(p.app.clone(), gate))
+                .layer(axum::middleware::from_fn(
+                    |mut request: Request, next: Next| async move {
+                        request.extensions_mut().remove::<Peer>();
+                        next.run(request).await
+                    },
+                ))
+        });
+
+        let answer = send(&strangers, "GET", HEALTH_PATH, &[CLIENT], None).await;
+
+        assert_eq!(answer.status, 500, "{answer:?}");
+        assert_eq!(answer.json()["error"]["code"], "internal");
+    }
+
+    #[tokio::test]
     async fn the_client_address_is_the_source_on_the_panel_socket_only() {
         rakitra_testkit::log::init();
         let p = panel().await;

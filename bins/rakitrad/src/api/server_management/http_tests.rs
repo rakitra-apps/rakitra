@@ -1542,13 +1542,16 @@ async fn a_record_the_keeper_cannot_read_is_passed_over() {
 async fn an_action_on_a_pod_writes_the_files_of_its_containers() {
     let rig = rig_with(Box::new(|request| Some(created(request)))).await;
     keep_items(&rig).await;
-    let record = kept_record(&rig.main, "podman", "web");
-    rig.f
-        .app
-        .database
-        .record_container_items(record)
-        .await
-        .unwrap();
+    // The pod of the same name under Docker is another pod.
+    for (engine, name) in [("podman", "web"), ("docker", "other")] {
+        let record = kept_record(&rig.main, engine, name);
+        rig.f
+            .app
+            .database
+            .record_container_items(record)
+            .await
+            .unwrap();
+    }
 
     let body = json!({"action": "start"});
     let started = rig.call("POST", "pods/group/actions", Some(&body)).await;
