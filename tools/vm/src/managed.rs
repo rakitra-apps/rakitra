@@ -129,6 +129,24 @@ fn contains(what: &'static str, found: String, part: &str) -> Result<(), Managed
     }
 }
 
+fn lacks(what: &'static str, found: String, part: &str) -> Result<(), ManagedError> {
+    if found.contains(part) {
+        Err(ManagedError::Unexpected { what, found })
+    } else {
+        Ok(())
+    }
+}
+
+/// Podman 3.4 of Ubuntu 22.04 cannot start a container on a network it
+/// created: its CNI plugins are older than the configuration it writes
+/// (ADR 0050).
+fn own_networks_start_nothing(vm: &mut Vm<'_>, engine: &str) -> Result<bool, VmError> {
+    Ok(engine == "podman"
+        && vm
+            .check(&["podman", "--version"])?
+            .starts_with("podman version 3."))
+}
+
 /// Signs in again, which gives the next removals their sudo window.
 fn sign_in(vm: &mut Vm<'_>, inputs: &Inputs) -> Result<(), ManagedError> {
     let password = inputs.file("password", PASSWORD)?;
@@ -227,32 +245,30 @@ fn one_container(
     vm.put(&env, remote_env, "0600")?;
     let publish = format!("127.0.0.1:{port}:8000");
     let mount = format!("{volume}:/data");
-    cli(
-        vm,
-        &[
-            "container",
-            "create",
-            SERVER,
-            engine,
-            &name,
-            &image,
-            "--publish",
-            &publish,
-            "--volume",
-            &mount,
-            "--network",
-            &network,
-            "--env-file",
-            remote_env,
-            "--secret",
-            SECRET,
-            "--config",
-            CONFIG,
-            "--",
-            "serve-public",
-            "managed",
-        ],
-    )?;
+    let create = vec![
+        "container",
+        "create",
+        SERVER,
+        engine,
+        &name,
+        &image,
+        "--publish",
+        &publish,
+        "--volume",
+        &mount,
+        "--network",
+        &network,
+        "--env-file",
+        remote_env,
+        "--secret",
+        SECRET,
+        "--config",
+        CONFIG,
+        "--",
+        "serve-public",
+        "managed",
+    ];
+    create_on_its_network(vm, engine, &name, &network, create)?;
     let page = format!("200\n{BODY}managed\n");
     answers_with(vm, port, "/", &page)?;
     kept(vm, engine, &name)?;
@@ -303,6 +319,29 @@ fn one_container(
     ))
 }
 
+/// Creates the container of `create`, without its network where this Podman
+/// refuses to start one on it.
+fn create_on_its_network(
+    vm: &mut Vm<'_>,
+    engine: &str,
+    name: &str,
+    network: &str,
+    mut create: Vec<&str>,
+) -> Result<(), ManagedError> {
+    if own_networks_start_nothing(vm, engine)? {
+        refused(
+            vm,
+            "a container on a network of this Podman does not start",
+            &create,
+        )?;
+        let left = cli(vm, &["container", "list", SERVER, engine])?;
+        lacks("a container that did not start is removed", left, name)?;
+        create.retain(|arg| *arg != "--network" && *arg != network);
+    }
+    cli(vm, &create)?;
+    Ok(())
+}
+
 /// The Compose file of the stack published on `port`.
 fn compose(port: &str) -> String {
     format!(
@@ -330,7 +369,15 @@ fn stack(
     let file = inputs.file("compose.yaml", &compose(port))?;
     let remote = "/root/managed-compose.yaml";
     vm.put(&file, remote, "0600")?;
-    cli(vm, &["stack", "create", SERVER, engine, &name, remote])?;
+    let create = ["stack", "create", SERVER, engine, &name, remote];
+    // A stack is a network of its own.
+    if own_networks_start_nothing(vm, engine)? {
+        refused(vm, "a stack does not start on this Podman", &create)?;
+        let left = cli(vm, &["network", "list", SERVER, engine])?;
+        lacks("a stack that did not start leaves no network", left, &name)?;
+        return Ok(format!("{name}: refused, as Podman 3 cannot start it"));
+    }
+    cli(vm, &create)?;
     answers_with(vm, port, "/", &format!("200\n{BODY}stack\n"))?;
     answers_with(vm, port, "/reach/peer:8000", "200\nopen\n")?;
     sign_in(vm, inputs)?;
