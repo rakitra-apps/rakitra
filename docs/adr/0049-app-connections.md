@@ -61,7 +61,7 @@ It is sent when a connection or the flag changes, before an instance starts, whe
 
 Every change is written to the audit log. Declaring a connection needs write access to the source app and to the target app. A connection to an address also needs sudo mode (a recent re-authentication), because it can open a service of the server to a container, and so does turning strict mode off.
 
-The helper also writes each source's variables to `/etc/rakitra/connect/<app>.env`, which units read (`rakitra-run` on OpenRC). With `systemd` the unit of a source or a strict app gets a drop-in that requires `rakitra-connections.service` and lists its chain before it starts; OpenRC scripts check a mark in `/etc/rakitra/connections.d`. A private address is given to the app as it is. A source on a rootless Podman app reaches a loopback connection through `10.0.2.2` (`systemd`) or `127.0.0.1` (OpenRC).
+The helper also writes each source's variables to `/etc/rakitra/connect/<app>.env`, which units read (`rakitra-run` on OpenRC). With `systemd` the unit of a source or a strict app gets a drop-in that requires `rakitra-connections.service` and `rakitra-chain@<chain>.service`, a unit of its own that lists the chain. The check is not a command of the app's unit: such a command would get the app's environment, `LD_PRELOAD` included, while running as root. OpenRC scripts check a mark in `/etc/rakitra/connections.d`. A private address is given to the app as it is. A source on a rootless Podman app reaches a loopback connection through `10.0.2.2` (`systemd`) or `127.0.0.1` (OpenRC).
 
 ## Options considered
 

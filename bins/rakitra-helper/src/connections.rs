@@ -445,6 +445,28 @@ fn drop_in_dir(app: &AppName) -> String {
     format!("rakitra-{app}--.service.d")
 }
 
+/// The template unit that fails while the chain it is named after is not
+/// loaded. A unit of its own: a command of an instance's unit gets the app's
+/// environment, and one that runs as root must not.
+const CHAIN_UNIT: &str = "rakitra-chain@.service";
+
+fn chain_unit() -> String {
+    format!(
+        "\
+# Written by rakitra-helper (ADR 0049). Changes are overwritten.
+[Unit]
+Description=Rakitra check that the rules of %i are loaded
+Requires=rakitra-connections.service
+After=rakitra-connections.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart={NFT} list chain inet rakitra_apps %i
+"
+    )
+}
+
 fn drop_in(chain: &str, sockets: &[String]) -> String {
     // Wants, not Requires: removing a connection stops its socket, which
     // must not stop the app.
@@ -458,12 +480,9 @@ fn drop_in(chain: &str, sockets: &[String]) -> String {
         "\
 # Written by rakitra-helper (ADR 0049). Changes are overwritten.
 [Unit]
-Requires=rakitra-connections.service
-After=rakitra-connections.service
-{wants}
-[Service]
-ExecStartPre=+{NFT} list chain inet rakitra_apps {chain}
-"
+Requires=rakitra-connections.service rakitra-chain@{chain}.service
+After=rakitra-connections.service rakitra-chain@{chain}.service
+{wants}"
     )
 }
 
@@ -833,7 +852,11 @@ pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> R
         }
         remove_others(&env_dir, &env.keys().cloned().collect())?;
         match init {
-            Init::Systemd => write_drop_ins(&units, &drop_ins),
+            Init::Systemd => {
+                // Before the drop-ins that require it.
+                let template = write_if_changed(&units, CHAIN_UNIT, &chain_unit(), 0o644)?;
+                Ok(write_drop_ins(&units, &drop_ins)? || template)
+            }
             Init::OpenRc => {
                 let marks_dir = dir.join(MARKS_DIR_NAME);
                 make_private_dir(&marks_dir)?;
@@ -1263,10 +1286,16 @@ mod tests {
             .units
             .join("rakitra-web--.service.d")
             .join(DROP_IN);
+        let text = std::fs::read_to_string(&held).unwrap();
         assert!(
-            std::fs::read_to_string(&held)
+            text.contains("Requires=rakitra-connections.service rakitra-chain@app_1001.service")
+                && !text.contains("Exec"),
+            "{text}"
+        );
+        assert!(
+            std::fs::read_to_string(fixture.system.paths.units.join(CHAIN_UNIT))
                 .unwrap()
-                .contains("list chain inet rakitra_apps app_1001")
+                .contains("list chain inet rakitra_apps %i")
         );
         assert_eq!(
             loopback_ports(&fixture.system, &name("web")).await.unwrap(),
