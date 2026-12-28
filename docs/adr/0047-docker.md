@@ -43,7 +43,7 @@ A unit written by hand, on Docker 29.1.3 (Ubuntu 24.04) and 20.10.24 (Debian 12)
 
 - An image must work as a user other than root with a read-only root filesystem.
 - **Docker older than 28.0 lets other machines on the same network segment reach a port published on `127.0.0.1`** ([moby#45610](https://github.com/moby/moby/issues/45610)). Debian 12 ships 20.10. Use a firewall that drops forwarded traffic from outside, or a newer Docker.
-- The `docker` client of an instance runs as root and holds the app's environment in its own. Names that would steer it (`DOCKER_*`, `PATH`, `HOME`, `LD_*` and others) are refused.
+- The `docker` client of an instance runs as root and holds the app's environment in its own. Names that would steer it (`DOCKER_*`, `PATH`, `HOME`, `LD_*` and others) are refused. The helper does not rely on the daemon for this: the unit reads a copy of the env file, `/etc/rakitra/env/docker/<app>.env`, from which the helper left those names out.
 - A pull has no memory limit of its own, because the Docker daemon does it, and private registries are not supported.
 - Rakitra does not limit the disk used under `/var/lib/docker`.
 - Each app has a Docker network, and Docker's default address pools allow about 30.

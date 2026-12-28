@@ -27,6 +27,7 @@ use tracing::warn;
 use crate::app_dirs::Ids;
 use crate::connections;
 use crate::containers::{self, Podman};
+use crate::env_file::DOCKER_DIR;
 use crate::manager::Init;
 use crate::runner::{DOCKER, Runner, SystemCommand};
 use crate::system::{Failure, System, blocking, write_atomic};
@@ -545,7 +546,7 @@ fn render_instance(
          \n\
          [Service]\n\
          Type=simple\n\
-         EnvironmentFile={ENV_DIR}/{app}.env\n\
+         EnvironmentFile={ENV_DIR}/{DOCKER_DIR}/{app}.env\n\
          EnvironmentFile=-{CONNECT_DIR}/{app}.env\n\
          ExecStartPre=-{remove}\n\
          ExecStart={start}\n\
