@@ -246,6 +246,9 @@ fn apt_get<'a>(sources: &'a str, args: &[&'a str]) -> Vec<&'a str> {
         // The mirror holds no translations, and a missing one fails `update`.
         "-o",
         "Acquire::Languages=none",
+        // Nor command-not-found's lists, which Ubuntu asks for.
+        "-o",
+        "Acquire::IndexTargets::deb::CNF::DefaultEnabled=false",
     ];
     line.extend_from_slice(args);
     line
