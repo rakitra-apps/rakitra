@@ -692,7 +692,12 @@ fn record_of(server: &Server, engine: Engine, spec: &ContainerSpec) -> Container
             .iter()
             .map(|item| (item.kind, item.name.clone()))
             .collect(),
-        restarts: spec.restart != RestartChoice::No,
+        // Not `on_failure`: after a reboot nothing says whether it failed,
+        // and a job that succeeded must not run again.
+        restarts: matches!(
+            spec.restart,
+            RestartChoice::Always | RestartChoice::UnlessStopped
+        ),
         stopped: false,
     }
 }

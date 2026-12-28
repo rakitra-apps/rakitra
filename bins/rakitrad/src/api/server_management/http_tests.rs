@@ -659,6 +659,34 @@ async fn the_files_of_a_container_are_written_again_when_they_are_needed() {
 }
 
 #[tokio::test]
+async fn only_a_container_meant_to_run_is_started_after_a_reboot() {
+    let rig = rig_with(Box::new(|request| Some(created(request)))).await;
+    keep_items(&rig).await;
+
+    for (name, restart) in [
+        ("never", "no"),
+        ("job", "on_failure"),
+        ("always", "always"),
+        ("service", "unless_stopped"),
+    ] {
+        let mut body = reading();
+        body["name"] = json!(name);
+        body["restart"] = json!(restart);
+        let made = rig.call("POST", "containers", Some(&body)).await;
+        assert_eq!(made.status, 201, "{made:?}");
+    }
+
+    let records = rig.f.app.database.container_items().await.unwrap();
+    let mut started: Vec<&str> = records
+        .iter()
+        .filter(|record| record.restarts)
+        .map(|record| record.container.as_str())
+        .collect();
+    started.sort_unstable();
+    assert_eq!(started, ["always", "service"]);
+}
+
+#[tokio::test]
 async fn the_record_of_a_container_that_is_gone_is_forgotten() {
     let script: Script = Box::new(|request| match request {
         HelperRequest::ContainerItems { .. } => Some(failed(HelperFailure::NotFound)),

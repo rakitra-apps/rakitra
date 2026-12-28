@@ -24,7 +24,7 @@
 
 - Main opens the value and sends it with the request that creates the container, sealed to the worker's key when the server is a worker ([ADR 0029](0029-worker-secrets.md)).
 - The helper writes it to `/run/rakitra/items/<container>/`, which is in memory and closed to everyone but root on the host, and bind mounts the one file read only at `/run/secrets/<name>` or `/run/configs/<name>`. The mount is of the kind that fails when the file is missing, so a container never starts with an empty directory in its place.
-- `/run` is empty after a reboot. `rakitrad` remembers which container uses which values, writes the files again and starts the containers that should run.
+- `/run` is empty after a reboot. `rakitrad` remembers which container uses which values, writes the files again and starts the containers that should run: those with the restart policy `always` or `unless_stopped`. A container with `on_failure` gets its files and stays stopped, because nothing says after a reboot whether it had failed, and a finished job must not run twice.
 - A changed value reaches a container when Rakitra restarts or creates it, not while it runs.
 
 ## Options considered
