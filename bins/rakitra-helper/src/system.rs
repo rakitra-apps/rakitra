@@ -671,6 +671,10 @@ impl<R> System<R> {
             let credentials = git_auth::remove_left(&git_auth, uid);
             remove_temporaries(&units, "rakitra-")?;
             remove_temporaries(&env, "")?;
+            let copies = env.join(env_file::DOCKER_DIR);
+            if copies.is_dir() {
+                remove_temporaries(&copies, "")?;
+            }
             credentials
         })
         .await
@@ -1105,11 +1109,17 @@ pub(crate) mod tests {
         for name in [".web.env.2.tmp", "web.env"] {
             std::fs::write(env.join(name), "").unwrap();
         }
+        let copies = env.join(env_file::DOCKER_DIR);
+        std::fs::create_dir(&copies).unwrap();
+        for name in [".web.env.3.tmp", "web.env"] {
+            std::fs::write(copies.join(name), "").unwrap();
+        }
 
         fixture.system.tidy().await.unwrap();
 
         assert_eq!(names(units), [".other.tmp", "rakitra-web--20001.service"]);
-        assert_eq!(names(env), ["web.env"]);
+        assert_eq!(names(env), [env_file::DOCKER_DIR, "web.env"]);
+        assert_eq!(names(&copies), ["web.env"]);
     }
 
     #[tokio::test]

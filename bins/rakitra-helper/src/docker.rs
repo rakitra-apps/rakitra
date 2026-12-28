@@ -35,6 +35,9 @@ use crate::unit::{APP_LOG_FIELD, CONNECT_DIR, ENV_DIR, exec_word, reload};
 
 /// The options every `docker` gets: the local daemon, and no settings of
 /// root's, which the sandbox of a unit hides anyway.
+/// How long the daemon has to say that it is there.
+const PROBE_TIME_LIMIT: Duration = Duration::from_secs(5);
+
 const OPTIONS: [&str; 2] = [
     "--host=unix:///var/run/docker.sock",
     "--config=/nonexistent",
@@ -352,7 +355,8 @@ pub(crate) async fn remove_images<R: Runner>(
 
 /// Whether the Docker daemon answers.
 pub(crate) async fn answers<R: Runner>(system: &System<R>) -> bool {
-    run(system, &["version"], "docker version").await.is_ok()
+    let probe = docker(["version"]).with_timeout(PROBE_TIME_LIMIT);
+    system.runner.run(&probe).await.is_ok()
 }
 
 /// The bridge of one app's network on this host.

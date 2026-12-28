@@ -407,7 +407,12 @@ fn open_units(units: &Path) -> Result<BTreeSet<AppName>, Failure> {
             continue;
         };
         let path = entry.path();
-        let text = std::fs::read_to_string(&path).map_err(Failure::io_with("reading", &path))?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            // Removed by another request since it was listed.
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(Failure::io("reading", &path, &error)),
+        };
         if text.contains(OPEN_LOOPBACK) {
             open.insert(app);
         }
@@ -734,26 +739,6 @@ async fn uids<R: Runner>(
     })
 }
 
-/// The bridge of `app` or, while the Docker daemon does not answer, the one
-/// in `last`: the app keeps its rules, and those of other apps still change.
-async fn bridge_or_last<R: Runner>(
-    system: &System<R>,
-    app: &AppName,
-    last: &BTreeMap<AppName, Bridge>,
-) -> Result<Bridge, Failure> {
-    let failure = match docker::bridge(system, app).await {
-        Ok(bridge) => return Ok(bridge),
-        Err(failure) => failure,
-    };
-    match last.get(app) {
-        Some(bridge) if !docker::answers(system).await => {
-            tracing::warn!(app = %app, "Docker does not answer; keeping the app's last rules");
-            Ok(bridge.clone())
-        }
-        _ => Err(failure),
-    }
-}
-
 /// The bridge of each Docker app that is held.
 async fn bridges<R: Runner>(
     system: &System<R>,
@@ -769,13 +754,32 @@ async fn bridges<R: Runner>(
             .unwrap_or_default())
     })
     .await?;
+    // An app without a user has never been deployed.
+    let docker_apps: Vec<&AppName> = held(network, uids)
+        .filter(|app| app.engine == Some(ContainerEngine::Docker))
+        .filter(|app| uids.apps.contains_key(&app.app))
+        .map(|app| &app.app)
+        .collect();
     let mut bridges = BTreeMap::new();
-    for app in held(network, uids) {
-        // An app without a user has never been deployed.
-        if app.engine == Some(ContainerEngine::Docker) && uids.apps.contains_key(&app.app) {
-            let bridge = bridge_or_last(system, &app.app, &last).await?;
-            bridges.insert(app.app.clone(), bridge);
-        }
+    if docker_apps.is_empty() {
+        return Ok(bridges);
+    }
+    // Asked once, and only when there is something to fall back on: a daemon
+    // that hangs would otherwise cost a time limit for each app, longer than
+    // rakitrad waits for the rules.
+    let answers =
+        !docker_apps.iter().any(|app| last.contains_key(*app)) || docker::answers(system).await;
+    for app in docker_apps {
+        // While the daemon does not answer, the app keeps the rules it had,
+        // and those of other apps still change.
+        let bridge = match last.get(app) {
+            Some(bridge) if !answers => {
+                tracing::warn!(app = %app, "Docker does not answer; keeping the app's last rules");
+                bridge.clone()
+            }
+            _ => docker::bridge(system, app).await?,
+        };
+        bridges.insert(app.clone(), bridge);
     }
     Ok(bridges)
 }
@@ -1358,6 +1362,17 @@ mod tests {
         assert_eq!(applied.unwrap_err().reason, HelperFailure::Io);
     }
 
+    #[tokio::test]
+    async fn a_unit_gone_since_it_was_listed_is_skipped() {
+        let fixture = fixture();
+        let units = &fixture.system.paths.units;
+        let unit = units.join("rakitra-web--20000.service");
+        // Listed like a unit, and not there when read.
+        std::os::unix::fs::symlink(units.join("gone"), unit).unwrap();
+
+        apply(&fixture.system, &Network::default()).await.unwrap();
+    }
+
     /// What `docker network inspect` prints for the app's network.
     const INSPECTED: &str = "0123456789abcdef0123 172.18.0.1\n";
 
@@ -1436,10 +1451,18 @@ mod tests {
 
                 let applied = apply_at(&fixture, MOVED).await;
 
-                if fixture.system.runner.lines().len() - before <= n {
+                let lines = fixture.system.runner.lines();
+                if lines.len() - before <= n {
                     applied.unwrap();
                     walked = true;
                     break;
+                }
+                // A daemon that does not say it is there is no failure while
+                // the app has a bridge from before.
+                if lines[before + n].ends_with(" version") {
+                    assert!(moved);
+                    applied.unwrap();
+                    continue;
                 }
                 assert!(applied.is_err(), "moved {moved}, command {n}");
             }
@@ -1494,6 +1517,10 @@ mod tests {
         let path = fixture.system.paths.connections.join(RULES);
         let rules = std::fs::read_to_string(path).unwrap();
         assert!(rules.contains("172.18.0.1"), "{rules}");
+        // Only the first apply asked for the bridge.
+        let lines = fixture.system.runner.lines();
+        let asked = lines.iter().filter(|line| line.contains("network inspect"));
+        assert_eq!(asked.count(), 1, "{lines:?}");
     }
 
     #[tokio::test]
