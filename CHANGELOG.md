@@ -29,6 +29,10 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 - Server management has CLI commands: `rakitra container`, `pod`, `image`, `volume`, `network`, `registry`, `stack`, `service`, `secret`, `config` and `rakitra server level`. A secret, a registry password and the variables of a new container are read from the terminal, stdin or a file, never from the arguments. (11d295a)
 - `rakitra tui` shows every app with its status, CPU, memory and last deployment, over the local socket or any remote. Open an app to follow its log, see its deployments and their build output, deploy and roll back, manage its domains, env vars and connections, and switch the panel between public and private. Open a server to manage its containers, pods, images, volumes, networks, services, secrets and configs ([ADR 0057](docs/adr/0057-terminal-ui.md)). (ce8b24a, c5c89c1, c1ff924, 4f59ac6)
 
+### Changed
+
+- The binary size budgets are now 20 MB for `rakitrad` (was 15), 10 MB for `rakitra` (was 8) and 2.5 MB for `rakitra-helper` (was 2), because server management, the web UI and the terminal UI are part of them. The RAM budgets do not change. ([detail](docs/adr/0019-acme.md#addendum-2026-12-28-binary-size-limits-in-phase-2)) (c829328)
+
 ## [0.2.2] - 2026-12-27
 
 ### Added
