@@ -7,7 +7,7 @@ The web UI is part of `rakitrad`; there is nothing extra to install.
 While the panel is private, forward the server's local socket over SSH and open <http://localhost:8080>:
 
 ```sh
-ssh -L 127.0.0.1:8080:/run/rakitra/api.sock user@your-server
+ssh -L 127.0.0.1:8080:/run/rakitra/rakitrad/api.sock user@your-server
 ```
 
 The SSH user must be in the `rakitra` group.

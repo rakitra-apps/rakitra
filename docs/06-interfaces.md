@@ -335,7 +335,7 @@ In development (Phase 2). SvelteKit with `adapter-static`, embedded in the `raki
 In public mode the pages are on the panel domain. While the panel is private, forward the local socket over SSH and open `http://localhost:8080`:
 
 ```
-ssh -L 127.0.0.1:8080:/run/rakitra/api.sock user@server
+ssh -L 127.0.0.1:8080:/run/rakitra/rakitrad/api.sock user@server
 ```
 
 The SSH user must be in the `rakitra` group. `api.sock` answers only to local names in `Host` and `Origin`.

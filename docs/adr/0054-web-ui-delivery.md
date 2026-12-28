@@ -27,7 +27,7 @@ Components follow shadcn/ui in look and naming and are built on native elements 
 While the panel is private, the browser reaches `api.sock` through SSH:
 
 ```
-ssh -L 127.0.0.1:8080:/run/rakitra/api.sock user@server
+ssh -L 127.0.0.1:8080:/run/rakitra/rakitrad/api.sock user@server
 ```
 
 The pages are then at `http://localhost:8080`. Browsers treat `localhost` as a secure context, so the `__Host-` session cookie works. The SSH user needs access to the socket (the `rakitra` group).
