@@ -34,6 +34,9 @@ const RULES_NEW: &str = "connections.nft.new";
 /// The state the rules were made from, which writing a unit reads.
 const STATE: &str = "connections.json";
 
+/// The bridges of the Docker apps the rules were last made with.
+const BRIDGES: &str = "bridges.json";
+
 /// The variables of each app's connections.
 pub(crate) const ENV_DIR_NAME: &str = "connect";
 
@@ -712,6 +715,52 @@ async fn uids<R: Runner>(
     })
 }
 
+/// The bridge of `app` or, while the Docker daemon does not answer, the one
+/// in `last`: the app keeps its rules, and those of other apps still change.
+async fn bridge_or_last<R: Runner>(
+    system: &System<R>,
+    app: &AppName,
+    last: &BTreeMap<AppName, Bridge>,
+) -> Result<Bridge, Failure> {
+    let failure = match docker::bridge(system, app).await {
+        Ok(bridge) => return Ok(bridge),
+        Err(failure) => failure,
+    };
+    match last.get(app) {
+        Some(bridge) if !docker::answers(system).await => {
+            tracing::warn!(app = %app, "Docker does not answer; keeping the app's last rules");
+            Ok(bridge.clone())
+        }
+        _ => Err(failure),
+    }
+}
+
+/// The bridge of each Docker app that is held.
+async fn bridges<R: Runner>(
+    system: &System<R>,
+    network: &Network,
+    uids: &Uids,
+) -> Result<BTreeMap<AppName, Bridge>, Failure> {
+    let path = system.paths.connections.join(BRIDGES);
+    let last: BTreeMap<AppName, Bridge> = blocking(move || {
+        // Without the file there is no rule to keep.
+        Ok(std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default())
+    })
+    .await?;
+    let mut bridges = BTreeMap::new();
+    for app in held(network, uids) {
+        // An app without a user has never been deployed.
+        if app.engine == Some(ContainerEngine::Docker) && uids.apps.contains_key(&app.app) {
+            let bridge = bridge_or_last(system, &app.app, &last).await?;
+            bridges.insert(app.app.clone(), bridge);
+        }
+    }
+    Ok(bridges)
+}
+
 /// Loads the rules of `network` and keeps them for the next boot.
 pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> Result<(), Failure> {
     let units = system.paths.units.clone();
@@ -723,13 +772,7 @@ pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> R
     };
     let everyone = with_open(network, &open)?;
     let uids = uids(system, &everyone, open).await?;
-    let mut bridges = BTreeMap::new();
-    for app in held(&everyone, &uids) {
-        // An app without a user has never been deployed.
-        if app.engine == Some(ContainerEngine::Docker) && uids.apps.contains_key(&app.app) {
-            bridges.insert(app.app.clone(), docker::bridge(system, &app.app).await?);
-        }
-    }
+    let bridges = bridges(system, &everyone, &uids).await?;
     let rules = render(&everyone, &uids, &bridges);
     let dir = system.paths.connections.clone();
     let staged = dir.join(RULES_NEW);
@@ -746,6 +789,9 @@ pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> R
 
     let state = serde_json::to_string(network)
         .map_err(|error| Failure::new(HelperFailure::Io, format!("encoding the state: {error}")))?;
+    let used = serde_json::to_string(&bridges).map_err(|error| {
+        Failure::new(HelperFailure::Io, format!("encoding the bridges: {error}"))
+    })?;
     let env: BTreeMap<String, String> = held(&everyone, &uids)
         .filter(|app| !app.connections.is_empty())
         .filter(|app| app.engine != Some(ContainerEngine::Docker) || bridges.contains_key(&app.app))
@@ -778,6 +824,7 @@ pub(crate) async fn apply<R: Runner>(system: &System<R>, network: &Network) -> R
     let reload = blocking(move || {
         write_atomic(&dir, RULES, rules.as_bytes(), 0o600)?;
         write_atomic(&dir, STATE, state.as_bytes(), 0o600)?;
+        write_atomic(&dir, BRIDGES, used.as_bytes(), 0o600)?;
         remove_if_present(&dir.join(RULES_NEW))?;
         let env_dir = dir.join(ENV_DIR_NAME);
         make_private_dir(&env_dir)?;
@@ -1402,6 +1449,22 @@ mod tests {
                 "{answer:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_docker_that_does_not_answer_keeps_its_apps_rules_and_holds_up_no_other() {
+        let fixture = docker_fixture();
+        apply_at(&fixture, INSPECTED).await.unwrap();
+        for command in ["network inspect", "version"] {
+            fixture.system.runner.fail_next(command, Some(1));
+        }
+
+        let applied = apply_at(&fixture, INSPECTED).await;
+
+        applied.unwrap();
+        let path = fixture.system.paths.connections.join(RULES);
+        let rules = std::fs::read_to_string(path).unwrap();
+        assert!(rules.contains("172.18.0.1"), "{rules}");
     }
 
     #[tokio::test]

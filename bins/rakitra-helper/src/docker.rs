@@ -349,8 +349,13 @@ pub(crate) async fn remove_images<R: Runner>(
     prune(system, app, keep).await
 }
 
+/// Whether the Docker daemon answers.
+pub(crate) async fn answers<R: Runner>(system: &System<R>) -> bool {
+    run(system, &["version"], "docker version").await.is_ok()
+}
+
 /// The bridge of one app's network on this host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Bridge {
     /// Its interface.
     pub(crate) interface: String,
