@@ -199,13 +199,13 @@ fn real_helper_within_a_roomy_budget_passes() {
 
 #[test]
 fn default_budgets_are_three_and_two_mib() {
-    // A debug build of the fixture is far larger than 2 MiB.
+    // A debug build of the fixture is far larger than 2.5 MiB.
     let result = run(&["helper", "--patience-ms", PATIENCE_MS, TOOL, "serve-helper"]);
 
     assert_eq!(result.code, Some(1), "{}", result.stdout);
     assert!(
         result.stdout.contains(&format!(
-            "over budget: binary size {} KiB > 2048 KiB",
+            "over budget: binary size {} KiB > 2560 KiB",
             fixture_kib()
         )),
         "{}",
@@ -448,7 +448,7 @@ fn help_shows_the_default_budgets_and_succeeds() {
         result.stdout
     );
     assert!(
-        result.stdout.contains("[default: 2048]"),
+        result.stdout.contains("[default: 2560]"),
         "{}",
         result.stdout
     );
@@ -537,7 +537,7 @@ fn rakitrad_over_its_size_budget_fails() {
 }
 
 #[test]
-fn rakitrad_default_budgets_are_30_and_15_mib() {
+fn rakitrad_default_budgets_are_30_and_20_mib() {
     let result = run(&["rakitrad", "--help"]);
 
     assert_eq!(result.code, Some(0));
@@ -547,12 +547,12 @@ fn rakitrad_default_budgets_are_30_and_15_mib() {
         result.stdout
     );
     assert!(
-        result.stdout.contains("[default: 15360]"),
+        result.stdout.contains("[default: 20480]"),
         "{}",
         result.stdout
     );
 
-    // A debug build of the fixture is far larger than 15 MiB.
+    // A debug build of the fixture is far larger than 20 MiB.
     let result = run(&[
         "rakitrad",
         "--patience-ms",
@@ -566,7 +566,7 @@ fn rakitrad_default_budgets_are_30_and_15_mib() {
     assert_eq!(result.code, Some(1), "{}", result.stdout);
     assert!(
         result.stdout.ends_with(&format!(
-            "over budget: binary size {} KiB > 15360 KiB\n",
+            "over budget: binary size {} KiB > 20480 KiB\n",
             fixture_kib()
         )),
         "{}",

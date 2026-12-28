@@ -81,7 +81,7 @@ fn real_bridge_within_a_roomy_budget_passes() {
 
 #[test]
 fn default_budgets_are_four_mib_of_rss_and_six_mib_of_binary() {
-    // A debug build of the fixture is far larger than 6 MiB.
+    // A debug build of the fixture is far larger than 10 MiB.
     let result = run(&[
         "bridge",
         "--patience-ms",
@@ -91,7 +91,7 @@ fn default_budgets_are_four_mib_of_rss_and_six_mib_of_binary() {
     ]);
 
     assert_eq!(result.code, Some(1), "{}", result.stdout);
-    assert!(result.stdout.contains("   8192\n"), "{}", result.stdout);
+    assert!(result.stdout.contains("   10240\n"), "{}", result.stdout);
     assert!(result.stdout.contains("   4096\n"), "{}", result.stdout);
     assert!(
         result.stdout.contains("over budget: binary size "),
@@ -99,7 +99,7 @@ fn default_budgets_are_four_mib_of_rss_and_six_mib_of_binary() {
         result.stdout
     );
     assert!(
-        result.stdout.contains(" KiB > 8192 KiB"),
+        result.stdout.contains(" KiB > 10240 KiB"),
         "{}",
         result.stdout
     );
