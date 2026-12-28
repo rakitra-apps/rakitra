@@ -1620,3 +1620,42 @@ fn only_roots_podman_leaves_the_sandbox_and_only_on_systemd() {
     fixture.system.init = crate::manager::Init::OpenRc;
     assert_eq!(unsandboxed(&fixture.system, start()).program, PODMAN);
 }
+
+#[tokio::test]
+async fn volumes_networks_and_item_files_change_from_manage_up() {
+    let engine = Engine::Docker;
+    let name = || "data".parse().unwrap();
+    for request in [
+        HelperRequest::CreateVolume {
+            engine,
+            name: name(),
+        },
+        HelperRequest::RemoveVolume {
+            engine,
+            name: name(),
+        },
+        HelperRequest::PruneVolumes { engine },
+        HelperRequest::CreateNetwork {
+            engine,
+            name: name(),
+            internal: false,
+        },
+        HelperRequest::RemoveNetwork {
+            engine,
+            name: name(),
+        },
+        HelperRequest::PruneNetworks { engine },
+        HelperRequest::ContainerItems {
+            engine,
+            container: name(),
+            items: Vec::new(),
+        },
+    ] {
+        let fixture = ready("view\n");
+        assert_eq!(
+            fixture.ask(request).await,
+            refused(HelperFailure::LevelTooLow)
+        );
+        assert_eq!(fixture.system.runner.lines().len(), 0);
+    }
+}
