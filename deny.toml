@@ -81,6 +81,18 @@ skip = [
     # aws-lc-rs 1.x (via instant-acme, rcgen and rustls) uses untrusted 0.7,
     # rustls-webpki 0.103 uses 0.9. About 20 KiB.
     { crate = "untrusted@0.7", reason = "aws-lc-rs on 0.7, rustls-webpki on 0.9; tiny crate" },
+    # axum's WebSocket (the browser terminal, ADR 0056) brings tungstenite,
+    # which still uses sha1 0.10 and rand 0.9, while argon2, chacha20poly1305
+    # and the rest of the tree are on the next generation. These go away once
+    # tungstenite moves on.
+    { crate = "sha1@0.10", reason = "tungstenite (axum ws); rakitra-auth uses 0.11" },
+    { crate = "digest@0.10", reason = "tungstenite (axum ws), through sha1 0.10" },
+    { crate = "block-buffer@0.10", reason = "tungstenite (axum ws), through sha1 0.10" },
+    { crate = "crypto-common@0.1", reason = "tungstenite (axum ws), through sha1 0.10" },
+    { crate = "cpufeatures@0.2", reason = "tungstenite (axum ws), through sha1 0.10" },
+    { crate = "rand@0.9", reason = "tungstenite (axum ws); proptest uses 0.10" },
+    { crate = "rand_core@0.9", reason = "tungstenite (axum ws), through rand 0.9" },
+    { crate = "getrandom@0.3", reason = "tungstenite (axum ws), through rand_core 0.9" },
 ]
 
 [sources]
