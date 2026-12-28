@@ -16,6 +16,10 @@ use thiserror::Error;
 use crate::exec::{Cmd, ExecError, Output, Process, Runner};
 use crate::tools::{ToolError, Tools};
 
+/// How large a VM's disk may grow. The images' own sizes, from 0.4 to
+/// 3.5 GiB, do not hold both Podman and Docker.
+const DISK_SIZE: &str = "8G";
+
 /// The label cloud-init's `NoCloud` source looks for on the seed disk.
 const SEED_LABEL: &str = "CIDATA";
 
@@ -442,7 +446,8 @@ impl<'r> Vm<'r> {
         let image = qemu_path(boot.image)?;
         let overlay = Cmd::new(tools.find("qemu-img")?)
             .args(["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", image])
-            .arg(&disk);
+            .arg(&disk)
+            .arg(DISK_SIZE);
         host(runner, &overlay, quick)?;
 
         let port = free_port()?;
@@ -1078,7 +1083,8 @@ mod tests {
                 "qcow2",
                 "-b",
                 "/images/base.qcow2",
-                run.join("disk.qcow2").to_str().unwrap()
+                run.join("disk.qcow2").to_str().unwrap(),
+                "8G"
             ]
         );
         assert_eq!(remote(&runner.calls[6]), "'cloud-init' 'status' '--wait'");

@@ -28,7 +28,7 @@ All files live in `target/vm/`:
 | Path | Contents |
 |---|---|
 | `images/` | Verified images. Their SHA-512 is checked again on every use, and a mismatch is deleted |
-| `runs/<image>XXXX/` | The private directory (`0700`) of one run: SSH keys, cloud-init seed, overlay disk. Removed after the run |
+| `runs/<image>XXXX/` | The private directory (`0700`) of one run: SSH keys, cloud-init seed, overlay disk (8 GiB, filled as it is written). Removed after the run |
 | `logs/<image>/` | Logs of the last run: `console.log` (the VM serial console), `qemu.log`, and `session.log` (every command run in the VM with its exit code and output) |
 
 ## The `smoke` scenario
