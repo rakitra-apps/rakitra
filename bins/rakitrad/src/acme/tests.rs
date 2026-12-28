@@ -627,6 +627,17 @@ fn a_chain_that_is_not_a_certificate_has_no_validity() {
     );
 }
 
+#[test]
+fn a_certificate_that_ends_before_it_starts_has_no_validity() {
+    let mut params = rcgen::CertificateParams::new(vec!["a.example".to_owned()]).unwrap();
+    params.not_before = rcgen::date_time_ymd(2027, 3, 1);
+    params.not_after = rcgen::date_time_ymd(2026, 12, 1);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let chain = params.self_signed(&key).unwrap().pem();
+
+    assert_eq!(validity_ms(&chain), None);
+}
+
 // --- The account --------------------------------------------------------------
 
 fn ring(n: u8) -> Keyring {
