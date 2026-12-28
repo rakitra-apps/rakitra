@@ -161,9 +161,10 @@ image_handler!(
     pull_request
 );
 image_handler!(
-    /// `POST /v1/servers/{id}/images/{engine}/tag`.
+    /// `POST /v1/servers/{id}/images/{engine}/tag`. A new name decides what
+    /// runs when a container is created from it, and so needs sudo mode.
     tag,
-    Change,
+    ManageResources,
     ServerImageTagRequest,
     WORKER_TIMEOUT,
     "server.image.tag",
