@@ -200,14 +200,15 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: ${{ env.TOOLS }}
-      # The diff of release 0.2.0 is the whole of Phase 1, far more than fits
-      # in this job, so for that branch alone it reports what it reached and
-      # does not fail on survivors (owner decision, 2026-12-26).
+      # The diffs of releases 0.2.0 and 0.3.0 are the whole of Phase 1 and of
+      # Phase 2, far more than fits in this job, so for those branches alone it
+      # reports what it reached and does not fail on survivors (owner
+      # decisions, 2026-12-26 and 2026-12-28).
       - name: Mutants in the diff (pull request)
         if: github.event_name == 'pull_request'
         env:
           SHARD: ${{ matrix.shard }}/8
-          REPORT_ONLY: ${{ github.head_ref == 'release/0.2.0' }}
+          REPORT_ONLY: ${{ github.head_ref == 'release/0.2.0' || github.head_ref == 'release/0.3.0' }}
         run: |
           mkdir -p target
           git diff "$(git merge-base "$BASE" HEAD)" -- '*.rs' > target/mutants.diff
