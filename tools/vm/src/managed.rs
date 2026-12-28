@@ -718,6 +718,95 @@ pub(crate) mod tests {
         }
     }
 
+    /// What an Ubuntu 22.04 VM answers where the scenario differs: Podman 3
+    /// starts nothing on a network it created and leaves nothing behind.
+    fn podman_3() -> impl Fn(&str) -> Option<Output> + 'static {
+        let tried = std::cell::Cell::new(false);
+        let created = std::cell::Cell::new(false);
+        move |line| {
+            let has = |part: &str| line.contains(part);
+            if has("'podman' '--version'") {
+                return Some(ok("podman version 3.4.4\n"));
+            }
+            if has("'stack' 'create' 'main' 'podman'")
+                || has("'container' 'create' 'main' 'podman'") && has("'--network'")
+            {
+                tried.set(true);
+                return Some(failed(1, "refused"));
+            }
+            if has("'container' 'create' 'main' 'podman'") {
+                created.set(true);
+            }
+            let listed = has("'container' 'list' 'main' 'podman'")
+                || has("'network' 'list' 'main' 'podman'");
+            (listed && tried.get() && !created.get()).then(|| ok(""))
+        }
+    }
+
+    #[test]
+    fn podman_3_is_refused_its_own_networks_and_passes() {
+        let (report, lines) = scenario(podman_3());
+
+        let report = report.unwrap();
+        assert!(
+            report
+                .iter()
+                .any(|line| line.contains("shop-podman: refused")),
+            "{report:?}"
+        );
+        assert!(
+            lines.iter().any(
+                |line| line.contains("'create' 'main' 'podman' 'managed-podman'")
+                    && !line.contains("'--network'")
+            ),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_podman_3_that_starts_on_its_network_fails() {
+        let other = podman_3();
+        let error = failure(move |line| {
+            if line.contains("'container' 'create' 'main' 'podman'") {
+                return Some(ok(""));
+            }
+            other(line)
+        });
+
+        assert!(error.starts_with("a container on a network"), "{error}");
+    }
+
+    #[test]
+    fn what_a_refused_podman_3_leaves_behind_fails() {
+        for (list, left, what) in [
+            (
+                "'container' 'list' 'main' 'podman'",
+                "managed-podman",
+                "a container that did not start",
+            ),
+            (
+                "'network' 'list' 'main' 'podman'",
+                "shop-podman",
+                "a stack that did not start",
+            ),
+        ] {
+            let other = podman_3();
+            // The first listings are of the levels, before anything is made.
+            let refused = std::cell::Cell::new(false);
+            let error = failure(move |line| {
+                if line.contains("'create' 'main' 'podman'") {
+                    refused.set(true);
+                }
+                if refused.get() && line.contains(list) {
+                    return Some(ok(left));
+                }
+                other(line)
+            });
+
+            assert!(error.starts_with(what), "{error}");
+        }
+    }
+
     #[test]
     fn a_compose_file_publishes_only_on_the_loopback() {
         let file = compose("18091");
