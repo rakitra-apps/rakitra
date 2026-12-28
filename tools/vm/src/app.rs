@@ -435,9 +435,10 @@ pub fn registry_object(dir: &Path, target: &str) -> Option<(&'static str, String
 pub fn registry_answer(stream: &mut (impl Read + Write), dir: &Path) -> io::Result<()> {
     let mut first = [0u8; 1];
     let read = stream.read(&mut first)?;
+    let first = first.get(..read).unwrap_or_default();
     // Docker tries TLS first, even on the loopback, and goes on in plain HTTP
     // only when the answer to it is HTTP.
-    if first[..read] == [TLS_HANDSHAKE] {
+    if first == [TLS_HANDSHAKE] {
         // The rest of the greeting: closing with it unread would reset.
         let mut hello = [0u8; MAX_HEAD];
         let _ = stream.read(&mut hello)?;
@@ -446,7 +447,7 @@ pub fn registry_answer(stream: &mut (impl Read + Write), dir: &Path) -> io::Resu
         )?;
         return stream.flush();
     }
-    let (head_only, target) = request(&mut Read::chain(&first[..read], Read::by_ref(stream)))?;
+    let (head_only, target) = request(&mut Read::chain(first, Read::by_ref(stream)))?;
     let Some((kind, digest, content)) = registry_object(dir, &target) else {
         stream.write_all(
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
