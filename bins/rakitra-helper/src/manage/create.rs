@@ -11,7 +11,9 @@ use rakitra_ipc::{
     RestartChoice,
 };
 
-use super::{NAME_PREFIX, allow, command, container, host_access, items, members, protected};
+use super::{
+    NAME_PREFIX, allow, command, container, host_access, items, members, protected, unsandboxed,
+};
 use crate::manager::Init;
 use crate::runner::{Runner, SystemCommand};
 use crate::system::{Failure, System};
@@ -217,12 +219,17 @@ pub(crate) async fn create_container<R: Runner>(
                 )));
             }
         }
-        run(system, command(engine, &["start", &id])).await
+        run(
+            system,
+            unsandboxed(system, command(engine, &["start", &id])),
+        )
+        .await
     }
     .await;
     if let Err(failure) = started {
         // Nothing is left behind; the first failure is the answer.
-        let _ = run(system, command(engine, &["rm", "--force", &id])).await;
+        let remove = command(engine, &["rm", "--force", &id]);
+        let _ = run(system, unsandboxed(system, remove)).await;
         let _ = items::remove(system, spec.name.as_str());
         return Err(failure);
     }
@@ -265,7 +272,8 @@ pub(crate) async fn create_pod<R: Runner>(
     if !full {
         for member in &found {
             if !host_access(system, engine, member).await?.is_empty() {
-                let _ = run(system, command(engine, &["pod", "rm", "--force", &id])).await;
+                let remove = command(engine, &["pod", "rm", "--force", &id]);
+                let _ = run(system, unsandboxed(system, remove)).await;
                 return Err(reaches_host("the pod reaches the host"));
             }
         }

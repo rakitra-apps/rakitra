@@ -1519,3 +1519,21 @@ fn podman_finds_the_programs_of_its_networks() {
     assert!(podman.split(':').any(|dir| dir == "/usr/sbin"), "{podman}");
     assert_eq!(path(Engine::Docker), None);
 }
+
+#[test]
+fn only_roots_podman_leaves_the_sandbox_and_only_on_systemd() {
+    let mut fixture = full();
+    let start = || command(Engine::Podman, &["container", "start", "web"]);
+    let moved = unsandboxed(&fixture.system, start());
+    assert_eq!(moved.program, SYSTEMD_RUN);
+    let end = ["--", PODMAN, "container", "start", "web"].map(OsString::from);
+    assert!(moved.args.ends_with(&end), "{:?}", moved.args);
+    let path = OsString::from(format!("--setenv=PATH={ROOT_PATH}"));
+    assert!(moved.args.contains(&path), "{:?}", moved.args);
+
+    let docker = command(Engine::Docker, &["container", "start", "web"]);
+    assert_ne!(unsandboxed(&fixture.system, docker).program, SYSTEMD_RUN);
+
+    fixture.system.init = crate::manager::Init::OpenRc;
+    assert_eq!(unsandboxed(&fixture.system, start()).program, PODMAN);
+}

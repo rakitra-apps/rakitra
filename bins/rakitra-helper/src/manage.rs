@@ -13,6 +13,7 @@ mod services;
 mod terminal;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -28,7 +29,8 @@ use serde_json::Value;
 
 use crate::docker;
 use crate::inventory::{clean, read, require, state};
-use crate::runner::{Line, OutputLimits, PODMAN, Runner, SystemCommand};
+use crate::manager::Init;
+use crate::runner::{Line, OutputLimits, PODMAN, Runner, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System};
 
 /// How long one command of an engine may take.
@@ -67,6 +69,32 @@ const ROOT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 /// Podman 3 does not even list. No variable of a container may be named `PATH`.
 pub(crate) fn podman(args: &[&str]) -> SystemCommand {
     SystemCommand::new(PODMAN, args.iter().copied()).with_env("PATH", ROOT_PATH)
+}
+
+/// `command` as it must run to start, stop or remove containers.
+///
+/// Root's Podman does that work in its own process, so it would inherit the
+/// sandbox of the helper's unit: no container can set its host name in it, and
+/// a stop never returns. On systemd it runs in a unit of its own instead. Only
+/// Podman is moved, and never a command that carries a variable of a
+/// container, which the unit would not get.
+pub(crate) fn unsandboxed<R>(system: &System<R>, command: SystemCommand) -> SystemCommand {
+    if command.program != PODMAN || system.init != Init::Systemd {
+        return command;
+    }
+    let mut args = vec![
+        "--quiet".into(),
+        "--wait".into(),
+        "--pipe".into(),
+        "--collect".into(),
+        // The client alone is killed when it takes too long.
+        format!("--property=RuntimeMaxSec={}", TIME_LIMIT.as_secs()).into(),
+        format!("--setenv=PATH={ROOT_PATH}").into(),
+        "--".into(),
+        OsString::from(PODMAN),
+    ];
+    args.extend(command.args);
+    SystemCommand::new(SYSTEMD_RUN, args).with_timeout(TIME_LIMIT)
 }
 
 fn command(engine: Engine, args: &[&str]) -> SystemCommand {
@@ -600,7 +628,7 @@ pub(crate) async fn act<R: Runner>(
     };
     system
         .runner
-        .run(&command(engine, &[kind, verb, &id]))
+        .run(&unsandboxed(system, command(engine, &[kind, verb, &id])))
         .await
         .map_err(|error| Failure::run("acting on a container", &error))?;
     if action == ContainerAction::Remove {
