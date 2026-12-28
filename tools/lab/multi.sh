@@ -12,6 +12,11 @@
 #                      worker and a static site on main; on Alpine, which has
 #                      no Node, the static site alone. Needs `lab.sh nat on`
 #                      for the Node toolchain. Stops its VMs when all passed.
+#   multi.sh phase2    acceptance (fase-2.md, step 6.3) on one Debian 13 VM
+#                      with both engines: a native and a container app, a
+#                      connection under strict mode, containers, volumes and a
+#                      service managed from the CLI. Needs `lab.sh nat on`.
+#                      Keeps the VM for the terminal UI and web checks.
 #
 # Needs the static release binaries (`just system-build`), `lab.sh net-up`
 # and Pebble's files (`just system`, kept in target/vm/pebble/). Results go to
@@ -629,11 +634,115 @@ APPS
     [ "$failures" = 0 ]
 }
 
+# What `rakitra` on main answers, signed in as the owner; the password is on
+# stdin for the commands that ask again.
+rk_main() { on main "rakitra --no-input $* </root/password" 2>&1; }
+
+# The body of an app of main over HTTPS once it matches, waiting at most 90 s.
+answer_of() { # domain, path, pattern
+    local body=''
+    for _ in $(seq 1 90); do
+        body=$(curl -sk -m 5 --resolve "$1:443:$main_ip" "https://$1$2") && grep -Eq "$3" <<<"$body" && break
+        sleep 1
+    done
+    echo "$body"
+}
+
+# A native app that can try its connection, and a container built from source.
+phase2_sources() {
+    on main sh <<'SOURCES'
+set -eu
+mkdir -p /root/box
+cat >>/root/node/server.js <<'JS'
+require('http').createServer((req, res) => {
+  const to = process.env.RAKITRA_CONNECT_BOX;
+  if (req.url !== '/connect' || !to) return res.end('native ' + process.version);
+  require('http').get(to.includes('://') ? to : 'http://' + to, { timeout: 3000 }, (r) => r.pipe(res))
+    .on('timeout', function () { this.destroy(new Error('timeout')); })
+    .on('error', () => res.end('closed'));
+}).listen(process.env.PORT, '127.0.0.1');
+JS
+sed -i '/^require(.http.).createServer((_, res)/d' /root/node/server.js
+cat >/root/box/Dockerfile <<'DOCKERFILE'
+FROM docker.io/library/busybox:1.36
+RUN mkdir /www && echo "container accepted" >/www/index.html
+CMD ["httpd", "-f", "-p", "8080", "-h", "/www"]
+DOCKERFILE
+SOURCES
+}
+
+cmd_phase2() {
+    image=debian-13
+    workers=""
+    failures=0
+    start_vms
+    on main 'rm -f /etc/resolv.conf && echo "nameserver 1.1.1.1" >/etc/resolv.conf'
+    install_on main server
+    echo "== container engines"
+    on main 'sh /root/rel/packaging/install-files.sh --release /root/rel --containers >/dev/null'
+    on main 'DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io >/dev/null &&
+        mkdir -p /etc/containers/containers.conf.d &&
+        printf "[network]\nfirewall_driver = \"iptables\"\n" >/etc/containers/containers.conf.d/rakitra-docker.conf'
+    on main 'systemctl reboot' || true
+    sleep 10
+    "$lab" wait main
+    on main 'rm -f /etc/resolv.conf && echo "nameserver 1.1.1.1" >/etc/resolv.conf'
+    on main "echo '127.0.0.1 node.test box.test' >>/etc/hosts"
+    setup_servers
+    sign_in
+    node_source
+    phase2_sources
+
+    echo "== a native and a container app"
+    on main sh <<'APPS'
+set -eu
+rk() { rakitra --no-input "$@"; }
+rk app create nodemain -p demo -e prod
+rk domain add nodemain node.test
+rk app create box -p demo -e prod --container --port 8080
+rk domain add box box.test
+rk deploy nodemain --dir /root/node
+rk deploy box --dir /root/box
+APPS
+    expect_match "native app" "$(answer_of node.test / '^native v')" '^native v'
+    expect_match "container app" "$(answer_of box.test / 'accepted')" '^container accepted$'
+
+    echo "== a connection under strict mode"
+    rk_main app strict nodemain on >/dev/null
+    rk_main app connect nodemain box --to box >/dev/null
+    on main 'rakitra --no-input deploy nodemain --dir /root/node >/dev/null'
+    expect "the declared connection" "$(answer_of node.test /connect 'accepted')" "container accepted"
+    rk_main app disconnect nodemain box >/dev/null
+    expect "closed once disconnected" "$(answer_of node.test /connect '^closed$')" closed
+
+    echo "== the server's Docker, Podman and services"
+    on main 'rakitra --no-input server-management full --for 2h </root/password'
+    local engine
+    for engine in docker podman; do
+        rk_main container create main "$engine" "cache-$engine" docker.io/library/redis:7-alpine \
+            --volume "data-$engine:/data"
+        expect_match "$engine lists the container" "$(rk_main container list main "$engine")" "cache-$engine"
+        rk_main container restart main "$engine" "cache-$engine"
+        sleep 3
+        expect_match "$engine logs" "$(rk_main container logs main "$engine" "cache-$engine")" 'Redis|redis'
+        expect_match "$engine volumes" "$(rk_main volume list main "$engine")" "data-$engine"
+    done
+    expect_match "services" "$(rk_main service list main)" 'containerd'
+    rk_main service restart main containerd
+    expect "containerd after its restart" "$(on main 'systemctl is-active containerd')" active
+    expect_match "the app still answers" "$(answer_of box.test / 'accepted')" 'accepted'
+
+    memory main
+    echo "phase2: $failures failed"
+    [ "$failures" = 0 ]
+}
+
 case "${1:-}" in
 setup) cmd_setup ;;
+phase2) cmd_phase2 2>&1 | tee "$out/accept-phase2.txt" ;;
 accept) cmd_accept "${2:-}" 2>&1 | tee "$out/accept-${2:-}.txt" ;;
 attacks) cmd_attacks ;;
 faults) cmd_faults ;;
 down) for vm in main w1 w2; do "$lab" stop "$vm"; done ;;
-*) echo "usage: multi.sh setup|accept|attacks|faults|down" >&2 && exit 1 ;;
+*) echo "usage: multi.sh setup|accept|phase2|attacks|faults|down" >&2 && exit 1 ;;
 esac
