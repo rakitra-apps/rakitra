@@ -32,6 +32,8 @@ The web panel also requires the owner role with TOTP turned on. Removing things,
 
 ## Containers, images and volumes
 
+If a server has both engines, see [Docker and Podman on the same server](containers.md#docker-and-podman-on-the-same-server) before creating Podman networks or stacks.
+
 The commands name the server first. The engine is `docker` or `podman` (the one of root); lists also take `app:<name>`.
 
 ```sh

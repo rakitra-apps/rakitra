@@ -393,9 +393,27 @@ fn services(vm: &mut Vm<'_>, inputs: &Inputs) -> Result<String, ManagedError> {
     Ok(format!("{SERVICE}: controlled at `full`"))
 }
 
+/// Sets Podman up the way the containers guide asks for on a server that
+/// also has Docker: Docker drops forwarded traffic it does not know, which
+/// netavark's nftables driver cannot override.
+fn beside_docker(vm: &mut Vm<'_>, inputs: &Inputs) -> Result<(), ManagedError> {
+    let conf = inputs.file(
+        "firewall.conf",
+        "[network]\nfirewall_driver = \"iptables\"\n",
+    )?;
+    vm.check(&["mkdir", "-p", "/etc/containers/containers.conf.d"])?;
+    vm.put(
+        &conf,
+        "/etc/containers/containers.conf.d/rakitra-docker.conf",
+        "0644",
+    )?;
+    Ok(())
+}
+
 fn steps(vm: &mut Vm<'_>) -> Result<Vec<String>, ManagedError> {
     let inputs = Inputs::new()?;
     let mut report = Vec::new();
+    beside_docker(vm, &inputs)?;
     sign_in(vm, &inputs)?;
 
     level(vm, "off")?;

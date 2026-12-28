@@ -49,6 +49,18 @@ rakitra app create web -p shop -e production --image docker.io/library/nginx:1.2
 
 Compose and the options below are not available with Docker. Alpine does not support Docker.
 
+### Docker and Podman on the same server
+
+Docker sets the policy of the `FORWARD` firewall chain to drop. Podman's network program (netavark) may write its rules with nftables, as it does on Debian 13, and those cannot override that drop. Containers on a Podman network then cannot reach each other or the internet. On a server that has both, make Podman use iptables too:
+
+```sh
+sudo mkdir -p /etc/containers/containers.conf.d
+printf '[network]\nfirewall_driver = "iptables"\n' | sudo tee /etc/containers/containers.conf.d/rakitra-docker.conf
+sudo reboot
+```
+
+Rakitra does not change this setting for you.
+
 ## Limits and safety defaults
 
 A container app runs as its own user, with no capability and a read-only root filesystem. Ports are published on `127.0.0.1` only; the proxy serves the domain. If an image needs more:

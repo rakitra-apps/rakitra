@@ -52,6 +52,10 @@ The firewall set by `rakitra setup` rolls back if you do not confirm it within 6
 3. **Release is not healthy:** the app must listen on `$PORT`. If `[healthcheck]` is set, that path must answer with 2xx or 3xx. The previous release keeps serving.
 4. **Go back:** `rakitra rollback <app>`.
 
+## Containers cannot reach each other
+
+If Docker and Podman are both installed and containers on a Podman network cannot reach each other or the internet, see [Docker and Podman on the same server](containers.md#docker-and-podman-on-the-same-server).
+
 ## A certificate was not issued
 
 - `disabled` in `rakitra domain list` means nobody agreed to the CA's terms yet. Run `sudo rakitra acme enable` on the server.
