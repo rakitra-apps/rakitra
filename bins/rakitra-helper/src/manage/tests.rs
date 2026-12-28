@@ -116,6 +116,37 @@ async fn actions_start_at_manage_and_act_on_the_inspected_id() {
 }
 
 #[tokio::test]
+async fn podman_restarts_by_stopping_and_starting() {
+    let request = || HelperRequest::ContainerAction {
+        engine: Engine::Podman,
+        target: ActionTarget::Container,
+        name: "web".parse().unwrap(),
+        action: ContainerAction::Restart,
+        ceiling: ManagementLevel::Full,
+    };
+    let fixture = ready("manage\n");
+    let runner = &fixture.system.runner;
+    runner.print_next("container inspect", plain("running"));
+    assert_eq!(fixture.ask(request()).await, HelperResponse::Done);
+    let lines = runner.lines();
+    let at = |words: &str| lines.iter().position(|line| line.contains(words));
+    assert!(at("container stop abc123") < at("container start abc123"));
+    assert!(at("container stop abc123").is_some());
+    assert!(!ran(&fixture, "container restart"));
+
+    // Nothing is started when the stop fails.
+    let fixture = ready("manage\n");
+    let runner = &fixture.system.runner;
+    runner.print_next("container inspect", plain("running"));
+    runner.fail_next("container stop", Some(125));
+    assert_eq!(
+        fixture.ask(request()).await,
+        refused(HelperFailure::CommandFailed)
+    );
+    assert!(!ran(&fixture, "container start"));
+}
+
+#[tokio::test]
 async fn what_rakitra_made_is_read_only() {
     for output in [
         inspected("/rakitra-web-1", "exited", &json!({}), &json!({})),

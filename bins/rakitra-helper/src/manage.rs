@@ -629,11 +629,19 @@ pub(crate) async fn act<R: Runner>(
         ActionTarget::Container => "container",
         ActionTarget::Pod => "pod",
     };
-    system
-        .runner
-        .run(&unsandboxed(system, command(engine, &[kind, verb, &id])))
-        .await
-        .map_err(|error| Failure::run("acting on a container", &error))?;
+    // Podman 3 binds a published port again while the old process still holds
+    // it, so its own `restart` can leave the container stopped.
+    let verbs: &[&str] = match (engine, action) {
+        (Engine::Podman, ContainerAction::Restart) => &["stop", "start"],
+        _ => &[verb],
+    };
+    for verb in verbs {
+        system
+            .runner
+            .run(&unsandboxed(system, command(engine, &[kind, verb, &id])))
+            .await
+            .map_err(|error| Failure::run("acting on a container", &error))?;
+    }
     if action == ContainerAction::Remove {
         // The values do not stay behind their container.
         for member in &found {
