@@ -64,6 +64,16 @@ impl Deployer {
         Ok(())
     }
 
+    /// Sends every server its rules again, changed or not. The helper also
+    /// makes rules from the units it finds, so removing one can change them
+    /// (ADR 0049).
+    pub(super) fn resend_networks(&self) {
+        if let Ok(mut sent) = self.networks_sent.lock() {
+            sent.clear();
+        }
+        self.network_wake.notify_one();
+    }
+
     /// Brings every server's rules up to date; whether all of them are.
     async fn sync_networks(&self) -> bool {
         let servers = match self.database.servers().await {

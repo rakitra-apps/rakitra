@@ -3066,9 +3066,23 @@ async fn the_rules_are_sent_when_they_change() {
     fixture.deployer.sync_network(server).await.unwrap_err();
     // A send that failed is tried again.
     fixture.deployer.sync_network(server).await.unwrap();
-    let networks = fixture.driver().networks.lock().unwrap();
-    let last = networks.last().unwrap();
-    assert!(last.app(&fixture.app.name).unwrap().strict);
+    let sent = {
+        let networks = fixture.driver().networks.lock().unwrap();
+        let last = networks.last().unwrap();
+        assert!(last.app(&fixture.app.name).unwrap().strict);
+        networks.len()
+    };
+
+    // Removing an instance can change what the helper makes of the same state.
+    let port = AppPort::MIN;
+    assert!(
+        fixture
+            .deployer
+            .remove_instance(&fixture.app.name, port)
+            .await
+    );
+    fixture.deployer.sync_network(server).await.unwrap();
+    assert_eq!(fixture.driver().networks.lock().unwrap().len(), sent + 1);
 }
 
 /// An app whose traffic is restricted never starts without its rules; any

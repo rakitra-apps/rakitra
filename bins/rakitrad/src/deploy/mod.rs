@@ -507,14 +507,15 @@ where
 
 /// Removes a unit left on `port`, of this app or of one since deleted. It
 /// may still run there when removing it failed after the database let the
-/// port go, and starting would reuse it.
-async fn clear_port(seat: &seat::Seat<'_>, port: AppPort) -> Result<(), Failure> {
+/// port go, and starting would reuse it. Whether there was one.
+async fn clear_port(seat: &seat::Seat<'_>, port: AppPort) -> Result<bool, Failure> {
     let units = seat.units().await.map_err(|e| {
         (
             DeploymentFailure::StartFailed,
             format!("listing units: {e:#}"),
         )
     })?;
+    let mut cleared = false;
     for (owner, port) in units.into_iter().filter(|(_, used)| *used == port) {
         seat.remove_instance(&owner, port).await.map_err(|e| {
             (
@@ -522,8 +523,9 @@ async fn clear_port(seat: &seat::Seat<'_>, port: AppPort) -> Result<(), Failure>
                 format!("removing a unit left on the port: {e}"),
             )
         })?;
+        cleared = true;
     }
-    Ok(())
+    Ok(cleared)
 }
 
 impl Deployer {
@@ -752,6 +754,7 @@ impl Deployer {
             &format!("removing {app}'s directories"),
             seat.remove_app_dirs(app).await,
         );
+        self.resend_networks();
         done
     }
 
@@ -1133,7 +1136,9 @@ impl Deployer {
             .open_next_instance(deployment.id)
             .await
             .map_err(|e| start_failed("giving the instance a port", &e))?;
-        clear_port(&seat, next.port).await?;
+        if clear_port(&seat, next.port).await? {
+            self.resend_networks();
+        }
         // The rules come before the unit: an app that has some never
         // starts without them.
         let guarded = self
@@ -1413,10 +1418,12 @@ impl Deployer {
     /// Removes an instance's unit through the helper, logging a failure;
     /// whether it went.
     async fn remove_instance(&self, app: &AppName, port: AppPort) -> bool {
-        log_failure(
+        let went = log_failure(
             &format!("removing instance {app} on port {}", port.get()),
             self.seat_named(app).await.remove_instance(app, port).await,
-        )
+        );
+        self.resend_networks();
+        went
     }
 
     /// Points `current` at a release, logging a failure.
