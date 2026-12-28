@@ -34,7 +34,7 @@
 # neither joins nor starts anything.
 #
 # --containers also installs rootless Podman, for apps that run in a
-# container; on Alpine it is refused. Docker is never installed.
+# container (on Alpine also the tun module). Docker is never installed.
 #
 # For tests and air-gapped hosts only (they change what is trusted, so set
 # them only as root and on purpose):
