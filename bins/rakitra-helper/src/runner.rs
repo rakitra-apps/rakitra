@@ -403,6 +403,26 @@ impl Default for ProcessRunner {
     }
 }
 
+/// `command` with its arguments and no variable but its own.
+fn prepare<'a>(
+    process: &'a mut tokio::process::Command,
+    command: &SystemCommand,
+) -> &'a mut tokio::process::Command {
+    process.args(&command.args).env_clear().envs(
+        command
+            .env
+            .0
+            .iter()
+            .map(|(name, value)| (name, value.as_str())),
+    )
+}
+
+fn builder(command: &SystemCommand) -> tokio::process::Command {
+    let mut process = tokio::process::Command::new(command.program);
+    prepare(&mut process, command);
+    process
+}
+
 impl Runner for ProcessRunner {
     fn attach(
         &self,
@@ -413,9 +433,7 @@ impl Runner for ProcessRunner {
         let (input, output) = (again()?, again()?);
         // The builder holds these sides of the terminal and is gone at the
         // end of this function, so reading ends when the program does.
-        let child = tokio::process::Command::new(command.program)
-            .args(&command.args)
-            .env_clear()
+        let child = builder(command)
             .stdin(Stdio::from(input))
             .stdout(Stdio::from(output))
             .stderr(Stdio::from(terminal))
@@ -426,16 +444,7 @@ impl Runner for ProcessRunner {
     }
 
     async fn run(&self, command: &SystemCommand) -> Result<(), RunError> {
-        let mut child = tokio::process::Command::new(command.program)
-            .args(&command.args)
-            .env_clear()
-            .envs(
-                command
-                    .env
-                    .0
-                    .iter()
-                    .map(|(name, value)| (name, value.as_str())),
-            )
+        let mut child = builder(command)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -464,16 +473,7 @@ impl Runner for ProcessRunner {
             if command.program == SYSTEMD_RUN {
                 builder.arg("--pipe");
             }
-            builder
-                .args(&command.args)
-                .env_clear()
-                .envs(
-                    command
-                        .env
-                        .0
-                        .iter()
-                        .map(|(name, value)| (name, value.as_str())),
-                )
+            prepare(&mut builder, command)
                 .stdin(Stdio::null())
                 .stdout(write)
                 .stderr(errors)
@@ -517,9 +517,7 @@ impl Runner for ProcessRunner {
     }
 
     async fn pipe(&self, from: &SystemCommand, to: &SystemCommand) -> Result<(), RunError> {
-        let mut source = tokio::process::Command::new(from.program)
-            .args(&from.args)
-            .env_clear()
+        let mut source = builder(from)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -533,9 +531,7 @@ impl Runner for ProcessRunner {
         let input = Stdio::from(output.into_owned_fd().map_err(RunError::Spawn)?);
         // The builder, which holds the read end, is gone after this line, so
         // the source sees a closed pipe once the sink ends.
-        let mut sink = tokio::process::Command::new(to.program)
-            .args(&to.args)
-            .env_clear()
+        let mut sink = builder(to)
             .stdin(input)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -568,12 +564,8 @@ impl Runner for ProcessRunner {
         // The builder, which holds the write ends, is gone after this block,
         // so the output ends when the program does.
         let (mut child, output) = {
-            let mut builder = tokio::process::Command::new(command.program);
-            builder
-                .args(&command.args)
-                .env_clear()
-                .stdin(Stdio::null())
-                .kill_on_drop(true);
+            let mut builder = builder(command);
+            builder.stdin(Stdio::null()).kill_on_drop(true);
             let read: Option<Box<dyn AsyncRead + Send + Unpin>> = if command.merge_stderr {
                 let (read, write) = io::pipe().map_err(RunError::Spawn)?;
                 let errors = write.try_clone().map_err(RunError::Spawn)?;
@@ -1369,6 +1361,20 @@ pub(crate) mod tests {
             let (result, seen) = printed(&command, WIDE, usize::MAX).await;
             result.unwrap();
             assert!(seen.is_empty(), "{seen:?}");
+        });
+    }
+
+    #[test]
+    fn a_programs_own_variables_are_given_wherever_it_is_started() {
+        while_forking(async {
+            let env = || SystemCommand::new("/usr/bin/env", Vec::<OsString>::new());
+            let (result, seen) = printed(&env().with_env("MARK", "x"), WIDE, usize::MAX).await;
+            result.unwrap();
+            assert_eq!(seen.len(), 1, "{seen:?}");
+            let test = |script: &str| SystemCommand::new("/bin/sh", ["-c", script]);
+            let from = test("echo \"$MARK\"").with_env("MARK", "from");
+            let to = test("read -r got && [ \"$got$MARK\" = fromto ]").with_env("MARK", "to");
+            ProcessRunner::default().pipe(&from, &to).await.unwrap();
         });
     }
 
