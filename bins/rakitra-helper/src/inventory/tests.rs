@@ -205,6 +205,20 @@ fn an_empty_or_unreadable_podman_list() {
 }
 
 #[test]
+fn a_podman_list_of_another_shape_is_an_error_for_every_kind() {
+    for kind in [
+        ResourceKind::Containers,
+        ResourceKind::Pods,
+        ResourceKind::Images,
+        ResourceKind::Volumes,
+        ResourceKind::Networks,
+    ] {
+        let listed = podman_items(kind, b"[1]", false);
+        assert!(listed.is_err(), "{kind:?}");
+    }
+}
+
+#[test]
 fn sizes_are_written_in_decimal_units() {
     assert_eq!(bytes(0), "0 B");
     assert_eq!(bytes(999), "999 B");

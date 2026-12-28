@@ -147,6 +147,56 @@ async fn podman_restarts_by_stopping_and_starting() {
 }
 
 #[tokio::test]
+async fn a_way_in_that_only_views_changes_nothing() {
+    let fixture = full();
+    let answer = fixture
+        .ask(request(ContainerAction::Stop, ManagementLevel::View))
+        .await;
+    assert_eq!(answer, refused(HelperFailure::LevelTooLow));
+    assert_eq!(fixture.system.runner.lines().len(), 0);
+}
+
+#[tokio::test]
+async fn an_engine_that_is_not_installed_is_not_acted_on() {
+    for engine in [Engine::Docker, Engine::Podman] {
+        let fixture = full();
+        std::fs::remove_file(&fixture.system.paths.docker).unwrap();
+        std::fs::remove_file(&fixture.system.paths.podman).unwrap();
+        let answer = fixture
+            .ask(HelperRequest::ContainerAction {
+                engine,
+                target: ActionTarget::Container,
+                name: "web".parse().unwrap(),
+                action: ContainerAction::Stop,
+                ceiling: ManagementLevel::Full,
+            })
+            .await;
+        assert_eq!(answer, refused(HelperFailure::NotInstalled));
+        assert_eq!(fixture.system.runner.lines().len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_spec_that_asks_for_the_hosts_network_by_name_runs_nothing() {
+    let container = create(
+        spec(|spec| spec.network = Some("host".parse().unwrap())),
+        ManagementLevel::Full,
+    );
+    let pod = HelperRequest::CreatePod {
+        spec: Box::new(serde_json::from_value(json!({"name": "shop", "network": "host"})).unwrap()),
+        ceiling: ManagementLevel::Full,
+    };
+    for request in [container, pod] {
+        let fixture = full();
+        assert_eq!(
+            fixture.ask(request).await,
+            refused(HelperFailure::CommandFailed)
+        );
+        assert_eq!(fixture.system.runner.lines().len(), 0);
+    }
+}
+
+#[tokio::test]
 async fn what_rakitra_made_is_read_only() {
     for output in [
         inspected("/rakitra-web-1", "exited", &json!({}), &json!({})),
