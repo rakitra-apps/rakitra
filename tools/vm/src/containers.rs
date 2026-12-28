@@ -83,8 +83,9 @@ fn image(tag: &str) -> String {
     format!("{REGISTRY}/app:{tag}")
 }
 
-/// Builds the images `v1` and `v2` from the test app and starts the
-/// registry that serves them.
+/// Builds the images `v1`, `v2` and `spare` from the test app and starts the
+/// registry that serves them. No app is deployed from `spare`, so the
+/// `managed` scenario may tag it.
 fn serve_images(vm: &mut Vm<'_>) -> Result<(), ContainersError> {
     let files = tempfile::tempdir().map_err(|source| DeployError::File {
         path: std::env::temp_dir(),
@@ -99,7 +100,7 @@ fn serve_images(vm: &mut Vm<'_>) -> Result<(), ContainersError> {
     )?;
     let app = installed("rakitra-vm-app");
     vm.check(&["install", "-D", "-m", "0755", &app, "/root/image/app"])?;
-    for tag in ["v1", "v2"] {
+    for tag in ["v1", "v2", "spare"] {
         let local = format!("localhost/rakitra-test:{tag}");
         let import = format!(
             "tar -C /root/image -cf - app | podman import \

@@ -208,7 +208,10 @@ fn one_container(
     let tagged = format!("{REGISTRY}/app:managed-{engine}");
 
     cli(vm, &["image", "pull", SERVER, engine, &image])?;
-    cli(vm, &["image", "tag", SERVER, engine, &image, &tagged])?;
+    // Rakitra protects what it pulled for an app, so the tag is of another.
+    let spare = format!("{REGISTRY}/app:spare");
+    cli(vm, &["image", "pull", SERVER, engine, &spare])?;
+    cli(vm, &["image", "tag", SERVER, engine, &spare, &tagged])?;
     let images = cli(vm, &["image", "list", SERVER, engine])?;
     contains(
         "the new tag is listed",
