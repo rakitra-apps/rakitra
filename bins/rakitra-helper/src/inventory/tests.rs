@@ -326,6 +326,14 @@ async fn every_podman_list_is_asked_and_read() {
 
         let expected = usize::from(kind == ResourceKind::DiskUse);
         assert_eq!(listed.len(), expected, "{kind:?}: {listed:?}");
+        // Podman 3 does not list anything without the programs of its
+        // networks.
+        let ran = fixture.system.runner.ran.lock().unwrap();
+        let podman = ran.last().unwrap();
+        assert!(
+            podman.env.0.iter().any(|(name, _)| name == "PATH"),
+            "{kind:?}"
+        );
     }
 }
 

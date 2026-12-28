@@ -21,9 +21,9 @@ use serde::de::DeserializeOwned;
 
 use crate::containers::{self, Places, keeper_unit_name};
 use crate::manager::Init;
-use crate::runner::{Line, OutputLimits, PODMAN, Runner, SYSTEMCTL, SystemCommand};
+use crate::runner::{Line, OutputLimits, Runner, SYSTEMCTL, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name, write_atomic};
-use crate::{docker, users};
+use crate::{docker, manage, users};
 
 /// How much output of one listing is read.
 const OUTPUT: OutputLimits = OutputLimits {
@@ -143,7 +143,7 @@ pub(crate) async fn list<R: Runner>(
         InventorySource::Docker => docker_list(system, kind).await?,
         InventorySource::Podman => {
             require(&system.paths.podman, "Podman")?;
-            let command = SystemCommand::new(PODMAN, podman_args(kind)).with_timeout(TIME_LIMIT);
+            let command = manage::podman(&podman_args(kind)).with_timeout(TIME_LIMIT);
             podman_items(kind, &read(system, &command).await?, false)?
         }
         InventorySource::App { app } => app_list(system, app, kind).await?,
