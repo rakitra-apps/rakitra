@@ -88,6 +88,9 @@ pub(crate) fn unsandboxed<R>(system: &System<R>, command: SystemCommand) -> Syst
         "--pipe".into(),
         "--collect".into(),
         // The client alone is killed when it takes too long.
+        // The monitor of a started container stays in this unit and has to
+        // outlive `podman` itself.
+        "--property=KillMode=process".into(),
         format!("--property=RuntimeMaxSec={}", TIME_LIMIT.as_secs()).into(),
         format!("--setenv=PATH={ROOT_PATH}").into(),
         "--".into(),

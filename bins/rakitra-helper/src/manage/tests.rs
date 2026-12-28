@@ -1530,6 +1530,8 @@ fn only_roots_podman_leaves_the_sandbox_and_only_on_systemd() {
     assert!(moved.args.ends_with(&end), "{:?}", moved.args);
     let path = OsString::from(format!("--setenv=PATH={ROOT_PATH}"));
     assert!(moved.args.contains(&path), "{:?}", moved.args);
+    let monitor_stays = OsString::from("--property=KillMode=process");
+    assert!(moved.args.contains(&monitor_stays), "{:?}", moved.args);
 
     let docker = command(Engine::Docker, &["container", "start", "web"]);
     assert_ne!(unsandboxed(&fixture.system, docker).program, SYSTEMD_RUN);
