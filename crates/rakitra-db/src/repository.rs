@@ -133,6 +133,9 @@ pub(crate) fn change<T>(
             return Err(DbError::SudoEnded);
         }
     }
+    for &need in &actor.needs {
+        crate::grants::require(&tx, need)?;
+    }
     let (done, target) = work(&tx)?;
     let id = AuditEventId::generate().to_string();
     tx.execute(

@@ -58,6 +58,32 @@ pub struct Grant {
     pub role: GrantRole,
 }
 
+/// A role a member's grants must give in a scope for a change to be
+/// written ([`Actor::requiring`](crate::Actor::requiring)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Need {
+    /// Who must hold it.
+    pub user: UserId,
+    /// Where.
+    pub scope: Scope,
+    /// At least this role.
+    pub role: GrantRole,
+}
+
+/// Refuses as [`DbError::NotFound`] unless the grants still give what
+/// `need` asks: a member whose grant was taken back finds nothing there.
+pub(crate) fn require(conn: &Connection, need: Need) -> Result<(), DbError> {
+    let held = match need.scope {
+        Scope::Project(id) => highest(conn, sql::PROJECT_ROLES, need.user, id.to_string())?,
+        Scope::Environment(id) => highest(conn, sql::ENVIRONMENT_ROLES, need.user, id.to_string())?,
+    };
+    if held.is_some_and(|held| held >= need.role) {
+        Ok(())
+    } else {
+        Err(DbError::NotFound { what: "grant" })
+    }
+}
+
 /// The columns of a `GRANTS_OF_*` statement.
 type GrantRow = (String, String, String, Option<String>, String);
 

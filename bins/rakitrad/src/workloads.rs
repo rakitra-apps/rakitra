@@ -216,7 +216,7 @@ pub async fn environment(
 /// [`WorkloadError::Internal`] when the database fails.
 pub async fn create_environment(
     database: &Database,
-    permit: Authorized<'_, ops::Change>,
+    permit: Authorized<'_, ops::Administer>,
     project: ProjectId,
     typed: &str,
 ) -> Result<Environment, WorkloadError> {
@@ -234,7 +234,7 @@ pub async fn create_environment(
 /// [`WorkloadError::Internal`] when the database fails.
 pub async fn delete_environment(
     database: &Database,
-    permit: Authorized<'_, ops::Change>,
+    permit: Authorized<'_, ops::Administer>,
     id: EnvironmentId,
 ) -> Result<(), WorkloadError> {
     Ok(database.delete_environment(permit.actor(), id).await?)
@@ -556,7 +556,7 @@ pub async fn unrestrict(
 /// when the database fails.
 pub async fn delete_app(
     database: &Database,
-    permit: Authorized<'_, ops::Change>,
+    permit: Authorized<'_, ops::Administer>,
     id: AppId,
 ) -> Result<(), WorkloadError> {
     Ok(database.delete_app(permit.actor(), id).await?)

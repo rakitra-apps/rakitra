@@ -158,11 +158,19 @@ Only for logged-in users. Root without a session gets `401`, because these are n
 
 ## Authorization
 
-Roles: `owner`, `admin`, `developer`, `viewer`, scoped per project or environment. The MVP has only `owner`, who may do everything; full RBAC arrives in Phase 3 through the same check points.
+A user is an `owner`, who may do everything, or a `member`, who may do what their grants give them: `viewer`, `developer` or `admin` on a project or on one environment ([ADR 0058](adr/0058-rbac.md)). In an environment the higher of its own grant and its project's counts.
+
+| Role | May, inside the granted scope |
+|---|---|
+| `viewer` | read apps, domains, env var names, releases, deployments, logs and usage |
+| `developer` | also create, change and deploy apps, and manage env vars, domains, git sources, webhooks and certificate renewal |
+| `admin` | also read env var values, delete apps and environments, delete the project, and create environments (the last two need a grant on the project) |
+
+Everything else is the owner's: projects (creating them), users, servers, DNS providers, server resources, container and network relaxations, the panel, the host and the audit log. A member manages their own account, and may list the servers by id, name and role.
 
 Authorization happens in the service layer (`rakitrad::access`), not only in HTTP handlers, so the local command line over the socket follows the same rules ([ADR 0009](adr/0009-api-authentication.md)). The module exists since 2.4, and endpoints that use it arrived step by step from 2.5a.
 
-- Every service operation takes a permission (`Authorized<O>`) for that operation, which only `Caller::authorize` can give. The permission is typed per operation, so permission to read cannot be used to delete, and the audit `Actor` comes from it.
+- Every service operation takes a permission (`Authorized<O>`) for that operation, which only `Caller` can give. `Caller::authorize` gives a member nothing beyond their own account; `Caller::authorize_on` looks up where the named resource is and checks the member's grant there, so a handler that forgets the scope refuses. Outside their scopes a member gets `404`, as for something that does not exist; inside them, `403` for what their role does not allow. A member's write checks the grant again inside its transaction. The permission is typed per operation, so permission to read cannot be used to delete, and the audit `Actor` comes from it.
 - The limit: `Actor::new` stays public in `rakitra-db` (used by login and system actors), so code that makes its own `Actor` is not stopped by the types. Services must take the actor from the permission. Review checks this, and the authorization matrix tests it per endpoint.
 - The caller is the user of the session on the request, or root on the socket without a session. Root with a session acts as that session's user. Any other uid without a valid session is rejected.
 - Root without a session may use only the emergency path: create the first owner (only while no user exists, checked in the same transaction), list users, reset a password, reset TOTP and recovery codes, revoke all sessions of a user, and change the panel mode. Every other operation answers "log in first". Password and second factor resets revoke all that user's sessions in the same transaction. Everything is audited with actor `root` and source `socket:uid=0`. This path is never reachable through the proxy, because the uid exists only on the socket.

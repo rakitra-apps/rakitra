@@ -36,7 +36,7 @@ use tokio::time::Instant;
 use tracing::{debug, error, warn};
 
 use super::{App, answer, failure};
-use crate::access::{Authorized, Caller, Peer, ops};
+use crate::access::{Authorized, Caller, Peer, Resource, ops};
 use crate::server::Leases;
 use crate::session::AuthError;
 use crate::workloads::{self, WorkloadError};
@@ -260,8 +260,8 @@ pub(super) async fn logs(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::App(id));
     let Some(query) = log_query(uri.query(), true) else {
         return failure(ErrorCode::BadRequest);
     };
@@ -288,8 +288,8 @@ pub(super) async fn stream(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(request.uri());
+    let permit = permit_on!(caller, app, ops::Read, Resource::App(id));
     let Some(query) = log_query(request.uri().query(), false) else {
         return failure(ErrorCode::BadRequest);
     };
@@ -503,7 +503,11 @@ impl Follower {
             }
             Err(_) => return false,
         }
-        let Ok(permit) = self.caller.authorize::<ops::Read>(now) else {
+        let Ok(permit) = self
+            .caller
+            .authorize_on::<ops::Read>(&self.app.database, Resource::App(self.id), now)
+            .await
+        else {
             return false;
         };
         // A database that fails here failed the session read just before,

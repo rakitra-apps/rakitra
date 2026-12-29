@@ -23,7 +23,7 @@ use serde::{Deserialize as _, Serialize};
 use tracing::error;
 
 use super::{App, answer, failure, path_segment};
-use crate::access::{Peer, ops};
+use crate::access::{Peer, Resource, ops};
 use crate::servers;
 use crate::workloads::{self, TypedApp, WorkloadError};
 
@@ -35,12 +35,16 @@ pub(super) async fn projects(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
+    let (permit, shown) = permit_listing!(caller, app);
     let found = workloads::projects(&app.database, permit).await;
     respond(
         StatusCode::OK,
         found.map(|found| Projects {
-            projects: found.iter().map(project_info).collect(),
+            projects: found
+                .iter()
+                .filter(|project| shown.project(project.id))
+                .map(project_info)
+                .collect(),
         }),
     )
 }
@@ -67,8 +71,8 @@ pub(super) async fn project(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::ProjectView(id));
     let found = workloads::project(&app.database, permit, id).await;
     respond(StatusCode::OK, found.map(|found| project_info(&found)))
 }
@@ -82,8 +86,8 @@ pub(super) async fn delete_project(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::DeleteProject);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::DeleteProject, Resource::Project(id));
     gone(workloads::delete_project(&app.database, permit, id).await)
 }
 
@@ -96,13 +100,18 @@ pub(super) async fn environments(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::ProjectView(id));
+    let shown = permit_listing!(caller, app).1;
     let found = workloads::environments(&app.database, permit, id).await;
     respond(
         StatusCode::OK,
         found.map(|found| Environments {
-            environments: found.iter().map(environment_info).collect(),
+            environments: found
+                .iter()
+                .filter(|found| shown.environment(found.project_id, found.id))
+                .map(environment_info)
+                .collect(),
         }),
     )
 }
@@ -114,8 +123,8 @@ pub(super) async fn create_environment(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let permit = permit!(caller, app, ops::Change);
     let project = id!(request.uri());
+    let permit = permit_on!(caller, app, ops::Administer, Resource::Project(project));
     let new = body!(request, NewEnvironmentRequest);
     let made = workloads::create_environment(&app.database, permit, project, &new.name).await;
     respond(
@@ -133,8 +142,8 @@ pub(super) async fn environment(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::Environment(id));
     let found = workloads::environment(&app.database, permit, id).await;
     respond(StatusCode::OK, found.map(|found| environment_info(&found)))
 }
@@ -148,8 +157,8 @@ pub(super) async fn delete_environment(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Administer, Resource::Environment(id));
     gone(workloads::delete_environment(&app.database, permit, id).await)
 }
 
@@ -162,8 +171,8 @@ pub(super) async fn apps(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::Environment(id));
     let found = workloads::apps(&app.database, permit, id).await;
     respond(
         StatusCode::OK,
@@ -180,8 +189,8 @@ pub(super) async fn create_app(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let permit = permit!(caller, app, ops::Change);
     let environment = id!(request.uri());
+    let permit = permit_on!(caller, app, ops::Change, Resource::Environment(environment));
     let new = body!(request, NewAppRequest);
     let typed = TypedApp {
         name: &new.name,
@@ -211,7 +220,7 @@ pub(super) async fn app_listings(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
+    let (permit, shown) = permit_listing!(caller, app);
     let name = match name_query(uri.query()) {
         Ok(name) => name,
         Err(code) => return failure(code),
@@ -220,7 +229,11 @@ pub(super) async fn app_listings(
     respond(
         StatusCode::OK,
         found.map(|found| AppListings {
-            apps: found.iter().map(app_listing).collect(),
+            apps: found
+                .iter()
+                .filter(|listed| shown.environment(listed.project_id, listed.app.environment_id))
+                .map(app_listing)
+                .collect(),
         }),
     )
 }
@@ -253,8 +266,8 @@ pub(super) async fn app(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::App(id));
     let found = workloads::app(&app.database, permit, id).await;
     respond(StatusCode::OK, found.map(|found| app_info(&found)))
 }
@@ -289,8 +302,8 @@ pub(super) async fn app_connections(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::App(id));
     let found = workloads::app_network(&app.database, permit, id).await;
     respond(StatusCode::OK, found.map(|found| network_info(&found)))
 }
@@ -302,8 +315,8 @@ pub(super) async fn add_connection(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(request.uri());
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     let new = body!(request, NewConnectionRequest);
     let parsed =
         workloads::connection_request(&new.name, new.app_id.as_deref(), new.address.as_deref());
@@ -313,6 +326,8 @@ pub(super) async fn add_connection(
     };
     let made = match target {
         NewTarget::App(target) => {
+            let other = permit_on!(caller, app, ops::Change, Resource::App(target));
+            let permit = permit.and(&other);
             workloads::connect_app(&app.database, permit, id, &name, target).await
         }
         NewTarget::Address(address) => {
@@ -336,8 +351,8 @@ pub(super) async fn delete_connection(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     let Some(name) = path_segment::<ConnectionName>(&uri, 5) else {
         return failure(ErrorCode::NotFound);
     };
@@ -353,8 +368,8 @@ pub(super) async fn set_strict(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(request.uri());
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     let new = body!(request, StrictRequest);
     let changed = if new.strict {
         workloads::restrict(&app.database, permit, id).await
@@ -375,8 +390,8 @@ pub(super) async fn delete_app(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Administer, Resource::App(id));
     match workloads::delete_app(&app.database, permit, id).await {
         Ok(()) => {
             // The engine removes what ran on the server (app_cleanups).
@@ -395,7 +410,9 @@ pub(super) async fn servers(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
+    // Every user may list the servers, to place an app: a member is told
+    // their id, name and role only.
+    let (permit, shown) = permit_listing!(caller, app);
     let found = workloads::servers(&app.database, permit).await;
     let workers = match app.database.workers().await {
         Ok(workers) => workers,
@@ -407,6 +424,12 @@ pub(super) async fn servers(
             servers: found
                 .iter()
                 .map(|server| {
+                    if !shown.is_all() {
+                        return ServerInfo {
+                            created_at_unix_ms: 0,
+                            ..server_info(server)
+                        };
+                    }
                     workers
                         .iter()
                         .find(|worker| worker.server.id == server.id)

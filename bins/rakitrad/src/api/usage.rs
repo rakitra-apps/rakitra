@@ -14,7 +14,7 @@ use rakitra_ipc::helper::{HelperRequest, HelperResponse};
 use tracing::error;
 
 use super::{App, answer, failure, server_management};
-use crate::access::{Peer, ops};
+use crate::access::{Peer, Resource, ops};
 use crate::deployments::{self, DeployError};
 use crate::workloads::{self, WorkloadError};
 
@@ -76,8 +76,8 @@ pub(super) async fn app(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::App(id));
     let found = match workloads::app(&app.database, permit, id).await {
         Ok(found) => found,
         Err(WorkloadError::NotFound) => return failure(ErrorCode::NotFound),
@@ -128,8 +128,8 @@ pub(super) async fn build_log(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::Deployment(id));
     let Some(offset) = offset(uri.query()) else {
         return failure(ErrorCode::BadRequest);
     };

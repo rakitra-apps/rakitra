@@ -20,7 +20,7 @@ use serde::Serialize;
 use tracing::error;
 
 use super::{App, answer, failure, has_type};
-use crate::access::{Authorized, Peer, ops};
+use crate::access::{Authorized, Peer, Resource, ops};
 use crate::deploy::upload::{UPLOAD_LEASE, UploadError};
 use crate::deployments::{self, DeployError};
 use crate::server::Leases;
@@ -75,8 +75,8 @@ pub(super) async fn deployments(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::App(id));
     let Some(page) = page(uri.query()) else {
         return failure(ErrorCode::BadRequest);
     };
@@ -96,8 +96,8 @@ pub(super) async fn create(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(request.uri());
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     if has_type(request.headers(), GZIP) {
         return upload(&app, permit, id, request).await;
     }
@@ -172,8 +172,8 @@ pub(super) async fn deployment(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::Deployment(id));
     let found = deployments::deployment(&app.database, permit, id).await;
     respond(StatusCode::OK, found.map(|found| deployment_info(&found)))
 }
@@ -187,8 +187,8 @@ pub(super) async fn releases(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::App(id));
     let found = deployments::releases(&app.database, permit, id).await;
     respond(
         StatusCode::OK,

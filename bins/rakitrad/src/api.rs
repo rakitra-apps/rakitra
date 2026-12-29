@@ -28,6 +28,31 @@ macro_rules! permit {
     };
 }
 
+/// As [`permit!`], for the operation `$op` on `$resource`, which a member
+/// may hold by a grant.
+macro_rules! permit_on {
+    ($caller:expr, $app:expr, $op:ty, $resource:expr) => {
+        match $caller
+            .authorize_on::<$op>(&$app.database, $resource, $app.now())
+            .await
+        {
+            Ok(permit) => permit,
+            Err(why) => return $crate::api::denied(why),
+        }
+    };
+}
+
+/// A permit to list and what to narrow the listing to, or, returned from
+/// the handler, the answer denying it.
+macro_rules! permit_listing {
+    ($caller:expr, $app:expr) => {
+        match $caller.authorize_listing(&$app.database, $app.now()).await {
+            Ok(found) => found,
+            Err(why) => return $crate::api::denied(why),
+        }
+    };
+}
+
 /// The id in `$uri`, or, returned from the handler, `404` when it names
 /// nothing.
 macro_rules! id {
@@ -858,6 +883,8 @@ fn denied(denied: Denied) -> Response {
         Denied::SignInRequired => ErrorCode::Unauthorized,
         Denied::ReauthRequired => ErrorCode::ReauthRequired,
         Denied::Forbidden => ErrorCode::Forbidden,
+        Denied::NotFound => ErrorCode::NotFound,
+        Denied::Failed => ErrorCode::Internal,
     })
 }
 

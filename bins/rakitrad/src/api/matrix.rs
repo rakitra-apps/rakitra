@@ -7,18 +7,26 @@
 //! but 401 and 403, otherwise the error code. Ids in paths are fresh, so a
 //! caller who gets through usually meets a 404 or, with a body of `{}`, a
 //! 400; that is still `ok` here, since the matrix is about who may ask.
+//!
+//! The member columns (ADR 0058) need real ids: each of their cells gets a
+//! project of its own with what the path names in it. A member whose grant
+//! is elsewhere must be answered `not_found`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use axum::extract::Request;
 use rakitra_api::{ErrorBody, SESSION_COOKIE, openapi};
 use rakitra_auth::SessionToken;
-use rakitra_core::SessionId;
+use rakitra_core::{AppRuntime, SessionId};
 use rakitra_crypto::{KeyId, Keyring, MasterKey};
-use rakitra_db::{Actor, NewSession, Role, SignInProof, User, UserAgent};
+use rakitra_db::{
+    Actor, DeploymentKind, GrantRole, NewApp, NewSession, Role, Scope, ServerRole, SignInProof,
+    User, UserAgent,
+};
 use secrecy::ExposeSecret;
 
 use super::{App, router};
@@ -40,7 +48,7 @@ const NOW: i64 = 1_796_947_200_000;
 const AS_ROOT: &str = "x-test-as-root";
 
 /// The kinds of caller, in the table's column order.
-const CALLERS: [Caller; 8] = [
+const CALLERS: [Caller; 12] = [
     Caller::Nobody,
     Caller::Expired,
     Caller::Revoked,
@@ -49,6 +57,10 @@ const CALLERS: [Caller; 8] = [
     Caller::OutsideSudo,
     Caller::Cookie,
     Caller::CookieWithoutCsrf,
+    Caller::Member(Member::Viewer),
+    Caller::Member(Member::Developer),
+    Caller::Member(Member::Admin),
+    Caller::Member(Member::Elsewhere),
 ];
 
 /// Who sends a request.
@@ -70,6 +82,29 @@ enum Caller {
     Cookie,
     /// An owner's session cookie without its CSRF token, in sudo mode.
     CookieWithoutCsrf,
+    /// A member's bearer token, in sudo mode.
+    Member(Member),
+}
+
+/// The members, by the grant they hold where the request goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Member {
+    Viewer,
+    Developer,
+    Admin,
+    /// `admin`, on another project only.
+    Elsewhere,
+}
+
+impl Member {
+    const fn username(self) -> &'static str {
+        match self {
+            Self::Viewer => "vera",
+            Self::Developer => "dani",
+            Self::Admin => "adi",
+            Self::Elsewhere => "elle",
+        }
+    }
 }
 
 impl Caller {
@@ -84,6 +119,10 @@ impl Caller {
             Self::OutsideSudo => "bearer tanpa sudo",
             Self::Cookie => "cookie",
             Self::CookieWithoutCsrf => "cookie tanpa CSRF",
+            Self::Member(Member::Viewer) => "viewer",
+            Self::Member(Member::Developer) => "developer",
+            Self::Member(Member::Admin) => "admin",
+            Self::Member(Member::Elsewhere) => "other project",
         }
     }
 }
@@ -153,6 +192,8 @@ fn documented() -> BTreeSet<Operation> {
 struct Server {
     running: Running,
     user: User,
+    members: Vec<(Member, User)>,
+    server: rakitra_core::ServerId,
 }
 
 /// rakitrad serving with the owner `ops`, where a request carrying
@@ -182,17 +223,123 @@ async fn serving() -> Server {
         .create_user(&actor, &"ops".parse().unwrap(), Role::Owner, &hash())
         .await
         .unwrap();
-    Server { running, user }
+    let mut members = Vec::new();
+    for member in [
+        Member::Viewer,
+        Member::Developer,
+        Member::Admin,
+        Member::Elsewhere,
+    ] {
+        let name = member.username().parse().unwrap();
+        let created = running
+            .database
+            .create_user(&actor, &name, Role::Member, &hash())
+            .await
+            .unwrap();
+        members.push((member, created));
+    }
+    let server = running
+        .database
+        .add_server(&actor, &"main".parse().unwrap(), ServerRole::Main)
+        .await
+        .unwrap()
+        .id;
+    Server {
+        running,
+        user,
+        members,
+        server,
+    }
+}
+
+/// A new project holding what `path` names, the grant of `member` on it (or
+/// on another project), and `path` with its id in place.
+async fn scoped(server: &Server, member: Member, path: &str) -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let db = &server.running.database;
+    let actor = Actor::new("ops", "socket").unwrap();
+    let project = db
+        .create_project(&actor, &format!("p{n}").parse().unwrap())
+        .await
+        .unwrap()
+        .id;
+    let environment = db
+        .create_environment(&actor, project, &"prod".parse().unwrap())
+        .await
+        .unwrap()
+        .id;
+    let new = NewApp {
+        environment_id: environment,
+        server_id: server.server,
+        name: format!("a{n}").parse().unwrap(),
+        memory: None,
+        cpu: None,
+        runtime: AppRuntime::Native,
+    };
+    let app = db.create_app(&actor, &new).await.unwrap().id;
+    let id = if path.starts_with("/v1/projects/") {
+        project.to_string()
+    } else if path.starts_with("/v1/environments/") {
+        environment.to_string()
+    } else if path.starts_with("/v1/apps/") {
+        app.to_string()
+    } else if path.starts_with("/v1/domains/") {
+        let host = format!("a{n}.example.com").parse().unwrap();
+        db.add_domain(&actor, app, &host)
+            .await
+            .unwrap()
+            .id
+            .to_string()
+    } else if path.starts_with("/v1/deployments/") {
+        db.queue_deployment(&actor, app, DeploymentKind::Git, None)
+            .await
+            .unwrap()
+            .id
+            .to_string()
+    } else {
+        SessionId::generate().to_string()
+    };
+
+    let granted = if member == Member::Elsewhere {
+        db.create_project(&actor, &format!("q{n}").parse().unwrap())
+            .await
+            .unwrap()
+            .id
+    } else {
+        project
+    };
+    let role = match member {
+        Member::Viewer => GrantRole::Viewer,
+        Member::Developer => GrantRole::Developer,
+        Member::Admin | Member::Elsewhere => GrantRole::Admin,
+    };
+    db.set_grant(
+        &actor,
+        server.user_of(member).id,
+        Scope::Project(granted),
+        role,
+    )
+    .await
+    .unwrap();
+    path.replace("{id}", &id)
+}
+
+impl Server {
+    fn user_of(&self, member: Member) -> &User {
+        &self.members.iter().find(|(m, _)| *m == member).unwrap().1
+    }
 }
 
 /// A new session of `ops` from `at` until `until`, in sudo mode or not;
 /// its token and id.
 async fn session(
     server: &Server,
+    user: &User,
     (at, until): (i64, i64),
     sudo: bool,
 ) -> (SessionToken, SessionId) {
-    let (running, user) = (&server.running, &server.user);
+    let running = &server.running;
     let token = SessionToken::generate().unwrap();
     let new = NewSession {
         token: token.hash(),
@@ -202,7 +349,7 @@ async fn session(
         sudo_until_unix_ms: sudo.then_some(at.saturating_add(SUDO_WINDOW_MS)),
         user_agent: UserAgent::lossy("matrix"),
     };
-    let actor = Actor::new("ops", "socket").unwrap();
+    let actor = Actor::new(user.username.as_str(), "socket").unwrap();
     let opened = running
         .database
         .sign_in_with(&actor, user.id, &hash(), SignInProof::Password, new)
@@ -227,11 +374,12 @@ async fn headers(server: &Server, caller: Caller) -> Vec<(String, String)> {
             // Two minutes old and last used then, but its absolute timeout
             // ends now: only that turns it away, not the idle one.
             let at = NOW - 2 * MINUTE_MS;
-            let (token, _) = session(server, (at, NOW), false).await;
+            let (token, _) = session(server, &server.user, (at, NOW), false).await;
             vec![bearer(&token)]
         }
         Caller::Revoked => {
-            let (token, _) = session(server, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), true).await;
+            let (token, _) =
+                session(server, &server.user, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), true).await;
             let actor = Actor::new("ops", "socket").unwrap();
             server
                 .running
@@ -242,17 +390,23 @@ async fn headers(server: &Server, caller: Caller) -> Vec<(String, String)> {
             vec![bearer(&token)]
         }
         Caller::Bearer => vec![bearer(
-            &session(server, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), true)
+            &session(server, &server.user, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), true)
                 .await
                 .0,
         )],
         Caller::OutsideSudo => vec![bearer(
-            &session(server, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), false)
-                .await
-                .0,
+            &session(
+                server,
+                &server.user,
+                (NOW, NOW + ABSOLUTE_TIMEOUT_MS),
+                false,
+            )
+            .await
+            .0,
         )],
         Caller::Cookie | Caller::CookieWithoutCsrf => {
-            let (token, _) = session(server, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), true).await;
+            let (token, _) =
+                session(server, &server.user, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), true).await;
             let mut sent = vec![(
                 "Cookie".to_owned(),
                 format!("{SESSION_COOKIE}={}", token.to_text().expose_secret()),
@@ -265,6 +419,16 @@ async fn headers(server: &Server, caller: Caller) -> Vec<(String, String)> {
             }
             sent
         }
+        Caller::Member(member) => vec![bearer(
+            &session(
+                server,
+                server.user_of(member),
+                (NOW, NOW + ABSOLUTE_TIMEOUT_MS),
+                true,
+            )
+            .await
+            .0,
+        )],
     }
 }
 
@@ -288,8 +452,11 @@ async fn send(server: &Server, method: &str, target: &str, headers: &[(String, S
 /// What `caller` gets for `operation`: `ok`, the code of a 401 or 403, or
 /// the bare status of a 405 or a 5xx, which no cell may hold.
 async fn outcome(server: &Server, (method, path): &Operation, caller: Caller) -> String {
-    let target = path
-        .replace("{id}", &SessionId::generate().to_string())
+    let target = match caller {
+        Caller::Member(member) => scoped(server, member, path).await,
+        _ => path.replace("{id}", &SessionId::generate().to_string()),
+    };
+    let target = target
         .replace("{name}", "TOKEN")
         .replace("{engine}", "docker")
         .replace("{host}", "registry.example.com");
@@ -303,6 +470,11 @@ async fn outcome(server: &Server, (method, path): &Operation, caller: Caller) ->
         // The helper is not running in this fixture: the host routes that
         // ask it answer that the service is unavailable.
         503 => "unavailable".to_owned(),
+        // With a grant on the resource, a 404 is about a part of it that
+        // was never set up.
+        404 if caller == Caller::Member(Member::Elsewhere) && path.contains("{id}") => {
+            "not_found".to_owned()
+        }
         405 | 500.. => answer.status.to_string(),
         _ => "ok".to_owned(),
     }
@@ -365,6 +537,7 @@ fn the_table_has_one_row_per_operation_and_only_known_cells() {
         "csrf_failed",
         "reauth_required",
         "forbidden",
+        "not_found",
         "unavailable",
     ];
     let rows = rows().len();
