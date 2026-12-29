@@ -5,7 +5,7 @@ The detailed steps for [Phase 3 of the roadmap](../10-roadmap.md#phase-3-full-au
 ## M1 · Full authentication
 
 - [ ] **1.1** 🔄 🔒 📝 RBAC ([ADR 0058](../adr/0058-rbac.md)): the roles `owner`, `admin`, `developer` and `viewer`, scoped per project or environment, through the existing check points ([authorization](../04-security.md#authorization)). Includes the migration, member management in the CLI, and the new columns of the [authorization matrix](../api/authorization.md).
-  - [ ] **1.1a** 🔄 Migration (`users.role`, `grants`) and the types in `rakitra-db`.
+  - [x] **1.1a** ✅ Migration (`users.role`, `grants`) and the types in `rakitra-db`.
   - [ ] **1.1b** ⬜ 🔒 Scoped permits in `rakitrad::access`, every service, and the authorization matrix.
   - [ ] **1.1c** ⬜ 🔒 API for grants, `rakitra member`, and the documents.
 - [ ] **1.2** ⬜ 🔒 📝 API tokens: scoped per project, read or write, with an expiry, stored as hashes. API and CLI.

@@ -40,12 +40,15 @@ const REKEY_BATCH: i64 = 100;
 /// installation has.
 const MAX_REKEY_BATCHES: usize = 1_000;
 
-/// What a user may do. Only the owner until roles come (phase 2).
+/// What a user may do on the whole server (ADR 0058).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Role {
     /// Everything.
     Owner,
+    /// Only what their grants say, inside the projects and environments
+    /// they name.
+    Member,
 }
 
 impl Role {
@@ -53,6 +56,7 @@ impl Role {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Owner => "owner",
+            Self::Member => "member",
         }
     }
 }
@@ -129,6 +133,7 @@ type UserRow = (String, String, String, i64);
 pub(crate) fn user((id, username, role, created): UserRow) -> Result<User, DbError> {
     let role = match role.as_str() {
         "owner" => Role::Owner,
+        "member" => Role::Member,
         _ => return Err(DbError::Corrupt { what: "user role" }),
     };
     Ok(User {

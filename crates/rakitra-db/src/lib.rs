@@ -82,6 +82,10 @@ mod git_tests;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod git_token_tests;
+mod grants;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod grants_tests;
 mod host;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -147,6 +151,7 @@ pub use dns_providers::{
 pub use env::{EnvVar, MAX_ENV_BYTES_PER_APP, MAX_ENV_VARS_PER_APP, Rekeyed, env_bytes};
 pub use error::DbError;
 pub use git::{GitAuth, GitSource};
+pub use grants::{Grant, GrantRole, Scope};
 pub use migrate::SCHEMA_VERSION;
 pub use model::{
     Actor, AuditEvent, MAX_AUDIT_TEXT_LEN, MAX_SETTING_KEY_LEN, MAX_SETTING_VALUE_LEN,

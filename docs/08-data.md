@@ -122,7 +122,8 @@ Env var values are sealed by `rakitra-crypto` ([ADR 0008](adr/0008-secret-encryp
 | Table | Columns | Rules |
 |---|---|---|
 | `users` | `id`, `username` | UUIDv7. Username follows the name rules, 1 to 32 characters, unique. |
-| `users` | `role` | Only `owner` in the MVP. Other roles arrive in Phase 3. |
+| `users` | `role` | `owner` or `member`. What a member may do is in `grants` (migration 0032, [ADR 0058](adr/0058-rbac.md)). |
+| `grants` | `user_id`, `project_id`, `environment_id`, `role`, `created_at` | `role` is `viewer`, `developer` or `admin`; `environment_id` is NULL for the whole project. One grant per user and scope. Rows go with their user, project or environment. |
 | `credentials` | `user_id`, `kind`, `slot` | Primary key. `kind` is `password`, `totp` or `recovery`. Slot 0 for password and TOTP, 0 to 9 for recovery codes. |
 | `credentials` | `value` | Password: version 1 hash, exactly 49 bytes. TOTP: sealed secret format version 1, exactly 65 bytes. Recovery: SHA-256, 32 bytes. |
 | `credentials` | `key_id` | TOTP only, equal to the key id in the sealed header, as for `env_vars`. |

@@ -964,9 +964,41 @@ pub(crate) const DELETE_APP_RELEASE_ARGS: &str = "DELETE FROM release_args \
 
 pub(crate) const DELETE_APP_RELEASES: &str = "DELETE FROM releases WHERE app_id = ?1";
 
+// Grants (migration 0032, ADR 0058).
+
+pub(crate) const INSERT_GRANT: &str = "INSERT INTO grants \
+     (user_id, project_id, environment_id, role, created_at) VALUES (?1, ?2, ?3, ?4, ?5)";
+
+pub(crate) const DELETE_GRANT: &str =
+    "DELETE FROM grants WHERE user_id = ?1 AND project_id = ?2 AND environment_id IS ?3";
+
+pub(crate) const GRANTS_OF_USER: &str = "SELECT g.user_id, u.username, g.project_id, \
+     g.environment_id, g.role FROM grants AS g JOIN users AS u ON u.id = g.user_id \
+     WHERE g.user_id = ?1 ORDER BY g.project_id, g.environment_id";
+
+pub(crate) const GRANTS_OF_PROJECT: &str = "SELECT g.user_id, u.username, g.project_id, \
+     g.environment_id, g.role FROM grants AS g JOIN users AS u ON u.id = g.user_id \
+     WHERE g.project_id = ?1 ORDER BY u.username, g.environment_id";
+
+pub(crate) const GRANTS_OF_ENVIRONMENT: &str = "SELECT g.user_id, u.username, g.project_id, \
+     g.environment_id, g.role FROM grants AS g JOIN users AS u ON u.id = g.user_id \
+     WHERE g.environment_id = ?1 ORDER BY u.username";
+
+// The roles user ?1 holds on project ?2 as a whole.
+pub(crate) const PROJECT_ROLES: &str = "SELECT role FROM grants \
+     WHERE user_id = ?1 AND project_id = ?2 AND environment_id IS NULL";
+
+// The roles user ?1 holds in environment ?2: its own and its project's.
+pub(crate) const ENVIRONMENT_ROLES: &str = "SELECT g.role FROM environments AS e \
+     JOIN grants AS g ON g.project_id = e.project_id \
+     WHERE g.user_id = ?1 AND e.id = ?2 \
+     AND (g.environment_id IS NULL OR g.environment_id = e.id)";
+
 /// The statements the writer runs.
 #[cfg(test)]
 pub(crate) const WRITES: &[&str] = &[
+    INSERT_GRANT,
+    DELETE_GRANT,
     SET_SETTING,
     DELETE_SETTING,
     PANEL_DOMAIN_COUNT,
@@ -1152,6 +1184,11 @@ pub(crate) const WRITES: &[&str] = &[
 /// The statements the readers run.
 #[cfg(test)]
 pub(crate) const READS: &[&str] = &[
+    GRANTS_OF_USER,
+    GRANTS_OF_PROJECT,
+    GRANTS_OF_ENVIRONMENT,
+    PROJECT_ROLES,
+    ENVIRONMENT_ROLES,
     GET_SETTING,
     AUDIT_AFTER,
     SCHEMA_VERSION,

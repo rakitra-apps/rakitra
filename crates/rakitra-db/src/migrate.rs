@@ -21,7 +21,7 @@ pub(crate) struct Migration {
 
 /// The schema version of a database migrated by this build: the version of
 /// the last migration embedded in it (a test keeps the two equal).
-pub const SCHEMA_VERSION: u32 = 31;
+pub const SCHEMA_VERSION: u32 = 32;
 
 /// Every migration, in order. A released one never changes.
 pub(crate) const MIGRATIONS: &[Migration] = &[
@@ -149,6 +149,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 31,
         sql: include_str!("../migrations/0031_server_container_items.sql"),
     },
+    Migration {
+        version: 32,
+        sql: include_str!("../migrations/0032_roles.sql"),
+    },
 ];
 
 /// The migrations that rebuild a table other tables point at. SQLite cannot
@@ -156,7 +160,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
 /// documentation does with foreign keys off: dropping the old table would
 /// otherwise delete (`ON DELETE CASCADE`) or refuse. The runner switches
 /// them off outside the transaction, and checks every key before it commits.
-const REBUILDS: &[i64] = &[20, 26];
+const REBUILDS: &[i64] = &[20, 26, 32];
 
 /// The schema version a database has when every migration in `list` ran.
 pub(crate) fn latest(list: &[Migration]) -> i64 {
