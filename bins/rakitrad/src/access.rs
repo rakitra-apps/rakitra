@@ -409,7 +409,10 @@ impl Caller {
         // however its session or token was made (ADR 0022).
         if let Some(user) = user
             && peer.on_panel_socket()
-            && !database.has_totp(user).await.map_err(AuthError::Database)?
+            && !database
+                .has_second_factor(user)
+                .await
+                .map_err(AuthError::Database)?
         {
             return Err(AuthError::Invalid);
         }
@@ -475,7 +478,12 @@ impl Caller {
         // closed or the account lost its second factor.
         if self.on_panel {
             let public = panel::mode(database).await.map_err(AuthError::Database)? == Mode::Public;
-            if !public || !database.has_totp(user).await.map_err(AuthError::Database)? {
+            if !public
+                || !database
+                    .has_second_factor(user)
+                    .await
+                    .map_err(AuthError::Database)?
+            {
                 return Err(AuthError::Invalid);
             }
         }

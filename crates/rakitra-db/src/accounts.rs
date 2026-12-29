@@ -15,7 +15,7 @@
 use rakitra_auth::{
     PASSWORD_HASH_LEN, PasswordHash, RECOVERY_CODE_COUNT, RecoveryHash, TotpSecret,
 };
-use rakitra_core::{AuditEventId, SessionId, UserId, Username};
+use rakitra_core::{AuditEventId, PasskeyId, SessionId, UserId, Username};
 use rakitra_crypto::{KeyId, Keyring};
 use rusqlite::params;
 use secrecy::ExposeSecret;
@@ -23,6 +23,7 @@ use secrecy::ExposeSecret;
 use crate::database::now_unix_ms;
 use crate::env::Rekeyed;
 use crate::model::Actor;
+use crate::passkeys;
 use crate::repository::{change, find, one, refuse_if, rows};
 use crate::sessions::{
     Keep, NewSession, Reauthentication, Session, UserAgent, find_session, open_session,
@@ -99,8 +100,14 @@ impl Totp {
 /// TOTP step, or a recovery code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInProof {
-    /// The account has no TOTP: the password is enough.
+    /// The account has no second factor: the password is enough.
     Password,
+    /// A passkey of the user's whose signature verified, with or without a
+    /// password.
+    Passkey {
+        /// The stored passkey.
+        id: PasskeyId,
+    },
     /// A TOTP step, taken from the secret read with `serial`.
     TotpStep {
         /// The secret's serial, from [`Totp::serial`].
@@ -181,7 +188,9 @@ fn stored_as(step: u64) -> Result<i64, DbError> {
 
 /// Recovery code hashes as stored, refused unless every one differs: one
 /// code in two slots could be spent twice.
-fn distinct(hashes: &[RecoveryHash; RECOVERY_CODE_COUNT]) -> Result<Vec<[u8; 32]>, DbError> {
+pub(crate) fn distinct(
+    hashes: &[RecoveryHash; RECOVERY_CODE_COUNT],
+) -> Result<Vec<[u8; 32]>, DbError> {
     let hashes: Vec<[u8; 32]> = hashes.iter().map(|hash| *hash.as_bytes()).collect();
     let mut sorted = hashes.clone();
     sorted.sort_unstable();
@@ -197,7 +206,7 @@ fn distinct(hashes: &[RecoveryHash; RECOVERY_CODE_COUNT]) -> Result<Vec<[u8; 32]
 }
 
 /// Replaces user `key`'s recovery codes with `hashes`, inside `tx`.
-fn replace_recovery(
+pub(crate) fn replace_recovery(
     tx: &rusqlite::Connection,
     key: &str,
     hashes: &[[u8; 32]],
@@ -210,24 +219,33 @@ fn replace_recovery(
     Ok(())
 }
 
+/// Refuses unless `keep` is a session of user `key` in sudo mode.
+pub(crate) fn check_sudo(tx: &rusqlite::Connection, key: &str, keep: &Keep) -> Result<(), DbError> {
+    let now = (keep.clock)();
+    let held = rows(
+        tx,
+        sql::SUDO_SESSION,
+        params![keep.session.to_string(), key, now],
+        |(held,): (bool,)| Ok(held),
+    )?;
+    if held != [true] {
+        return Err(DbError::SudoEnded);
+    }
+    Ok(())
+}
+
 /// Revokes every session of user `key` but `keep`, inside `tx`: a stolen
 /// session does not outlive the credential it was opened with. A `keep`
 /// that is not the user's session in sudo mode refuses the change.
-fn revoke_others(tx: &rusqlite::Connection, key: &str, keep: Option<Keep>) -> Result<(), DbError> {
+pub(crate) fn revoke_others(
+    tx: &rusqlite::Connection,
+    key: &str,
+    keep: Option<Keep>,
+) -> Result<(), DbError> {
     let kept = match keep {
         Some(keep) => {
-            let session = keep.session.to_string();
-            let now = (keep.clock)();
-            let held = rows(
-                tx,
-                sql::SUDO_SESSION,
-                params![session, key, now],
-                |(held,): (bool,)| Ok(held),
-            )?;
-            if held != [true] {
-                return Err(DbError::SudoEnded);
-            }
-            Some(session)
+            check_sudo(tx, key, &keep)?;
+            Some(keep.session.to_string())
         }
         None => None,
     };
@@ -237,7 +255,7 @@ fn revoke_others(tx: &rusqlite::Connection, key: &str, keep: Option<Keep>) -> Re
 }
 
 /// Appends one audit event inside `tx`.
-fn audit(
+pub(crate) fn audit(
     tx: &rusqlite::Connection,
     actor: &Actor,
     action: &str,
@@ -252,38 +270,47 @@ fn audit(
 
 /// Takes `proof` for `user` inside `tx`: whether it still holds, and
 /// `password`, the hash the typed password was checked against, is still
-/// the stored one. A recovery code is spent (`user.recovery.use`) and a
+/// the stored one. Only a passkey signs in without a password. A recovery code is spent (`user.recovery.use`) and a
 /// TOTP step taken only here, by a compare-and-set.
 fn take_proof(
     tx: &rusqlite::Connection,
     actor: &Actor,
     user: &User,
-    password: &PasswordHash,
+    password: Option<&PasswordHash>,
     proof: SignInProof,
     now: i64,
 ) -> Result<bool, DbError> {
     let key = user.id.to_string();
     // The password may have been set again while it was checked: the change
     // revoked every other session, and this one must not slip in after it.
-    let current = one(
-        tx,
-        sql::PASSWORD_IS,
-        params![key, password.as_bytes()],
-        |(current,): (bool,)| Ok(current),
-    )?;
-    if current != Some(true) {
-        return Ok(false);
+    match password {
+        Some(password) => {
+            let current = one(
+                tx,
+                sql::PASSWORD_IS,
+                params![key, password.as_bytes()],
+                |(current,): (bool,)| Ok(current),
+            )?;
+            if current != Some(true) {
+                return Ok(false);
+            }
+        }
+        None if matches!(proof, SignInProof::Passkey { .. }) => {}
+        None => return Ok(false),
     }
     Ok(match proof {
-        // TOTP may have been turned on while the password was checked:
-        // then the password alone no longer signs in.
-        SignInProof::Password => one(
-            tx,
-            sql::CREDENTIAL,
-            params![key, "totp"],
-            |(_, _, _): (Vec<u8>, Option<i64>, Option<i64>)| Ok(()),
-        )?
-        .is_none(),
+        // A second factor may have been added while the password was
+        // checked: then the password alone no longer signs in.
+        SignInProof::Password => !passkeys::second_factor(tx, &key)?,
+        // Removed while its signature was checked, it no longer signs in.
+        SignInProof::Passkey { id } => {
+            rows(
+                tx,
+                sql::PASSKEY_OWNED,
+                params![id.to_string(), key],
+                |(owned,): (bool,)| Ok(owned),
+            )? == [true]
+        }
         SignInProof::TotpStep { serial, step } => match i64::try_from(step) {
             Ok(step) => tx.execute(sql::USE_TOTP_STEP, params![key, step, serial])? == 1,
             Err(_) => false,
@@ -530,7 +557,35 @@ impl Database {
         proof: SignInProof,
         session: NewSession,
     ) -> Result<Option<Session>, DbError> {
-        let (actor, password) = (actor.clone(), password.clone());
+        self.open_proven(actor, id, Some(password.clone()), proof, session)
+            .await
+    }
+
+    /// Signs in with `passkey` alone, as [`Self::sign_in_with`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::sign_in_with`].
+    pub async fn sign_in_with_passkey(
+        &self,
+        actor: &Actor,
+        id: UserId,
+        passkey: PasskeyId,
+        session: NewSession,
+    ) -> Result<Option<Session>, DbError> {
+        let proof = SignInProof::Passkey { id: passkey };
+        self.open_proven(actor, id, None, proof, session).await
+    }
+
+    async fn open_proven(
+        &self,
+        actor: &Actor,
+        id: UserId,
+        password: Option<PasswordHash>,
+        proof: SignInProof,
+        session: NewSession,
+    ) -> Result<Option<Session>, DbError> {
+        let actor = actor.clone();
         self.write(move |conn| {
             let tx = conn.transaction()?;
             // The audit log keeps the database's clock, like every other
@@ -539,7 +594,7 @@ impl Database {
             let Some(user) = one(&tx, sql::USER, [id.to_string()], user)? else {
                 return Ok(None);
             };
-            if !take_proof(&tx, &actor, &user, &password, proof, now)? {
+            if !take_proof(&tx, &actor, &user, password.as_ref(), proof, now)? {
                 return Ok(None);
             }
             audit(&tx, &actor, "user.sign_in", &user_target(&user), now)?;
@@ -574,6 +629,32 @@ impl Database {
         proof: SignInProof,
         to: Reauthentication,
     ) -> Result<Option<Session>, DbError> {
+        self.raise(actor, Some(password.clone()), proof, to).await
+    }
+
+    /// Re-authenticates a session with `passkey` alone, as
+    /// [`Self::reauth_with`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::reauth_with`].
+    pub async fn reauth_with_passkey(
+        &self,
+        actor: &Actor,
+        passkey: PasskeyId,
+        to: Reauthentication,
+    ) -> Result<Option<Session>, DbError> {
+        let proof = SignInProof::Passkey { id: passkey };
+        self.raise(actor, None, proof, to).await
+    }
+
+    async fn raise(
+        &self,
+        actor: &Actor,
+        password: Option<PasswordHash>,
+        proof: SignInProof,
+        to: Reauthentication,
+    ) -> Result<Option<Session>, DbError> {
         let Reauthentication {
             user,
             session,
@@ -587,7 +668,7 @@ impl Database {
                 rule: "must end after now",
             });
         }
-        let (actor, password) = (actor.clone(), password.clone());
+        let actor = actor.clone();
         self.write(move |conn| {
             let tx = conn.transaction()?;
             let found = find_session(&tx, session, time)?;
@@ -607,7 +688,7 @@ impl Database {
             // The audit log keeps the database's clock; the session, the
             // caller's.
             let at = now_unix_ms();
-            if !take_proof(&tx, &actor, &found.user, &password, proof, at)? {
+            if !take_proof(&tx, &actor, &found.user, password.as_ref(), proof, at)? {
                 return Ok(None);
             }
             audit(&tx, &actor, "user.reauth", &user_target(&found.user), at)?;
@@ -687,6 +768,11 @@ impl Database {
                 let user = find_user(tx, id)?;
                 let row = params![id.to_string(), "password", hash, None::<i64>, now];
                 tx.execute(sql::SET_CREDENTIAL, row)?;
+                // Set by someone else: a passkey signs in without the
+                // password, so it goes too.
+                if keep.is_none() {
+                    tx.execute(sql::DELETE_PASSKEYS_OF, [id.to_string()])?;
+                }
                 revoke_others(tx, &id.to_string(), keep)?;
                 Ok(((), user_target(&user)))
             })
@@ -822,6 +908,7 @@ impl Database {
                 let key = id.to_string();
                 tx.execute(sql::DELETE_KIND, params![key, "totp"])?;
                 tx.execute(sql::DELETE_KIND, params![key, "recovery"])?;
+                tx.execute(sql::DELETE_PASSKEYS_OF, [&key])?;
                 revoke_others(tx, &key, None)?;
                 Ok(((), user_target(&user)))
             })
@@ -939,16 +1026,16 @@ impl Database {
         self.store_recovery(actor, id, hashes, keep, false).await
     }
 
-    /// Replaces the recovery codes of a user with TOTP from `keep`, one of
+    /// Replaces the recovery codes of a user with a second factor from `keep`, one of
     /// their sessions, as [`Database::set_recovery_codes`] does. Recovery
-    /// codes stand in for TOTP codes, so a user without TOTP gets none; the
-    /// check is in the same transaction, so TOTP turned off meanwhile
+    /// codes stand in for a second factor, so a user without one gets none; the
+    /// check is in the same transaction, so a factor removed meanwhile
     /// leaves no codes behind.
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown user or one without TOTP, and
-    /// those of [`Database::set_recovery_codes`].
+    /// [`DbError::NotFound`] for an unknown user or one without a second
+    /// factor, and those of [`Database::set_recovery_codes`].
     pub async fn renew_recovery_codes(
         &self,
         actor: &Actor,
@@ -960,15 +1047,15 @@ impl Database {
             .await
     }
 
-    /// Stores `hashes` as a user's recovery codes, if they have TOTP when
-    /// `with_totp`.
+    /// Stores `hashes` as a user's recovery codes, if they have a factor when
+    /// `with_factor`.
     async fn store_recovery(
         &self,
         actor: &Actor,
         id: UserId,
         hashes: &[RecoveryHash; RECOVERY_CODE_COUNT],
         keep: Option<Keep>,
-        with_totp: bool,
+        with_factor: bool,
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         let hashes = distinct(hashes)?;
@@ -977,11 +1064,9 @@ impl Database {
                 let user = find_user(tx, id)?;
                 let key = id.to_string();
                 revoke_others(tx, &key, keep)?;
-                if with_totp
-                    && rows(tx, sql::HAS_TOTP, [&key], |(has,): (bool,)| Ok(has))? != [true]
-                {
+                if with_factor && !passkeys::second_factor(tx, &key)? {
                     return Err(DbError::NotFound {
-                        what: "TOTP secret",
+                        what: "second factor",
                     });
                 }
                 replace_recovery(tx, &key, &hashes, now)?;

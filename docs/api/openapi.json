@@ -10,6 +10,282 @@
     "version": "1"
   },
   "paths": {
+    "/v1/account/passkeys": {
+      "get": {
+        "summary": "The caller's own passkeys",
+        "operationId": "own_passkeys",
+        "responses": {
+          "200": {
+            "description": "The passkeys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Passkeys"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Registers a passkey, in sudo mode",
+        "operationId": "register_passkey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPasskeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The passkey",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedPasskey"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "conflict: the name or passkey is taken, or too many",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "code_rejected: the answer did not verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/account/passkeys/challenge": {
+      "post": {
+        "summary": "A challenge to register a passkey with, in sudo mode",
+        "operationId": "passkey_registration_challenge",
+        "responses": {
+          "200": {
+            "description": "The challenge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyChallenge"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "conflict: the panel has no domain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/account/passkeys/{id}": {
+      "delete": {
+        "summary": "Removes one of the caller's own passkeys, in sudo mode",
+        "operationId": "delete_passkey",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The passkey's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such passkey of the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/account/password": {
       "put": {
         "summary": "Sets the caller's own password; every other session of theirs is revoked",
@@ -135,7 +411,7 @@
             }
           },
           "409": {
-            "description": "The caller has no TOTP",
+            "description": "The caller has no second factor",
             "content": {
               "application/json": {
                 "schema": {
@@ -11374,6 +11650,110 @@
         ]
       }
     },
+    "/v1/session/passkey": {
+      "post": {
+        "summary": "Signs in with a passkey and opens a session, in sudo mode",
+        "operationId": "sign_in_with_passkey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeySignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With the cookie transport: the session cookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "sign_in_failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/session/passkey-challenge": {
+      "post": {
+        "summary": "A challenge to sign in or re-authenticate with a passkey",
+        "operationId": "passkey_challenge",
+        "responses": {
+          "200": {
+            "description": "The challenge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyChallenge"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "conflict: the panel has no domain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/session/reauth": {
       "post": {
         "summary": "Proves the password again: the session goes on under a new token, in sudo mode for 10 minutes, and the old token stops working",
@@ -11439,6 +11819,90 @@
           },
           "429": {
             "description": "Too many tries; see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/session/reauth/passkey": {
+      "post": {
+        "summary": "Re-authenticates the request's session with a passkey",
+        "operationId": "reauth_with_passkey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyAssertion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Re-authenticated",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With the cookie transport: the session cookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or sign_in_failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The CSRF token is missing or wrong",
             "content": {
               "application/json": {
                 "schema": {
@@ -12765,6 +13229,27 @@
           "token": {
             "$ref": "#/components/schemas/Secret",
             "description": "The token, to send as `Authorization: Bearer`. Shown this once."
+          }
+        }
+      },
+      "CreatedPasskey": {
+        "type": "object",
+        "description": "A passkey just registered.",
+        "required": [
+          "passkey",
+          "recovery_codes"
+        ],
+        "properties": {
+          "passkey": {
+            "$ref": "#/components/schemas/PasskeyInfo",
+            "description": "What was registered."
+          },
+          "recovery_codes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Secret"
+            },
+            "description": "New recovery codes, shown this once, when this passkey is the\naccount's first second factor; empty otherwise."
           }
         }
       },
@@ -14238,6 +14723,30 @@
         },
         "additionalProperties": false
       },
+      "NewPasskeyRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/account/passkeys`.",
+        "required": [
+          "name",
+          "ceremony",
+          "credential"
+        ],
+        "properties": {
+          "ceremony": {
+            "type": "string",
+            "description": "The challenge answered."
+          },
+          "credential": {
+            "type": "object",
+            "description": "The `WebAuthn` credential, as JSON."
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 63 lowercase letters, digits and single hyphens, unique among\nthe caller's passkeys."
+          }
+        },
+        "additionalProperties": false
+      },
       "NewPasswordRequest": {
         "type": "object",
         "description": "The body of `PUT /v1/account/password`.",
@@ -14577,6 +15086,121 @@
           }
         }
       },
+      "PasskeyAssertion": {
+        "type": "object",
+        "description": "An authenticator's answer to a sign-in challenge.",
+        "required": [
+          "ceremony",
+          "credential"
+        ],
+        "properties": {
+          "ceremony": {
+            "type": "string",
+            "description": "The challenge answered."
+          },
+          "credential": {
+            "type": "object",
+            "description": "The `WebAuthn` credential, as JSON."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasskeyChallenge": {
+        "type": "object",
+        "description": "A challenge for an authenticator to answer, once, within 5 minutes.",
+        "required": [
+          "ceremony",
+          "options"
+        ],
+        "properties": {
+          "ceremony": {
+            "type": "string",
+            "description": "Names the challenge in the answer."
+          },
+          "options": {
+            "type": "object",
+            "description": "The `WebAuthn` options, as JSON."
+          }
+        }
+      },
+      "PasskeyInfo": {
+        "type": "object",
+        "description": "One passkey.",
+        "required": [
+          "id",
+          "name",
+          "relying_party",
+          "created_at_unix_ms",
+          "last_used_at_unix_ms"
+        ],
+        "properties": {
+          "created_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was registered, in Unix milliseconds."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "last_used_at_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it last signed in, or `null` when never."
+          },
+          "name": {
+            "type": "string",
+            "description": "What its user calls it."
+          },
+          "relying_party": {
+            "type": "string",
+            "description": "The domain it works on."
+          }
+        }
+      },
+      "PasskeySignInRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/session/passkey`.",
+        "required": [
+          "ceremony",
+          "credential",
+          "transport"
+        ],
+        "properties": {
+          "ceremony": {
+            "type": "string",
+            "description": "The challenge answered."
+          },
+          "credential": {
+            "type": "object",
+            "description": "The `WebAuthn` credential, as JSON."
+          },
+          "transport": {
+            "$ref": "#/components/schemas/Transport",
+            "description": "How the client keeps the session."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Passkeys": {
+        "type": "object",
+        "description": "The answer of `GET /v1/account/passkeys`.",
+        "required": [
+          "passkeys"
+        ],
+        "properties": {
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PasskeyInfo"
+            },
+            "description": "The passkeys, by name."
+          }
+        }
+      },
       "ProgramPlace": {
         "type": "string",
         "description": "Where the program a release starts lives.",
@@ -14644,7 +15268,7 @@
               },
               {
                 "$ref": "#/components/schemas/SecondFactor",
-                "description": "For an account with TOTP, as when signing in."
+                "description": "For an account with a second factor, as when signing in."
               }
             ]
           }
@@ -14792,9 +15416,22 @@
                 "description": "One of the account's recovery codes; each works once."
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "A passkey's answer to a challenge from\n[`PASSKEY_CHALLENGE_PATH`].",
+            "required": [
+              "passkey"
+            ],
+            "properties": {
+              "passkey": {
+                "$ref": "#/components/schemas/PasskeyAssertion",
+                "description": "A passkey's answer to a challenge from\n[`PASSKEY_CHALLENGE_PATH`]."
+              }
+            }
           }
         ],
-        "description": "The second factor of a sign-in: one of the two."
+        "description": "The second factor of a sign-in: one of the three."
       },
       "Secret": {
         "type": "string",

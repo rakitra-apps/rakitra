@@ -35,7 +35,7 @@ SQLite is accessed through `rakitra-db`, which uses `rusqlite` with a bundled SQ
 
 | Group | Tables |
 |---|---|
-| Identity | `users`, `credentials` (password, passkey, totp), `sessions`, `api_tokens`, `devices`, `vpn_peers` |
+| Identity | `users`, `credentials` (password, totp, recovery), `passkeys`, `sessions`, `api_tokens`, `devices`, `vpn_peers` |
 | Workload | `projects`, `environments`, `apps`, `deployments`, `releases`, `databases` |
 | Network | `domains`, `certificates` (encrypted private key), `dns_providers` |
 | Configuration | `env_vars` (encrypted), `git_sources`, `git_tokens` (encrypted), `git_webhooks` (encrypted), `webhook_deliveries`, `settings` (not for secrets: stored as plain text) |
@@ -129,6 +129,7 @@ Env var values are sealed by `rakitra-crypto` ([ADR 0008](adr/0008-secret-encryp
 | `credentials` | `value` | Password: version 1 hash, exactly 49 bytes. TOTP: sealed secret format version 1, exactly 65 bytes. Recovery: SHA-256, 32 bytes. |
 | `credentials` | `key_id` | TOTP only, equal to the key id in the sealed header, as for `env_vars`. |
 | `credentials` | `last_step` | Last accepted TOTP step. Empty before the first code. |
+| `passkeys` | `user_id`, `name`, `relying_party`, `credential_id`, `data` | Migration 0034, [ADR 0060](adr/0060-passkeys.md). Public key and signature counter only, no secret. The name is unique per user, the credential id across all users. Deleted with its user. |
 | `credentials` | `serial` | TOTP only: a random number regenerated whenever the secret is set, unchanged when rotation re-seals. |
 
 - The shape of each credential kind is enforced by `CHECK`. A row never moves to another user, kind or slot (trigger), because the TOTP secret is bound to the user through AAD.

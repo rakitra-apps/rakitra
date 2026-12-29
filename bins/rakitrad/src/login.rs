@@ -19,7 +19,7 @@
 //! [`SignInError::Throttled`] before any password is hashed.
 
 use rakitra_auth::{AuthError, NewPassword, PasswordHash, RecoveryHash, SessionToken, TotpCode};
-use rakitra_core::Username;
+use rakitra_core::{PasskeyId, Username};
 use rakitra_crypto::Keyring;
 use rakitra_db::{
     Actor, Database, DbError, NewSession, Reauthentication, Session, SignInProof, User, UserAgent,
@@ -28,8 +28,13 @@ use secrecy::SecretString;
 use tokio::sync::Semaphore;
 use tracing::warn;
 
+use crate::passkey::{Assertion, Ceremonies, Party, PasskeyError};
 use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS, time};
 use crate::throttle::{Outcome, RetryAfter, Throttle};
+
+/// A passkey's answer, opaque to the callers of this module.
+#[derive(Debug)]
+pub struct PasskeyAnswer(pub(crate) Assertion);
 
 /// The second factor of a sign-in.
 #[derive(Debug)]
@@ -38,6 +43,8 @@ pub enum SecondFactor {
     Totp(SecretString),
     /// One of the account's recovery codes, as typed.
     Recovery(SecretString),
+    /// A passkey's answer to a challenge (ADR 0060).
+    Passkey(Box<PasskeyAnswer>),
 }
 
 /// Why a sign-in did not go through.
@@ -65,7 +72,7 @@ impl std::fmt::Display for SignInError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Failed => "the username, password or code is wrong",
-            Self::SecondFactorNeeded => "a TOTP code or a recovery code is needed",
+            Self::SecondFactorNeeded => "a second factor is needed",
             Self::Busy => "too many sign-ins at once; try again shortly",
             Self::Throttled(_) => "too many sign-ins; try again later",
             Self::Internal(_) => "signing in failed",
@@ -368,8 +375,15 @@ async fn prove(
         }
         Err(error) => return Err(internal(error)),
     };
+    let enrolled = !matches!(totp, TotpState::None)
+        || database
+            .has_second_factor(user.id)
+            .await
+            .map_err(internal)?;
+    if !enrolled {
+        return Ok((user, hash, Some(SignInProof::Password)));
+    }
     let proof = match (totp, second) {
-        (TotpState::None, _) => Some(SignInProof::Password),
         (_, None) => return Err(SignInError::SecondFactorNeeded),
         (TotpState::Readable(totp), Some(SecondFactor::Totp(typed))) => match TotpCode::new(&typed)
         {
@@ -383,10 +397,146 @@ async fn prove(
                 }),
             Err(_) => None,
         },
-        (TotpState::Unreadable, Some(SecondFactor::Totp(_))) => None,
+        (TotpState::Unreadable | TotpState::None, Some(SecondFactor::Totp(_))) => None,
+        (_, Some(SecondFactor::Passkey(answer))) => {
+            passkey_proof(database, &user, answer.0, now_unix_secs).await?
+        }
         (_, Some(SecondFactor::Recovery(typed))) => recovery_proof(database, &user, &typed).await?,
     };
     Ok((user, hash, proof))
+}
+
+/// The proof of a passkey's answer, if it is one of `user`'s.
+async fn passkey_proof(
+    database: &Database,
+    user: &User,
+    answer: Assertion,
+    now_unix_secs: u64,
+) -> Result<Option<SignInProof>, SignInError> {
+    let now = i64::try_from(now_unix_secs)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(1000);
+    match answer.verify(database, now).await {
+        Ok((owner, id)) => Ok((owner == user.id).then_some(SignInProof::Passkey { id })),
+        Err(PasskeyError::Rejected | PasskeyError::NoRelyingParty) => Ok(None),
+        Err(PasskeyError::Internal(error)) => Err(SignInError::Internal(error)),
+    }
+}
+
+/// A sign-in with a passkey alone.
+#[derive(Debug)]
+pub(crate) struct PasskeyAttempt<'a> {
+    pub ceremonies: &'a Ceremonies,
+    pub on_panel: bool,
+    pub ceremony: &'a str,
+    pub credential: serde_json::Value,
+    pub now_unix_ms: i64,
+    pub source: &'a str,
+}
+
+/// Verifies a passkey's answer, or fails as a wrong password does.
+async fn passkey_owner(
+    database: &Database,
+    attempt: PasskeyAttempt<'_>,
+) -> Result<(User, PasskeyId), SignInError> {
+    let PasskeyAttempt {
+        ceremonies,
+        on_panel,
+        ceremony,
+        credential,
+        now_unix_ms: now,
+        source,
+    } = attempt;
+    let verified = async {
+        let party = Party::of(database, on_panel).await?;
+        ceremonies
+            .verify(database, &party, ceremony, credential, now)
+            .await
+    };
+    let (owner, id) = match verified.await {
+        Ok(found) => found,
+        Err(PasskeyError::Rejected | PasskeyError::NoRelyingParty) => {
+            warn!(source, "a passkey sign-in failed");
+            return Err(SignInError::Failed);
+        }
+        Err(PasskeyError::Internal(error)) => return Err(SignInError::Internal(error)),
+    };
+    let user = database
+        .users()
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .find(|user| user.id == owner)
+        .ok_or(SignInError::Failed)?;
+    Ok((user, id))
+}
+
+/// Signs in with a passkey alone. A signature cannot be guessed, so no
+/// account is throttled for it; the challenges are what is bounded.
+pub(crate) async fn sign_in_with_passkey(
+    database: &Database,
+    attempt: PasskeyAttempt<'_>,
+    user_agent: Option<&str>,
+) -> Result<SignedIn, SignInError> {
+    let (now, source) = (attempt.now_unix_ms, attempt.source);
+    let (Some(expires), Some(sudo)) = (
+        now.checked_add(ABSOLUTE_TIMEOUT_MS),
+        now.checked_add(SUDO_WINDOW_MS),
+    ) else {
+        return Err(internal(anyhow::anyhow!(
+            "the clock reads past the year 292 million"
+        )));
+    };
+    let (user, passkey) = passkey_owner(database, attempt).await?;
+    let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
+    let token = SessionToken::generate().map_err(internal)?;
+    let session = NewSession {
+        token: token.hash(),
+        at_unix_ms: now,
+        expires_at_unix_ms: expires,
+        idle_timeout_ms: IDLE_TIMEOUT_MS,
+        sudo_until_unix_ms: Some(sudo),
+        user_agent: user_agent.and_then(UserAgent::lossy),
+    };
+    let session = database
+        .sign_in_with_passkey(&actor, user.id, passkey, session)
+        .await
+        .map_err(internal)?
+        .ok_or(SignInError::Failed)?;
+    Ok(SignedIn { session, token })
+}
+
+/// Re-authenticates `session` with a passkey of its user's alone.
+pub(crate) async fn reauth_with_passkey(
+    database: &Database,
+    attempt: PasskeyAttempt<'_>,
+    session: &Session,
+) -> Result<SignedIn, SignInError> {
+    let (now, source) = (attempt.now_unix_ms, attempt.source);
+    let Some(sudo) = now.checked_add(SUDO_WINDOW_MS) else {
+        return Err(internal(anyhow::anyhow!(
+            "the clock reads past the year 292 million"
+        )));
+    };
+    let (user, passkey) = passkey_owner(database, attempt).await?;
+    if user.id != session.user.id {
+        return Err(SignInError::Failed);
+    }
+    let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
+    let token = SessionToken::generate().map_err(internal)?;
+    let to = Reauthentication {
+        user: user.id,
+        session: session.id,
+        time: time(now),
+        sudo_until_unix_ms: sudo,
+        token: token.hash(),
+    };
+    let session = database
+        .reauth_with_passkey(&actor, passkey, to)
+        .await
+        .map_err(internal)?
+        .ok_or(SignInError::Failed)?;
+    Ok(SignedIn { session, token })
 }
 
 /// Sign-ins hashing or waiting to hash at once. Argon2id runs one at a time
@@ -1112,10 +1262,7 @@ pub(crate) mod tests {
                 SignInError::Failed,
                 "the username, password or code is wrong",
             ),
-            (
-                SignInError::SecondFactorNeeded,
-                "a TOTP code or a recovery code is needed",
-            ),
+            (SignInError::SecondFactorNeeded, "a second factor is needed"),
             (
                 SignInError::Busy,
                 "too many sign-ins at once; try again shortly",

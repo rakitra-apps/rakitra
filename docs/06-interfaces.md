@@ -32,7 +32,7 @@ rakitra dns remove cf
 rakitra panel mode private                      # or: public
 ```
 
-Planned, not available yet: `rakitra db create` (managed databases), `rakitra tui`, and SSO or passkey login.
+Planned, not available yet: `rakitra db create` (managed databases), `rakitra tui`, and SSO. A passkey is registered and used in the browser; the command line manages them with `rakitra passkey list|delete <name>`. It cannot answer with one, so an account whose only second factor is a passkey logs in there with a recovery code.
 
 ### Principles
 

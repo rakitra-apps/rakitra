@@ -54,6 +54,7 @@ mod keys;
 pub mod login;
 mod members;
 mod panel;
+mod passkey;
 mod proxy_routes;
 mod renewals;
 mod retention;

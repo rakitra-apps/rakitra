@@ -4,6 +4,58 @@
  */
 
 export interface paths {
+    "/v1/account/passkeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own passkeys */
+        get: operations["own_passkeys"];
+        put?: never;
+        /** Registers a passkey, in sudo mode */
+        post: operations["register_passkey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/account/passkeys/challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A challenge to register a passkey with, in sudo mode */
+        post: operations["passkey_registration_challenge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/account/passkeys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Removes one of the caller's own passkeys, in sudo mode */
+        delete: operations["delete_passkey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/account/password": {
         parameters: {
             query?: never;
@@ -1550,6 +1602,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/session/passkey": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Signs in with a passkey and opens a session, in sudo mode */
+        post: operations["sign_in_with_passkey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/session/passkey-challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A challenge to sign in or re-authenticate with a passkey */
+        post: operations["passkey_challenge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/session/reauth": {
         parameters: {
             query?: never;
@@ -1561,6 +1647,23 @@ export interface paths {
         put?: never;
         /** Proves the password again: the session goes on under a new token, in sudo mode for 10 minutes, and the old token stops working */
         post: operations["reauth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/session/reauth/passkey": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-authenticates the request's session with a passkey */
+        post: operations["reauth_with_passkey"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2037,6 +2140,16 @@ export interface components {
             info: components["schemas"]["ApiTokenInfo"];
             /** @description The token, to send as `Authorization: Bearer`. Shown this once. */
             token: components["schemas"]["Secret"];
+        };
+        /** @description A passkey just registered. */
+        CreatedPasskey: {
+            /** @description What was registered. */
+            passkey: components["schemas"]["PasskeyInfo"];
+            /**
+             * @description New recovery codes, shown this once, when this passkey is the
+             *     account's first second factor; empty otherwise.
+             */
+            recovery_codes: components["schemas"]["Secret"][];
         };
         /** @description A container or pod that was made. */
         CreatedResource: {
@@ -2696,6 +2809,18 @@ export interface components {
             /** @description Its name: at most 63 characters. */
             name: string;
         };
+        /** @description The body of `POST /v1/account/passkeys`. */
+        NewPasskeyRequest: {
+            /** @description The challenge answered. */
+            ceremony: string;
+            /** @description The `WebAuthn` credential, as JSON. */
+            credential: Record<string, never>;
+            /**
+             * @description 1 to 63 lowercase letters, digits and single hyphens, unique among
+             *     the caller's passkeys.
+             */
+            name: string;
+        };
         /** @description The body of `PUT /v1/account/password`. */
         NewPasswordRequest: {
             /**
@@ -2840,6 +2965,53 @@ export interface components {
             mode: components["schemas"]["PanelMode"];
             pending?: null | components["schemas"]["PanelPending"];
         };
+        /** @description An authenticator's answer to a sign-in challenge. */
+        PasskeyAssertion: {
+            /** @description The challenge answered. */
+            ceremony: string;
+            /** @description The `WebAuthn` credential, as JSON. */
+            credential: Record<string, never>;
+        };
+        /** @description A challenge for an authenticator to answer, once, within 5 minutes. */
+        PasskeyChallenge: {
+            /** @description Names the challenge in the answer. */
+            ceremony: string;
+            /** @description The `WebAuthn` options, as JSON. */
+            options: Record<string, never>;
+        };
+        /** @description One passkey. */
+        PasskeyInfo: {
+            /**
+             * Format: int64
+             * @description When it was registered, in Unix milliseconds.
+             */
+            created_at_unix_ms: number;
+            /** @description Its id. */
+            id: string;
+            /**
+             * Format: int64
+             * @description When it last signed in, or `null` when never.
+             */
+            last_used_at_unix_ms: number | null;
+            /** @description What its user calls it. */
+            name: string;
+            /** @description The domain it works on. */
+            relying_party: string;
+        };
+        /** @description The body of `POST /v1/session/passkey`. */
+        PasskeySignInRequest: {
+            /** @description The challenge answered. */
+            ceremony: string;
+            /** @description The `WebAuthn` credential, as JSON. */
+            credential: Record<string, never>;
+            /** @description How the client keeps the session. */
+            transport: components["schemas"]["Transport"];
+        };
+        /** @description The answer of `GET /v1/account/passkeys`. */
+        Passkeys: {
+            /** @description The passkeys, by name. */
+            passkeys: components["schemas"]["PasskeyInfo"][];
+        };
         /**
          * @description Where the program a release starts lives.
          * @enum {string}
@@ -2927,13 +3099,19 @@ export interface components {
          * @enum {string}
          */
         Role: "owner" | "member";
-        /** @description The second factor of a sign-in: one of the two. */
+        /** @description The second factor of a sign-in: one of the three. */
         SecondFactor: {
             /** @description A code from the authenticator app. */
             totp: components["schemas"]["Secret"];
         } | {
             /** @description One of the account's recovery codes; each works once. */
             recovery_code: components["schemas"]["Secret"];
+        } | {
+            /**
+             * @description A passkey's answer to a challenge from
+             *     [`PASSKEY_CHALLENGE_PATH`].
+             */
+            passkey: components["schemas"]["PasskeyAssertion"];
         };
         /**
          * Format: password
@@ -3298,6 +3476,235 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    own_passkeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The passkeys */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Passkeys"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    register_passkey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewPasskeyRequest"];
+            };
+        };
+        responses: {
+            /** @description The passkey */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedPasskey"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: the name or passkey is taken, or too many */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description code_rejected: the answer did not verify */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    passkey_registration_challenge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The challenge */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyChallenge"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: the panel has no domain */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_passkey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The passkey's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such passkey of the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     set_password: {
         parameters: {
             query?: never;
@@ -3410,7 +3817,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The caller has no TOTP */
+            /** @description The caller has no second factor */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12125,6 +12532,97 @@ export interface operations {
             };
         };
     };
+    sign_in_with_passkey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeySignInRequest"];
+            };
+        };
+        responses: {
+            /** @description Signed in */
+            200: {
+                headers: {
+                    /** @description With the cookie transport: the session cookie */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedIn"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description sign_in_failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    passkey_challenge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The challenge */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyChallenge"];
+                };
+            };
+            /** @description conflict: the panel has no domain */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     reauth: {
         parameters: {
             query?: never;
@@ -12178,6 +12676,68 @@ export interface operations {
             };
             /** @description Too many tries; see Retry-After */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reauth_with_passkey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyAssertion"];
+            };
+        };
+        responses: {
+            /** @description Re-authenticated */
+            200: {
+                headers: {
+                    /** @description With the cookie transport: the session cookie */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedIn"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session, or sign_in_failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The CSRF token is missing or wrong */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -30,6 +30,7 @@ mod host;
 mod logs;
 mod members;
 mod panel;
+mod passkeys;
 mod server_management;
 mod servers;
 mod tokens;
@@ -89,6 +90,11 @@ pub use members::{
 pub use panel::{
     PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PanelDomain,
     PanelDomainRequest, PanelMode, PanelModeRequest, PanelPending, PanelStatus,
+};
+pub use passkeys::{
+    ACCOUNT_PASSKEY_CHALLENGE_PATH, ACCOUNT_PASSKEY_PATH, ACCOUNT_PASSKEYS_PATH, CreatedPasskey,
+    NewPasskeyRequest, PASSKEY_CHALLENGE_PATH, PASSKEY_REAUTH_PATH, PASSKEY_SIGN_IN_PATH,
+    PasskeyAssertion, PasskeyChallenge, PasskeyInfo, PasskeySignInRequest, Passkeys,
 };
 pub use server_management::{
     ContainerActionName, ContainerActionRequest, ContainerInfo, ContainerLogEntry, ContainerLogs,
@@ -185,6 +191,9 @@ pub const USER_SESSIONS_PATH: &str = "/v1/users/{id}/sessions";
 
 /// Every path of the API, in the order of the `OpenAPI` document: sorted.
 pub const PATHS: &[&str] = &[
+    ACCOUNT_PASSKEYS_PATH,
+    ACCOUNT_PASSKEY_CHALLENGE_PATH,
+    ACCOUNT_PASSKEY_PATH,
     PASSWORD_PATH,
     RECOVERY_CODES_PATH,
     ACCOUNT_SESSIONS_PATH,
@@ -270,7 +279,10 @@ pub const PATHS: &[&str] = &[
     SERVER_VOLUME_PRUNE_PATH,
     SERVER_VOLUME_REMOVE_PATH,
     SESSION_PATH,
+    PASSKEY_SIGN_IN_PATH,
+    PASSKEY_CHALLENGE_PATH,
     REAUTH_PATH,
+    PASSKEY_REAUTH_PATH,
     USERS_PATH,
     USER_PATH,
     USER_PASSWORD_PATH,
@@ -378,12 +390,12 @@ pub struct SignInRequest {
 pub struct ReauthRequest {
     /// The password.
     pub password: Secret,
-    /// For an account with TOTP, as when signing in.
+    /// For an account with a second factor, as when signing in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_factor: Option<SecondFactor>,
 }
 
-/// The second factor of a sign-in: one of the two.
+/// The second factor of a sign-in: one of the three.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SecondFactor {
@@ -391,6 +403,9 @@ pub enum SecondFactor {
     Totp(Secret),
     /// One of the account's recovery codes; each works once.
     RecoveryCode(Secret),
+    /// A passkey's answer to a challenge from
+    /// [`PASSKEY_CHALLENGE_PATH`].
+    Passkey(PasskeyAssertion),
 }
 
 /// How a client keeps its session.
@@ -1066,6 +1081,13 @@ impl ErrorCode {
     GrantInfo,
     Grants,
     SetGrantRequest,
+    PasskeyChallenge,
+    PasskeyAssertion,
+    PasskeySignInRequest,
+    PasskeyInfo,
+    Passkeys,
+    NewPasskeyRequest,
+    CreatedPasskey,
     TokenAccess,
     ApiTokenInfo,
     ApiTokens,
@@ -1225,7 +1247,9 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    let accounts = tokens::add_paths(members::add_paths(workloads::add_paths(account_paths())));
+    let accounts = passkeys::add_paths(tokens::add_paths(members::add_paths(
+        workloads::add_paths(account_paths()),
+    )));
     let apps = audit::add_paths(app_config::add_paths(connections::add_paths(accounts)));
     let panel = logs::add_paths(panel::add_paths(hooks::add_paths(deployments::add_paths(
         apps,
@@ -1622,7 +1646,7 @@ fn new_recovery_codes() -> Operation {
         ok("The new codes", "RecoveryCodes")
             .response("401", error(NO_SESSION))
             .response("403", error(SUDO))
-            .response("409", error("The caller has no TOTP")),
+            .response("409", error("The caller has no second factor")),
     ))
 }
 
@@ -2275,6 +2299,9 @@ mod tests {
     /// The paths and methods up to the servers, in the order of the document.
     fn paths_before_servers() -> Vec<(String, BTreeSet<String>)> {
         vec![
+            (ACCOUNT_PASSKEYS_PATH.to_owned(), set(&["get", "post"])),
+            (ACCOUNT_PASSKEY_CHALLENGE_PATH.to_owned(), set(&["post"])),
+            (ACCOUNT_PASSKEY_PATH.to_owned(), set(&["delete"])),
             (PASSWORD_PATH.to_owned(), set(&["put"])),
             (RECOVERY_CODES_PATH.to_owned(), set(&["post"])),
             (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
@@ -2373,7 +2400,10 @@ mod tests {
             (SERVER_VOLUME_PRUNE_PATH.to_owned(), set(&["post"])),
             (SERVER_VOLUME_REMOVE_PATH.to_owned(), set(&["post"])),
             (SESSION_PATH.to_owned(), set(&["get", "post", "delete"])),
+            (PASSKEY_SIGN_IN_PATH.to_owned(), set(&["post"])),
+            (PASSKEY_CHALLENGE_PATH.to_owned(), set(&["post"])),
             (REAUTH_PATH.to_owned(), set(&["post"])),
+            (PASSKEY_REAUTH_PATH.to_owned(), set(&["post"])),
             (USERS_PATH.to_owned(), set(&["get", "post"])),
             (USER_PATH.to_owned(), set(&["delete"])),
             (USER_PASSWORD_PATH.to_owned(), set(&["put"])),
@@ -2458,6 +2488,8 @@ mod tests {
             (HEALTH_PATH, "get"),
             (VERSION_PATH, "get"),
             (SESSION_PATH, "post"),
+            (PASSKEY_CHALLENGE_PATH, "post"),
+            (PASSKEY_SIGN_IN_PATH, "post"),
             // Webhook receivers: the webhook's secret is the proof (ADR 0014).
             (GITHUB_HOOK_PATH, "post"),
             (GITLAB_HOOK_PATH, "post"),
@@ -2495,7 +2527,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (106, 12));
+        assert_eq!((signed, by_root), (111, 12));
     }
 
     #[test]
@@ -2505,6 +2537,7 @@ mod tests {
         for (path, method) in [
             (ACCOUNT_SESSION_PATH, "delete"),
             (ACCOUNT_TOKEN_PATH, "delete"),
+            (ACCOUNT_PASSKEY_PATH, "delete"),
             (USER_PATH, "delete"),
             (PROJECT_PATH, "get"),
             (PROJECT_PATH, "delete"),
@@ -2652,6 +2685,9 @@ mod tests {
             (PROJECT_GRANTS_PATH, "put", "SetGrantRequest"),
             (ENVIRONMENT_GRANTS_PATH, "put", "SetGrantRequest"),
             (ACCOUNT_TOKENS_PATH, "post", "NewApiTokenRequest"),
+            (ACCOUNT_PASSKEYS_PATH, "post", "NewPasskeyRequest"),
+            (PASSKEY_SIGN_IN_PATH, "post", "PasskeySignInRequest"),
+            (PASSKEY_REAUTH_PATH, "post", "PasskeyAssertion"),
             (APP_DOMAINS_PATH, "post", "NewDomainRequest"),
             (APP_ENV_VAR_PATH, "put", "EnvValueRequest"),
             (APP_GIT_PATH, "put", "GitSourceRequest"),

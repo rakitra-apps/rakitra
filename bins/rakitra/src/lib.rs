@@ -38,6 +38,7 @@ mod management;
 mod members;
 mod pack;
 mod panel;
+mod passkeys;
 pub mod prompt;
 pub mod remote;
 mod server;
@@ -337,6 +338,7 @@ where
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
         Some(("member", sub)) => members::member(context, &options, sub, &mut io),
         Some(("token", sub)) => tokens::token(context, &options, sub, &mut io),
+        Some(("passkey", sub)) => passkeys::passkey(context, &options, sub, &mut io),
         Some(("session", sub)) => account::session(context, &options, sub, &mut io),
         Some(("audit", sub)) => account::audit(context, &options, sub, &mut io),
         Some(("bridge", _)) => run_bridge(context, io.stdout),
@@ -406,6 +408,7 @@ fn command() -> Command {
         .subcommand(users::command())
         .subcommand(members::command())
         .subcommand(tokens::command())
+        .subcommand(passkeys::command())
         .subcommand(account::session_command())
         .subcommand(account::audit_command())
         .subcommand(Command::new("version").about("Show the version of rakitrad"))

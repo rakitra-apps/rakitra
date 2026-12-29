@@ -158,6 +158,14 @@ define_name! {
 }
 
 define_name! {
+    /// The name a user gives a passkey, to tell their passkeys apart.
+    PasskeyName,
+    max = 63,
+    reserved = [],
+    expecting = "a passkey name"
+}
+
+define_name! {
     /// The name of a project, which groups environments and apps.
     ProjectName,
     max = 63,

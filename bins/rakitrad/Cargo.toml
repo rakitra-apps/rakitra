@@ -37,6 +37,8 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signa
 tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
+webauthn-rs.workspace = true
 zeroize.workspace = true
 
 [features]
@@ -47,6 +49,8 @@ fuzzing = ["tokio/io-util"]
 failpoints = ["rakitra-auth/failpoints", "rakitra-core/failpoints", "rakitra-db/failpoints"]
 
 [dev-dependencies]
+# Signs what a passkey would sign.
+aws-lc-rs.workspace = true
 bytes.workspace = true
 http.workspace = true
 rakitra-db = { workspace = true, features = ["testing"] }

@@ -187,6 +187,11 @@ define_id! {
 }
 
 define_id! {
+    /// Identifies a passkey, to list and remove it.
+    PasskeyId
+}
+
+define_id! {
     /// Identifies a release: one build of an app, kept in its own directory.
     ReleaseId
 }

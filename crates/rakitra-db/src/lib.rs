@@ -99,6 +99,10 @@ mod panel_mode;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod panel_mode_tests;
+mod passkeys;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod passkeys_tests;
 mod pki;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -162,6 +166,7 @@ pub use model::{
     NewAuditEvent, SettingKey,
 };
 pub use panel_mode::PanelRevert;
+pub use passkeys::{MAX_PASSKEYS, NewPasskey, PasskeyRecord};
 pub use pki::{StoredCa, Worker};
 pub use repository::MAX_DOMAINS;
 pub use retention::{AuditRetention, ParseAuditRetentionError};

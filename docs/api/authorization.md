@@ -22,6 +22,8 @@ No column sends an API token ([ADR 0059](../adr/0059-api-tokens.md)). A token pa
 
 `GET /v1/servers/{id}/containers/{engine}/{name}/terminal` opens a WebSocket. A browser always sends `Origin` with one, so a cookie request without it is `forbidden`, as the test sends it.
 
+Passkeys ([ADR 0060](../adr/0060-passkeys.md)): a challenge and a sign-in need no session. This test sends the body `{}`, so both rows are `ok` (the sign-in answers `400`).
+
 Columns. The test reads the table by its header row, which is currently written in Indonesian, so the headings are listed here with their meaning:
 
 | Column heading | Caller |
@@ -46,6 +48,7 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | DELETE | `/v1/account/sessions/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | ok | ok | ok | ok |
 | DELETE | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
+| DELETE | `/v1/account/passkeys/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
 | DELETE | `/v1/account/tokens/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | ok | ok | ok | ok |
 | DELETE | `/v1/apps/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | forbidden | ok | not_found |
 | DELETE | `/v1/apps/{id}/connections/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | ok | ok | not_found |
@@ -70,6 +73,7 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | DELETE | `/v1/projects/{id}/grants/{username}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | ok | not_found |
 | DELETE | `/v1/environments/{id}/grants/{username}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | ok | not_found |
 | GET | `/v1/account/sessions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | ok |
+| GET | `/v1/account/passkeys` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | ok |
 | GET | `/v1/account/tokens` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | ok |
 | GET | `/v1/apps` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
@@ -114,6 +118,8 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | GET | `/v1/version` | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |
 | POST | `/v1/account/recovery-codes` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
 | POST | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
+| POST | `/v1/account/passkeys` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
+| POST | `/v1/account/passkeys/challenge` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
 | POST | `/v1/account/tokens` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
 | POST | `/v1/agent/join` | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |
 | POST | `/v1/apps/{id}/connections` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | ok | ok | not_found |
@@ -155,7 +161,10 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | POST | `/v1/servers/{id}/volumes/{engine}/prune` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | POST | `/v1/servers/{id}/volumes/{engine}/remove` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | POST | `/v1/session` | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |
+| POST | `/v1/session/passkey` | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |
+| POST | `/v1/session/passkey-challenge` | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |
 | POST | `/v1/session/reauth` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | ok | ok | ok | ok |
+| POST | `/v1/session/reauth/passkey` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | ok | ok | ok | ok |
 | POST | `/v1/users` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | PUT | `/v1/account/password` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
 | PUT | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |

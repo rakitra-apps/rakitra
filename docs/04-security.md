@@ -51,7 +51,7 @@ Username and password, with Argon2id, a minimum length check and optionally a ch
 `rakitrad::login::sign_in` (step 2.1d):
 
 - Every failure gets the same answer (`Failed`): no such user, invalid username, wrong password, wrong code or a reused code. The cost is also nearly the same: every login reads the user and password hash in one query, whatever the username, then runs one full Argon2id against the dummy hash if the username is not an account, its row is damaged or its hash cannot be read. The remaining difference is one index lookup, far smaller than Argon2id. The typed username is lowercased first, since usernames are always lowercase. `source` (for example an IP address) is validated first, so an invalid value fails the same way for right and wrong passwords.
-- Only a correct password gets a different answer: an account with TOTP needs a second factor (`SecondFactorNeeded`), a TOTP code or a recovery code.
+- Only a correct password gets a different answer: an account with TOTP or a passkey needs a second factor (`SecondFactorNeeded`): a TOTP code, a passkey answer or a recovery code.
 - If the TOTP secret cannot be opened or its row is damaged, only recovery codes work.
 - A password-only login is checked again in the transaction that records it. If TOTP was enabled while the login waited for Argon2id, the login fails.
 - The password is also checked again in that transaction: the stored hash must still equal the hash that was matched. If the password changed while a login or re-authentication waited for Argon2id, it fails, even with a correct TOTP or recovery code, and the code is not consumed.
@@ -68,7 +68,8 @@ TOTP with recovery codes. It can be required per role.
 - Single use means the last TOTP step is stored with *compare-and-set*, and the recovery code hash is deleted with a `DELETE` that must hit exactly one row, in the same step that accepts it. A request that loses that race counts as a failed login, so two requests with the same code cannot both get in.
 - 10 recovery codes with 80 bits of entropy, shown once as `XXXX-XXXX-XXXX-XXXX` (Crockford base32) and stored as SHA-256 hashes. Each code works once.
 - Passwords, codes and secrets are compared in constant time. The types that hold them have no `==` and are erased from memory after use.
-- **Passkeys and WebAuthn** (`webauthn-rs`): usable as the primary factor (passwordless) or the second factor.
+- **Passkeys and WebAuthn** ([ADR 0060](adr/0060-passkeys.md), `webauthn-rs`): usable as the primary factor (passwordless) or the second factor. A user has at most 16. The first second factor an account gets, TOTP or passkey, comes with recovery codes and revokes its other sessions and its API tokens; removing a passkey revokes them too.
+- A passkey is bound to the panel domain on the public path and to `localhost` on the local socket (the private panel through an SSH forward), so one registered on one side does not work on the other. A challenge waits 5 minutes, answers once, and is held in memory only, at most 8 per client and 256 in all. The server stores public keys only, asks the authenticator to verify the user, and refuses a signature counter that does not grow.
 - **SSO:** generic OIDC (Google, Microsoft, Keycloak, Authentik, Zitadel and others) and GitHub OAuth, with group to role mapping.
 
 ### Sessions

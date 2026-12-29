@@ -802,8 +802,45 @@ pub(crate) const IN_SUDO: &str = "SELECT EXISTS (SELECT 1 FROM sessions \
      WHERE id = ?1 AND sudo_until > ?2 AND expires_at > ?2)";
 
 // Whether user ?1 has a TOTP secret.
-pub(crate) const HAS_TOTP: &str =
-    "SELECT EXISTS (SELECT 1 FROM credentials WHERE user_id = ?1 AND kind = 'totp')";
+pub(crate) const HAS_SECOND_FACTOR: &str = "SELECT EXISTS ( \
+         SELECT 1 FROM credentials WHERE user_id = ?1 AND kind = 'totp') \
+     OR EXISTS (SELECT 1 FROM passkeys WHERE user_id = ?1)";
+
+macro_rules! passkeys {
+    ($filter:literal) => {
+        concat!(
+            "SELECT id, user_id, name, relying_party, data, created_at, last_used_at \
+             FROM passkeys WHERE ",
+            $filter
+        )
+    };
+}
+
+pub(crate) const PASSKEYS_OF: &str = passkeys!("user_id = ?1 ORDER BY name");
+
+pub(crate) const PASSKEY: &str = passkeys!("id = ?1 AND user_id = ?2");
+
+pub(crate) const PASSKEY_BY_CREDENTIAL: &str = passkeys!("credential_id = ?1");
+
+pub(crate) const PASSKEY_NAMED: &str =
+    "SELECT EXISTS (SELECT 1 FROM passkeys WHERE user_id = ?1 AND name = ?2)";
+
+pub(crate) const PASSKEY_STORED: &str =
+    "SELECT EXISTS (SELECT 1 FROM passkeys WHERE credential_id = ?1)";
+
+pub(crate) const PASSKEY_OWNED: &str =
+    "SELECT EXISTS (SELECT 1 FROM passkeys WHERE id = ?1 AND user_id = ?2)";
+
+pub(crate) const INSERT_PASSKEY: &str = "INSERT INTO passkeys \
+     (id, user_id, name, relying_party, credential_id, data, created_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+
+pub(crate) const DELETE_PASSKEY: &str = "DELETE FROM passkeys WHERE id = ?1";
+
+pub(crate) const DELETE_PASSKEYS_OF: &str = "DELETE FROM passkeys WHERE user_id = ?1";
+
+pub(crate) const USE_PASSKEY: &str =
+    "UPDATE passkeys SET data = ?2, last_used_at = ?3 WHERE id = ?1";
 
 macro_rules! api_tokens {
     ($filter:literal) => {
@@ -1223,7 +1260,17 @@ pub(crate) const WRITES: &[&str] = &[
     PURGE_SESSIONS,
     SUDO_SESSION,
     DELETE_GOOD_SESSION,
-    HAS_TOTP,
+    HAS_SECOND_FACTOR,
+    PASSKEYS_OF,
+    PASSKEY,
+    PASSKEY_BY_CREDENTIAL,
+    PASSKEY_NAMED,
+    PASSKEY_STORED,
+    PASSKEY_OWNED,
+    INSERT_PASSKEY,
+    DELETE_PASSKEY,
+    DELETE_PASSKEYS_OF,
+    USE_PASSKEY,
     IN_SUDO,
     APP,
     ENV_VALUE,
