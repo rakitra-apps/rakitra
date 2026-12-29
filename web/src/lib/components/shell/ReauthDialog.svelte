@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '../../i18n/index.ts';
+  import { passkeysSupported } from '../../passkey.ts';
   import { reauth } from '../../reauth.svelte.ts';
   import { session, type SecondFactor } from '../../session.svelte.ts';
   import Alert from '../ui/Alert.svelte';
@@ -23,6 +24,18 @@
     reauth.finish(false);
   }
 
+  function succeeded() {
+    reset();
+    reauth.finish(true);
+  }
+
+  async function passkey() {
+    busy = true;
+    error = await session.reauthWithPasskey();
+    busy = false;
+    if (error === null) succeeded();
+  }
+
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     busy = true;
@@ -31,10 +44,7 @@
     else if (recovery.trim()) second = { recovery_code: recovery.trim() };
     error = await session.reauth(password, second);
     busy = false;
-    if (error === null) {
-      reset();
-      reauth.finish(true);
-    }
+    if (error === null) succeeded();
   }
 </script>
 
@@ -58,6 +68,9 @@
     <Alert message={error} />
     <div class="flex justify-end gap-2">
       <Button onclick={cancel}>{t('common.cancel')}</Button>
+      {#if passkeysSupported()}
+        <Button onclick={passkey} disabled={busy}>{t('passkey.use')}</Button>
+      {/if}
       <Button type="submit" variant="default" disabled={busy}>{t('common.confirm')}</Button>
     </div>
   </form>

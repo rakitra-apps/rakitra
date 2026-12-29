@@ -8,7 +8,7 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 - Roles ([ADR 0058](docs/adr/0058-rbac.md)). A user is an `owner` or a `member`; a member does only what they are granted: `viewer`, `developer` or `admin` on a project or on one environment. `rakitra member add|list|remove` and `/v1/projects/{id}/grants` manage the grants. The database moves to schema 32, which an older Rakitra does not open.
 - API tokens ([ADR 0059](docs/adr/0059-api-tokens.md)): a token acts in one project, to read or to write, until it expires (90 days by default, at most 365), and never beyond what its user may. `rakitra token create|list|delete` manages them and the command line takes one from `RAKITRA_TOKEN`. Changing the password or the second factor deletes a user's tokens. The database moves to schema 33.
-- Passkeys in the API ([ADR 0060](docs/adr/0060-passkeys.md)), to sign in without a password or as the second factor, with `rakitra passkey list|delete` to manage them. The web panel pages that register and use them are not there yet. The database moves to schema 34.
+- Passkeys in the API ([ADR 0060](docs/adr/0060-passkeys.md)), to sign in without a password or as the second factor, with `rakitra passkey list|delete` to manage them. The web panel registers them on the Account page and uses them to sign in and to confirm sensitive changes. The database moves to schema 34.
 
 ### Changed
 

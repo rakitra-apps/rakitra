@@ -3,6 +3,7 @@ import { api, setCsrfToken, setUnauthorized } from './api/client.ts';
 import { errorCode, errorText } from './api/errors.ts';
 import type { components } from './api/schema';
 import { t } from './i18n/index.ts';
+import { usePasskey } from './passkey.ts';
 
 type Info = components['schemas']['SessionInfo'];
 export type SecondFactor = components['schemas']['SecondFactor'];
@@ -68,6 +69,58 @@ class Session {
     } catch {
       return t('error.unreachable');
     }
+  }
+
+  /**
+   * Signs in with a passkey alone, which names its user. Returns why it
+   * failed, or `null`.
+   */
+  async signInWithPasskey(): Promise<string | null> {
+    try {
+      const answered = await this.#answerChallenge();
+      if ('error' in answered) return answered.error;
+      const { data, error } = await api.POST('/v1/session/passkey', {
+        body: { ...answered, transport: 'cookie' },
+      });
+      if (!data) return errorText(error);
+      this.#signedIn(data.session, data.csrf_token);
+      return null;
+    } catch {
+      return t('error.unreachable');
+    }
+  }
+
+  /** Signs in with the password and a passkey as the second factor. */
+  async signInWithPasswordAndPasskey(username: string, password: string): Promise<SignInOutcome> {
+    try {
+      const answered = await this.#answerChallenge();
+      if ('error' in answered) return { kind: 'failed', message: answered.error };
+      return await this.signIn(username, password, { passkey: answered });
+    } catch {
+      return { kind: 'failed', message: t('error.unreachable') };
+    }
+  }
+
+  /** Opens sudo mode with a passkey. Returns why it failed, or `null`. */
+  async reauthWithPasskey(): Promise<string | null> {
+    try {
+      const answered = await this.#answerChallenge();
+      if ('error' in answered) return answered.error;
+      const { data, error } = await api.POST('/v1/session/reauth/passkey', { body: answered });
+      if (!data) return errorText(error);
+      this.#signedIn(data.session, data.csrf_token);
+      return null;
+    } catch {
+      return t('error.unreachable');
+    }
+  }
+
+  async #answerChallenge() {
+    const { data, error } = await api.POST('/v1/session/passkey-challenge');
+    if (!data) return { error: errorText(error) };
+    const credential = await usePasskey(data.options);
+    if (!credential) return { error: t('passkey.stopped') };
+    return { ceremony: data.ceremony, credential };
   }
 
   async signOut(): Promise<void> {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Passkeys from './Passkeys.svelte';
   import Password from './Password.svelte';
   import SecondFactors from './SecondFactors.svelte';
   import ActiveSessions from './ActiveSessions.svelte';
@@ -12,4 +13,5 @@
 </p>
 <Password />
 <SecondFactors />
+<Passkeys />
 <ActiveSessions />
