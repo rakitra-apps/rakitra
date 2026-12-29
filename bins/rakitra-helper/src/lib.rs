@@ -21,6 +21,11 @@ use tracing::{error, info, warn};
 
 mod app_dirs;
 mod build;
+mod build_log;
+mod connections;
+mod container_openrc;
+mod containers;
+mod docker;
 mod env_file;
 mod fetch;
 mod filelog;
@@ -29,16 +34,21 @@ mod filelog;
 pub mod fuzzing;
 mod git_auth;
 mod hardening;
+mod image_build;
+mod inventory;
 mod job;
 mod logs;
+mod manage;
 mod manager;
 mod openrc;
 mod runner;
 mod server;
 mod site;
 mod socket;
+mod subids;
 mod system;
 mod unit;
+mod usage;
 mod users;
 
 // The fuzzing entry points never ship. Fuzz builds keep debug assertions on;
@@ -59,7 +69,7 @@ const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/helper";
 const DEFAULT_ENV_STAGING_DIR: &str = "/var/lib/rakitra/env-staging";
 
 /// Connections served at once; more are closed straight away.
-const MAX_CONNECTIONS: usize = 8;
+const MAX_CONNECTIONS: usize = 16;
 
 /// The smallest id accepted. 0 is root: a `rakitrad` running as root, or
 /// with root's group, would make the privilege split pointless.
@@ -218,7 +228,9 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         runner: ProcessRunner::default(),
         building: std::sync::atomic::AtomicBool::new(false),
         publishing: std::sync::atomic::AtomicBool::new(false),
+        allocating: std::sync::atomic::AtomicBool::new(false),
         log_reads: std::sync::atomic::AtomicUsize::new(0),
+        terminals: std::sync::Arc::default(),
     });
     if let Err(failure) = system.tidy().await {
         // Leftovers are hidden files and credentials only root reads;
@@ -228,7 +240,8 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
     // Only OpenRC writes the logs to files; the journal looks after its own.
     let rotation = (system.init == Init::OpenRc)
         .then(|| tokio::spawn(rotate_logs(system.paths.log_dir.clone(), ROTATE_EVERY)));
-    server::serve(bound.listener(), settings, system, shutdown).await;
+    server::serve(bound.listener(), settings, Arc::clone(&system), shutdown).await;
+    manage::close_terminals(&system).await;
     if let Some(rotation) = rotation {
         rotation.abort();
     }
@@ -528,5 +541,20 @@ mod tests {
     #[test]
     fn version_flag_exits_successfully() {
         assert_eq!(main_with_args(args(&["--version"])), ExitCode::SUCCESS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rotation_that_fails_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+
+        let rotating = rotate_logs(file, ROTATE_EVERY);
+
+        assert!(
+            tokio::time::timeout(ROTATE_EVERY * 2, rotating)
+                .await
+                .is_err()
+        );
     }
 }

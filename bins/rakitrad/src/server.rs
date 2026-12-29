@@ -310,7 +310,9 @@ pub(crate) async fn connection(
         // gets the answer. The deadlines bound the wait either way.
         .half_close(true)
         .max_buf_size(MAX_HEAD)
-        .serve_connection(TokioIo::new(stream), with_peer(router, peer, lease.clone()));
+        .serve_connection(TokioIo::new(stream), with_peer(router, peer, lease.clone()))
+        // A terminal switches to a WebSocket; its session has its own limits.
+        .with_upgrades();
     tokio::pin!(served);
     let deadline = lease.expired();
     tokio::pin!(deadline);
@@ -388,7 +390,7 @@ pub(crate) mod tests {
 
     /// A `GET` of `target`.
     pub(crate) async fn get(path: &Path, target: &str) -> Answer {
-        let request = format!("GET {target} HTTP/1.1\r\nHost: rakitrad\r\n\r\n");
+        let request = format!("GET {target} HTTP/1.1\r\nHost: rakitra\r\n\r\n");
         exchange(path, request.as_bytes()).await.unwrap()
     }
 
@@ -575,7 +577,7 @@ pub(crate) mod tests {
         // Two requests on one connection: only the first is answered.
         let answer = exchange(
             &running.path,
-            b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\nGET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n",
+            b"GET /v1/version HTTP/1.1\r\nHost: rakitra\r\n\r\nGET /v1/health HTTP/1.1\r\nHost: rakitra\r\n\r\n",
         )
         .await
         .unwrap();
@@ -594,7 +596,7 @@ pub(crate) mod tests {
         // The request and the end of the client's writes are both waiting
         // before the server reads anything, so it sees them in one read.
         client
-            .write_all(b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\n")
+            .write_all(b"GET /v1/version HTTP/1.1\r\nHost: rakitra\r\n\r\n")
             .await
             .unwrap();
         client.shutdown().await.unwrap();
@@ -627,7 +629,7 @@ pub(crate) mod tests {
         rakitra_testkit::log::init();
         let (mut client, server) = UnixStream::pair().unwrap();
         client
-            .write_all(b"GET /v1/version HTTP/1.1\r\nHost: x\r\n")
+            .write_all(b"GET /v1/version HTTP/1.1\r\nHost: rakitra\r\n")
             .await
             .unwrap();
         client.shutdown().await.unwrap();
@@ -669,7 +671,7 @@ pub(crate) mod tests {
             answers.push(
                 exchange(
                     &running.path,
-                    b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\n",
+                    b"GET /v1/version HTTP/1.1\r\nHost: rakitra\r\n\r\n",
                 )
                 .await,
             );
@@ -695,7 +697,7 @@ pub(crate) mod tests {
         own.only_uid = Some(own_uid());
         let refused = start(other, Duration::from_secs(5));
         let served = start(own, Duration::from_secs(5));
-        let request = b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\n";
+        let request = b"GET /v1/version HTTP/1.1\r\nHost: rakitra\r\n\r\n";
 
         let no = exchange(&refused.path, request).await;
         let yes = exchange(&served.path, request).await;
@@ -852,7 +854,8 @@ pub(crate) mod tests {
     async fn oversized_request_heads_are_refused() {
         let running = start(settings(), Duration::from_secs(5));
         let long = "a".repeat(MAX_HEAD);
-        let request = format!("GET /v1/version HTTP/1.1\r\nHost: x\r\nX-Long: {long}\r\n\r\n");
+        let request =
+            format!("GET /v1/version HTTP/1.1\r\nHost: rakitra\r\nX-Long: {long}\r\n\r\n");
 
         let answer = exchange(&running.path, request.as_bytes()).await;
 
@@ -932,7 +935,7 @@ pub(crate) mod tests {
         });
         let path = running.path.clone();
         let client = tokio::spawn(async move {
-            exchange(&path, b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n").await
+            exchange(&path, b"GET /stuck HTTP/1.1\r\nHost: rakitra\r\n\r\n").await
         });
         tokio::time::timeout(PATIENCE, entered_now)
             .await

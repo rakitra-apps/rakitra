@@ -26,6 +26,20 @@ pub(crate) fn command() -> Command {
         .subcommand_required(true)
         .subcommand(Command::new("list").about("List the servers"))
         .subcommand(
+            Command::new("level")
+                .about("Show how far a server may be managed, or lower it")
+                .long_about(
+                    "Show how far a server may be managed, or lower it.\n\n\
+                     Raising it takes root on the server: see rakitra server-management.",
+                )
+                .arg(name())
+                .arg(
+                    Arg::new("level")
+                        .value_name("LEVEL")
+                        .value_parser(["off", "view", "manage"]),
+                ),
+        )
+        .subcommand(
             Command::new("add")
                 .about("Add a worker and print the token it joins with (shown once)")
                 .arg(name()),
@@ -53,6 +67,7 @@ pub(crate) fn server(
 ) -> Result<Vec<u8>, Failure> {
     let mut run = Run::new(context, options, io)?;
     match matches.subcommand() {
+        Some(("level", sub)) => crate::engines::level(&mut run, sub),
         Some(("add", sub)) => {
             let name: ServerName = parse(text(sub, "name"), "NAME")?;
             let raw = run.call(&async |client| {

@@ -5,10 +5,12 @@ use std::path::PathBuf;
 
 use rakitra_core::{AppName, LogCursor};
 use rakitra_ipc::helper::{
-    BUILD_TIME_LIMIT, BuildSpec, FETCH_TIME_LIMIT, FetchSpec, HelperResponse, UnitSpec,
+    BUILD_TIME_LIMIT, BuildSpec, ContainerUnitSpec, FETCH_TIME_LIMIT, FetchSpec, HelperResponse,
+    UnitSpec,
 };
 
 use crate::build::{Stage, command};
+use crate::containers::Places;
 use crate::logs::Journal;
 use crate::runner::{Line, Lines, OutputLimits};
 use crate::system::Paths;
@@ -17,6 +19,19 @@ use crate::system::Paths;
 #[must_use]
 pub fn render_unit(spec: &UnitSpec) -> String {
     crate::unit::render(spec)
+}
+
+/// The unit the helper writes for one instance of a container app under
+/// systemd `version`, at the real places.
+#[must_use]
+pub fn render_container_unit(spec: &ContainerUnitSpec, version: u32) -> String {
+    let paths = Paths::system(PathBuf::from("/var/lib/rakitra/env-staging"));
+    let places = Places {
+        base: paths.app_data.join(spec.app.as_str()).join("containers"),
+        run: paths.container_run.join(spec.app.as_str()),
+        host_ports: Vec::new(),
+    };
+    crate::containers::render_instance(spec, &places, version)
 }
 
 /// The absolute path of the program `spec` starts.

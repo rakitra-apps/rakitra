@@ -289,6 +289,7 @@ mod tests {
                 name: name.parse().unwrap(),
                 memory: None,
                 cpu: None,
+                runtime: rakitra_core::AppRuntime::Native,
             };
             ids.push(db.create_app(&owner(), &new).await.unwrap().id);
         }
@@ -310,7 +311,7 @@ mod tests {
 
     /// A `POST` to `target` with `headers` and `body`.
     fn post(target: &str, headers: &[(&str, &str)], body: &str) -> Vec<u8> {
-        let mut raw = format!("POST {target} HTTP/1.1\r\nHost: rakitrad\r\n");
+        let mut raw = format!("POST {target} HTTP/1.1\r\nHost: rakitra\r\n");
         for (name, value) in headers {
             write!(raw, "{name}: {value}\r\n").unwrap();
         }
@@ -675,11 +676,11 @@ mod tests {
         let [web, ..] = apps(&f).await;
         let target = at(GITLAB_HOOK_PATH, &web.to_string());
         let declared = format!(
-            "POST {target} HTTP/1.1\r\nHost: rakitrad\r\nContent-Length: {}\r\n\r\n",
+            "POST {target} HTTP/1.1\r\nHost: rakitra\r\nContent-Length: {}\r\n\r\n",
             MAX_HOOK_BODY_BYTES + 1
         );
         let mut chunked = format!(
-            "POST {target} HTTP/1.1\r\nHost: rakitrad\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "POST {target} HTTP/1.1\r\nHost: rakitra\r\nTransfer-Encoding: chunked\r\n\r\n"
         )
         .into_bytes();
         let chunk = vec![b' '; 64 * 1024];

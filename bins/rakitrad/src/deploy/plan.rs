@@ -6,11 +6,13 @@
 
 use std::time::Duration;
 
-use rakitra_build::{Arch, CURL, Curl, ProjectKind, Toolchains};
-use rakitra_core::{AppName, CommandArg, DeploymentId, HealthPath, ReleasePath};
+use rakitra_build::{Arch, CURL, Curl, ImageSource, ProjectKind, Toolchains};
+use rakitra_core::{
+    AppName, CommandArg, DeploymentId, HealthPath, ReleasePath, Service, Services, ServicesError,
+};
 use rakitra_db::{StartCommand, StartProgram};
 use rakitra_ipc::helper::BuildSpec;
-use rakitra_link::{WirePlan, WireStart};
+use rakitra_link::{WireImageSource, WirePlan, WireStart};
 use tracing::info;
 
 use super::layout::Layout;
@@ -50,6 +52,105 @@ pub(crate) enum Planned {
         /// The path the health check asks for.
         health: Option<HealthPath>,
     },
+}
+
+/// The services of a Compose app as a worker sends them.
+pub(crate) fn services_to_wire(
+    services: &Services<ImageSource>,
+) -> Result<Services<WireImageSource>, ServicesError> {
+    map_images(services, |image| match image {
+        ImageSource::Pull(image) => WireImageSource::Pull {
+            image: image.clone(),
+        },
+        ImageSource::Build {
+            context,
+            dockerfile,
+        } => WireImageSource::Build {
+            context: context.clone(),
+            dockerfile: dockerfile.clone(),
+        },
+    })
+}
+
+/// The services a worker read from a Compose file.
+pub(crate) fn services_from_wire(
+    services: &Services<WireImageSource>,
+) -> Result<Services<ImageSource>, ServicesError> {
+    map_images(services, |image| match image {
+        WireImageSource::Pull { image } => ImageSource::Pull(image.clone()),
+        WireImageSource::Build {
+            context,
+            dockerfile,
+        } => ImageSource::Build {
+            context: context.clone(),
+            dockerfile: dockerfile.clone(),
+        },
+    })
+}
+
+fn map_images<A, B>(
+    services: &Services<A>,
+    image: impl Fn(&A) -> B,
+) -> Result<Services<B>, ServicesError> {
+    let services: Vec<Service<B>> = services
+        .as_slice()
+        .iter()
+        .map(|service| Service {
+            name: service.name.clone(),
+            image: image(&service.image),
+            command: service.command.clone(),
+            env: service.env.clone(),
+            volumes: service.volumes.clone(),
+        })
+        .collect();
+    Services::try_from(services)
+}
+
+/// The Dockerfile a container app's image is built with, read from the
+/// deployment's source.
+pub(crate) async fn plan_image(
+    layout: &Layout,
+    app: &AppName,
+    deployment: DeploymentId,
+) -> Result<ReleasePath, Failure> {
+    let name = app.clone();
+    on_disk(layout, move |layout| {
+        if !layout.has_source(&name, deployment)? {
+            anyhow::bail!("the deployment has no source directory");
+        }
+        Ok(rakitra_build::dockerfile(&layout.source(&name, deployment)))
+    })
+    .await
+    .map_err(|e| build_failed("reading the source", &format!("{e:#}")))?
+    .map_err(|e| {
+        build_failed(
+            "finding the Dockerfile",
+            &format!("{:#}", anyhow::Error::new(e)),
+        )
+    })
+}
+
+/// The services of a Compose app, read from the deployment's source.
+pub(crate) async fn plan_compose(
+    layout: &Layout,
+    app: &AppName,
+    deployment: DeploymentId,
+) -> Result<Services<ImageSource>, Failure> {
+    let name = app.clone();
+    on_disk(layout, move |layout| {
+        if !layout.has_source(&name, deployment)? {
+            anyhow::bail!("the deployment has no source directory");
+        }
+        Ok(rakitra_build::compose(&layout.source(&name, deployment)))
+    })
+    .await
+    .map_err(|e| build_failed("reading the source", &format!("{e:#}")))?
+    .map_err(|e| {
+        build_failed(
+            "reading the Compose file",
+            &format!("{:#}", anyhow::Error::new(e)),
+        )
+    })
 }
 
 /// Detects the project in a deployment's source, installs its toolchain,

@@ -46,6 +46,9 @@ pub enum CryptoError {
     /// The credentials of a DNS provider must hold 1 byte to 4 KiB.
     #[error("the credentials of a DNS provider must be 1 to 4096 bytes")]
     InvalidDnsProvider,
+    /// A secret or config must hold 1 byte to 32 KiB.
+    #[error("a secret or config must be 1 to 32768 bytes")]
+    InvalidServerItem,
     /// The private key of the CA must hold 1 byte to 16 KiB.
     #[error("the private key of the CA must be 1 to 16384 bytes")]
     InvalidCaKey,

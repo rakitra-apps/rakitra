@@ -91,25 +91,44 @@ pub(crate) const ENVIRONMENT_HAS_APPS: &str =
 pub(crate) const DELETE_ENVIRONMENT: &str = "DELETE FROM environments WHERE id = ?1";
 
 pub(crate) const INSERT_APP: &str = "INSERT INTO apps \
-     (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at) \
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+     (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at, runtime, \
+     image, container_port, writable_root, capabilities, compose) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
+
+pub(crate) const SET_CONTAINER_OPTIONS: &str =
+    "UPDATE apps SET writable_root = ?2, capabilities = ?3 WHERE id = ?1";
 
 pub(crate) const APP: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at FROM apps WHERE id = ?1";
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities, compose FROM apps WHERE id = ?1";
 
 pub(crate) const APP_BY_NAME: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at FROM apps WHERE name = ?1";
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities, compose FROM apps WHERE name = ?1";
 
 pub(crate) const APPS: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
-     cpu_percent, created_at FROM apps WHERE environment_id = ?1 ORDER BY name";
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities, compose FROM apps WHERE environment_id = ?1 ORDER BY name";
 
 /// Every app, or the one named `?1` when it is not NULL, with the project
 /// and environment it lives in.
 pub(crate) const APP_LISTINGS: &str = "SELECT a.id, a.environment_id, a.server_id, a.name, \
-     a.memory_bytes, a.cpu_percent, a.created_at, p.id, p.name, e.name \
+     a.memory_bytes, a.cpu_percent, a.created_at, a.runtime, a.image, a.container_port, a.writable_root, \
+     a.capabilities, a.compose, p.id, \
+     p.name, e.name \
      FROM apps a JOIN environments e ON e.id = a.environment_id \
      JOIN projects p ON p.id = e.project_id \
      WHERE ?1 IS NULL OR a.name = ?1 ORDER BY a.name";
+
+pub(crate) const SET_APP_IMAGE: &str = "UPDATE apps SET image = ?2 WHERE id = ?1";
+
+pub(crate) const INSERT_IMAGE_RELEASE: &str =
+    "INSERT INTO image_releases (release_id, image) VALUES (?1, ?2)";
+
+pub(crate) const IMAGE_RELEASE: &str = "SELECT image FROM image_releases WHERE release_id = ?1";
+
+pub(crate) const INSERT_COMPOSE_RELEASE: &str =
+    "INSERT INTO compose_releases (release_id, services) VALUES (?1, ?2)";
+
+pub(crate) const COMPOSE_RELEASE: &str =
+    "SELECT services FROM compose_releases WHERE release_id = ?1";
 
 pub(crate) const APP_NAME_CLEANING: &str =
     "SELECT EXISTS (SELECT 1 FROM app_cleanups WHERE name = ?1)";
@@ -137,6 +156,48 @@ pub(crate) const LIVE_RELEASE_OF: &str =
     "SELECT release_id FROM instances WHERE app_id = ?1 AND role = 'live'";
 
 pub(crate) const APP_NAME_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM apps WHERE name = ?1)";
+
+// Connections between apps (ADR 0049).
+
+pub(crate) const APP_STRICT: &str = "SELECT strict FROM apps WHERE id = ?1";
+
+/// The apps of the server `?1` that need network rules.
+pub(crate) const SERVER_NETWORK_APPS: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
+     cpu_percent, created_at, runtime, image, container_port, writable_root, capabilities, compose FROM apps \
+     WHERE server_id = ?1 AND (strict OR EXISTS (SELECT 1 FROM connections WHERE source_app_id = apps.id)) \
+     ORDER BY name";
+
+pub(crate) const SET_APP_STRICT: &str = "UPDATE apps SET strict = ?2 WHERE id = ?1";
+
+pub(crate) const APP_CONNECTIONS: &str = "SELECT c.source_app_id, c.name, c.target_app_id, a.name, \
+     c.target_address, c.port, c.created_at \
+     FROM connections c LEFT JOIN apps a ON a.id = c.target_app_id \
+     WHERE c.source_app_id = ?1 ORDER BY c.name";
+
+pub(crate) const CONNECTION_NAME_TAKEN: &str =
+    "SELECT EXISTS (SELECT 1 FROM connections WHERE source_app_id = ?1 AND name = ?2)";
+
+pub(crate) const CONNECTION_COUNT: &str =
+    "SELECT COUNT(*) FROM connections WHERE source_app_id = ?1";
+
+// The lowest port from 30000 to 30999 no connection has.
+pub(crate) const FREE_CONNECTION_PORT: &str = "WITH RECURSIVE ports (port) AS ( \
+         SELECT 30000 UNION ALL SELECT port + 1 FROM ports WHERE port < 30999) \
+     SELECT port FROM ports WHERE port NOT IN (SELECT port FROM connections) \
+     ORDER BY port LIMIT 1";
+
+pub(crate) const INSERT_CONNECTION: &str = "INSERT INTO connections \
+     (source_app_id, name, target_app_id, target_address, port, created_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+
+pub(crate) const DELETE_CONNECTION: &str =
+    "DELETE FROM connections WHERE source_app_id = ?1 AND name = ?2";
+
+pub(crate) const DELETE_APP_CONNECTIONS: &str = "DELETE FROM connections WHERE source_app_id = ?1";
+
+// An app's own connections go with it, so only those of others count.
+pub(crate) const APP_HAS_CONNECTIONS_TO_IT: &str = "SELECT EXISTS (SELECT 1 FROM connections \
+     WHERE target_app_id = ?1 AND source_app_id <> ?1)";
 
 pub(crate) const APP_HAS_DOMAINS: &str = "SELECT EXISTS (SELECT 1 FROM domains WHERE app_id = ?1)";
 
@@ -259,6 +320,61 @@ pub(crate) const DNS_PROVIDER_STALE: &str = "SELECT id, sealed FROM dns_provider
 
 // Re-seals only if the row still holds the bytes that were opened.
 pub(crate) const REKEY_DNS_PROVIDER: &str = "UPDATE dns_providers SET key_id = ?3, sealed = ?4 \
+     WHERE id = ?1 AND sealed = ?2";
+
+// Rakitra's own secrets and configs (ADR 0052).
+pub(crate) const PUT_SERVER_ITEM: &str = "INSERT INTO server_items \
+     (id, server_id, kind, name, sealed, key_id, updated_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (id) DO UPDATE SET \
+     sealed = excluded.sealed, key_id = excluded.key_id, updated_at = excluded.updated_at";
+
+pub(crate) const SERVER_ITEM_COUNT: &str =
+    "SELECT count(*) FROM server_items WHERE server_id = ?1 AND kind = ?2";
+
+// Never the sealed bytes.
+pub(crate) const SERVER_ITEMS: &str = "SELECT name, updated_at FROM server_items \
+     WHERE server_id = ?1 AND kind = ?2 ORDER BY name";
+
+pub(crate) const SERVER_ITEM_VALUE: &str = "SELECT key_id, sealed FROM server_items WHERE id = ?1";
+
+pub(crate) const DELETE_SERVER_ITEM: &str = "DELETE FROM server_items WHERE id = ?1";
+
+// Which container uses which of them (migration 0031).
+pub(crate) const INSERT_CONTAINER_ITEM: &str = "INSERT INTO server_container_items \
+     (server_id, engine, container, container_id, pod, kind, name, restarts, stopped) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)";
+
+pub(crate) const CONTAINER_ITEMS: &str = "SELECT server_id, engine, container, container_id, \
+     pod, kind, name, restarts, stopped FROM server_container_items \
+     ORDER BY server_id, engine, container, kind, name";
+
+pub(crate) const DELETE_CONTAINER_ITEMS: &str = "DELETE FROM server_container_items \
+     WHERE server_id = ?1 AND engine = ?2 AND container = ?3";
+
+pub(crate) const STOP_CONTAINER_ITEMS: &str = "UPDATE server_container_items SET stopped = ?4 \
+     WHERE server_id = ?1 AND engine = ?2 AND container = ?3";
+
+pub(crate) const SERVER_ITEM_USERS: &str = "SELECT count(*) FROM server_container_items \
+     WHERE server_id = ?1 AND kind = ?2 AND name = ?3";
+
+pub(crate) const SERVER_ITEM_KEY_COUNTS: &str =
+    "SELECT key_id, count(*) FROM server_items GROUP BY key_id ORDER BY key_id";
+
+// Up to three items per key that seals any, the lowest rowids.
+pub(crate) const SERVER_ITEM_KEY_SAMPLES: &str = "SELECT id, key_id, sealed FROM server_items \
+     WHERE rowid IN ( \
+         SELECT rowid FROM ( \
+             SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \
+             FROM server_items) \
+         WHERE n <= 3) \
+     ORDER BY key_id, rowid";
+
+// Rotation: items sealed with a key other than ?1, after the id ?2, at most ?3.
+pub(crate) const SERVER_ITEM_STALE: &str = "SELECT id, sealed FROM server_items \
+     WHERE key_id <> ?1 AND id > ?2 ORDER BY id LIMIT ?3";
+
+// Re-seals only if the row still holds the bytes that were opened.
+pub(crate) const REKEY_SERVER_ITEM: &str = "UPDATE server_items SET key_id = ?3, sealed = ?4 \
      WHERE id = ?1 AND sealed = ?2";
 
 pub(crate) const CERTIFICATE_ATTEMPT: &str = "SELECT failures, next_attempt, last_error \
@@ -764,14 +880,14 @@ pub(crate) const DELETE_RELEASE_ARGS: &str = "DELETE FROM release_args WHERE rel
 pub(crate) const DELETE_RELEASE: &str = "DELETE FROM releases WHERE id = ?1";
 
 pub(crate) const INSERT_DEPLOYMENT: &str = "INSERT INTO deployments \
-     (id, app_id, release_id, kind, state, failure, actor, created_at, finished_at) \
-     VALUES (?1, ?2, ?3, ?4, 'queued', NULL, ?5, ?6, NULL)";
+     (id, app_id, release_id, kind, state, failure, actor, created_at, finished_at, image) \
+     VALUES (?1, ?2, ?3, ?4, 'queued', NULL, ?5, ?6, NULL, ?7)";
 
 pub(crate) const DEPLOYMENT: &str = "SELECT id, app_id, release_id, kind, state, failure, actor, \
-     created_at, finished_at FROM deployments WHERE id = ?1";
+     created_at, finished_at, image FROM deployments WHERE id = ?1";
 
 pub(crate) const DEPLOYMENTS: &str = "SELECT id, app_id, release_id, kind, state, failure, actor, \
-     created_at, finished_at FROM deployments WHERE app_id = ?1 AND id < ?2 \
+     created_at, finished_at, image FROM deployments WHERE app_id = ?1 AND id < ?2 \
      ORDER BY id DESC LIMIT ?3";
 
 pub(crate) const QUEUED_COUNT: &str =
@@ -781,7 +897,7 @@ pub(crate) const DEPLOYMENT_AT_WORK: &str = "SELECT EXISTS (SELECT 1 FROM deploy
      WHERE app_id = ?1 AND state IN ('building', 'starting', 'switching'))";
 
 pub(crate) const NEXT_QUEUED: &str = "SELECT id, app_id, release_id, kind, state, failure, actor, \
-     created_at, finished_at FROM deployments WHERE app_id = ?1 AND state = 'queued' \
+     created_at, finished_at, image FROM deployments WHERE app_id = ?1 AND state = 'queued' \
      AND id NOT IN (SELECT deployment_id FROM receiving_uploads) ORDER BY id LIMIT 1";
 
 pub(crate) const INSERT_RECEIVING_UPLOAD: &str =
@@ -794,11 +910,11 @@ pub(crate) const DELETE_RECEIVING_UPLOAD: &str =
     "DELETE FROM receiving_uploads WHERE deployment_id = ?1";
 
 pub(crate) const RECEIVING_UPLOADS: &str = "SELECT id, app_id, release_id, kind, state, failure, \
-     actor, created_at, finished_at FROM deployments \
+     actor, created_at, finished_at, image FROM deployments \
      WHERE id IN (SELECT deployment_id FROM receiving_uploads) ORDER BY id";
 
 pub(crate) const DEPLOYMENTS_IN: &str = "SELECT id, app_id, release_id, kind, state, failure, \
-     actor, created_at, finished_at FROM deployments WHERE state = ?1 ORDER BY id";
+     actor, created_at, finished_at, image FROM deployments WHERE state = ?1 ORDER BY id";
 
 pub(crate) const SET_DEPLOYMENT_STATE: &str = "UPDATE deployments SET state = ?2 WHERE id = ?1";
 
@@ -888,8 +1004,24 @@ pub(crate) const WRITES: &[&str] = &[
     ENVIRONMENT_HAS_APPS,
     DELETE_ENVIRONMENT,
     INSERT_APP,
+    SET_APP_IMAGE,
+    INSERT_IMAGE_RELEASE,
+    IMAGE_RELEASE,
+    INSERT_COMPOSE_RELEASE,
+    COMPOSE_RELEASE,
     APP,
     APP_NAME_TAKEN,
+    APP_STRICT,
+    SERVER_NETWORK_APPS,
+    SET_APP_STRICT,
+    APP_CONNECTIONS,
+    CONNECTION_NAME_TAKEN,
+    CONNECTION_COUNT,
+    FREE_CONNECTION_PORT,
+    INSERT_CONNECTION,
+    DELETE_CONNECTION,
+    DELETE_APP_CONNECTIONS,
+    APP_HAS_CONNECTIONS_TO_IT,
     APP_HAS_DOMAINS,
     DELETE_APP,
     INSERT_RELEASE,
@@ -949,6 +1081,12 @@ pub(crate) const WRITES: &[&str] = &[
     INSERT_DNS_PROVIDER,
     DELETE_DNS_PROVIDER,
     REKEY_DNS_PROVIDER,
+    PUT_SERVER_ITEM,
+    INSERT_CONTAINER_ITEM,
+    DELETE_CONTAINER_ITEMS,
+    STOP_CONTAINER_ITEMS,
+    DELETE_SERVER_ITEM,
+    REKEY_SERVER_ITEM,
     SET_CERTIFICATE_ATTEMPT,
     END_CERTIFICATE_WAIT,
     DELETE_CERTIFICATE_ATTEMPT,
@@ -1031,6 +1169,8 @@ pub(crate) const READS: &[&str] = &[
     ENVIRONMENTS,
     APP,
     APP_BY_NAME,
+    APP_STRICT,
+    APP_CONNECTIONS,
     APPS,
     DOMAIN,
     DOMAINS,
@@ -1048,6 +1188,14 @@ pub(crate) const READS: &[&str] = &[
     DNS_PROVIDER_KEY_COUNTS,
     DNS_PROVIDER_KEY_SAMPLES,
     DNS_PROVIDER_STALE,
+    SERVER_ITEM_COUNT,
+    CONTAINER_ITEMS,
+    SERVER_ITEM_USERS,
+    SERVER_ITEMS,
+    SERVER_ITEM_VALUE,
+    SERVER_ITEM_KEY_COUNTS,
+    SERVER_ITEM_KEY_SAMPLES,
+    SERVER_ITEM_STALE,
     CERTIFICATE_ATTEMPT,
     ACME_CANDIDATES,
     APP_CERTIFICATES,
@@ -1090,6 +1238,7 @@ pub(crate) const READS: &[&str] = &[
     DEPLOYMENT,
     DEPLOYMENTS,
     DEPLOYMENTS_IN,
+    SERVER_NETWORK_APPS,
     INSTANCES,
 ];
 

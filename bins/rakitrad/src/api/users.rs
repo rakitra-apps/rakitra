@@ -397,7 +397,7 @@ mod tests {
         let token = auth[0].1.clone();
         let broken = |method: &str, path: &str| {
             format!(
-                "{method} {path} HTTP/1.1\r\nHost: x\r\nAuthorization: {token}\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n"
+                "{method} {path} HTTP/1.1\r\nHost: rakitra\r\nAuthorization: {token}\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n"
             )
         };
 

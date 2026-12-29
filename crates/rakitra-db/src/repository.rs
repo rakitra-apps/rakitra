@@ -9,8 +9,8 @@
 //! The database's UNIQUE and foreign-key constraints stay as the backstop.
 
 use rakitra_core::{
-    AppId, AppName, AuditEventId, DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname,
-    ProjectId, ProjectName, ServerId, ServerName,
+    AppId, AppName, AppRuntime, AuditEventId, ContainerOptions, DomainHost, DomainId,
+    EnvironmentId, EnvironmentName, Hostname, ProjectId, ProjectName, ServerId, ServerName,
 };
 use rusqlite::{Connection, Params, Row, params};
 
@@ -447,6 +447,7 @@ impl Database {
             name: new.name.clone(),
             memory: new.memory,
             cpu: new.cpu,
+            runtime: new.runtime.clone(),
             created_at_unix_ms: now_unix_ms(),
         };
         let actor = actor.clone();
@@ -471,7 +472,33 @@ impl Database {
                     .map(|size| i64::try_from(size.bytes()).unwrap_or(i64::MAX));
                 let cpu = app.cpu.map(u16::from);
                 let id = app.id.to_string();
-                let row = params![id, environment, server, name, memory, cpu, now];
+                let runtime = app.runtime.name();
+                let container = app.runtime.container();
+                let image = container
+                    .and_then(|container| container.image.as_ref())
+                    .map(rakitra_core::ImageRef::as_str);
+                let port = container.map(|container| container.port.get());
+                let writable_root =
+                    container.is_some_and(|container| container.options.writable_root);
+                let capabilities = container.map_or_else(String::new, |container| {
+                    workload::capability_list(&container.options.capabilities)
+                });
+                let compose = container.is_some_and(|container| container.compose);
+                let row = params![
+                    id,
+                    environment,
+                    server,
+                    name,
+                    memory,
+                    cpu,
+                    now,
+                    runtime,
+                    image,
+                    port,
+                    writable_root,
+                    capabilities,
+                    compose
+                ];
                 tx.execute(sql::INSERT_APP, row)?;
                 let target = target(name, &app.id);
                 Ok((app, target))
@@ -535,16 +562,59 @@ impl Database {
         .await
     }
 
-    /// Deletes an app that has no domains, env vars or deployments under
-    /// way left, with its instances, deployments, releases and Git source,
+    /// Replaces what relaxes a container app's defaults (ADR 0045), and
+    /// records what it now is in the audit log. It takes effect at the next
+    /// deployment.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown app,
+    /// [`DbError::NotContainerApp`] for a native one, and the errors of
+    /// writing.
+    pub async fn set_container_options(
+        &self,
+        actor: &Actor,
+        id: AppId,
+        options: &ContainerOptions,
+    ) -> Result<App, DbError> {
+        let (actor, options, now) = (actor.clone(), options.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "app.container_options", now, |tx| {
+                let key = id.to_string();
+                let mut app = find(tx, sql::APP, [&key], workload::app, "app")?;
+                let AppRuntime::Container(container) = &mut app.runtime else {
+                    return Err(DbError::NotContainerApp);
+                };
+                let capabilities = workload::capability_list(&options.capabilities);
+                let row = params![key, options.writable_root, capabilities];
+                tx.execute(sql::SET_CONTAINER_OPTIONS, row)?;
+                let target = format!(
+                    "{} writable_root={} capabilities={}",
+                    app.name.as_str(),
+                    options.writable_root,
+                    if capabilities.is_empty() {
+                        "none"
+                    } else {
+                        &capabilities
+                    },
+                );
+                container.options = options;
+                Ok((app, target))
+            })
+        })
+        .await
+    }
+
+    /// Deletes an app that has no domains, env vars, deployments under way
+    /// or connections from other apps left, with its connections, instances, deployments, releases and Git source,
     /// and records it in `app_cleanups` for the deploy engine to remove
     /// what runs on the server. Until that is done, no new app takes its name.
     ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown app, [`DbError::InUse`] while
-    /// it has domains, env vars or deployments under way, and the errors of
-    /// writing.
+    /// it has domains, env vars, deployments under way or connections from
+    /// other apps, and the errors of writing.
     pub async fn delete_app(&self, actor: &Actor, id: AppId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
@@ -563,6 +633,11 @@ impl Database {
                 refuse_if(tx, sql::APP_HAS_ENV_VARS, [&key], used)?;
                 let used = DbError::InUse {
                     what: "app",
+                    by: "connections from other apps",
+                };
+                refuse_if(tx, sql::APP_HAS_CONNECTIONS_TO_IT, [&key], used)?;
+                let used = DbError::InUse {
+                    what: "app",
                     by: "deployments under way",
                 };
                 refuse_if(tx, sql::APP_HAS_UNFINISHED_DEPLOYMENTS, [&key], used)?;
@@ -578,6 +653,7 @@ impl Database {
                     params![app.name.as_str(), now, server],
                 )?;
                 tx.execute(sql::INSERT_CLEANUP_PORTS, params![&key, app.name.as_str()])?;
+                tx.execute(sql::DELETE_APP_CONNECTIONS, [&key])?;
                 tx.execute(sql::DELETE_APP_INSTANCES, [&key])?;
                 tx.execute(sql::DELETE_APP_SITE, [&key])?;
                 tx.execute(sql::DELETE_APP_DEPLOYMENTS, [&key])?;

@@ -18,14 +18,19 @@ const MARK: &str = "RAKITRA_RUN_NAMESPACE";
 
 /// Runs `body` as root of a new namespace: in a child process when this is
 /// the parent, directly when it is the child. The test fails when the
-/// namespace cannot be made.
-fn in_namespace(name: &str, body: impl FnOnce()) {
+/// namespace cannot be made. `name` is the test's path, or its name when it
+/// is in this module.
+pub(crate) fn in_namespace(name: &str, body: impl FnOnce()) {
     if std::env::var_os(MARK).is_some() {
         body();
         return;
     }
     let exe = std::env::current_exe().unwrap();
-    let path = format!("nstests::{name}");
+    let path = if name.contains("::") {
+        name.to_owned()
+    } else {
+        format!("nstests::{name}")
+    };
     let out = Command::new("unshare")
         .args(["-Urm", "--map-users=auto", "--map-groups=auto"])
         .arg(exe)
@@ -33,8 +38,9 @@ fn in_namespace(name: &str, body: impl FnOnce()) {
         .env(MARK, "1")
         .output()
         .unwrap();
+    // A path that names no test would pass without running anything.
     assert!(
-        out.status.success(),
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
@@ -58,7 +64,7 @@ fn plan() -> Plan {
     Plan::new(&spec)
 }
 
-fn tmpfs_on(path: &str) {
+pub(crate) fn tmpfs_on(path: &str) {
     fs::create_dir_all(path).unwrap();
     mount("tmpfs", path, "tmpfs", MountFlags::empty(), None).unwrap();
 }
@@ -356,11 +362,49 @@ fn an_app_user_that_is_not_in_the_passwd_file_is_refused() {
                 spec,
                 allow_degraded: false,
                 check: true,
-                job: false,
+                kind: crate::Kind::Instance,
             })
             .unwrap_err();
 
             assert!(matches!(error, crate::RunError::Account(_)), "{error}");
+        },
+    );
+}
+
+#[test]
+fn a_podman_spec_and_each_kind_without_its_user_are_checked() {
+    in_namespace(
+        "a_podman_spec_and_each_kind_without_its_user_are_checked",
+        || {
+            let dir = tempfile::tempdir().unwrap();
+            let jobs = tempfile::tempdir().unwrap();
+            let podman = dir.path().join("build-web.json");
+            write_private(
+                &podman,
+                r#"{"app":"web","cgroup":"task","memory":null,"cpu_percent":null,"pids":64,"home":"/h","env_file":false,"start":[],"stop":[]}"#,
+            );
+            let job = jobs.path().join("build-web.json");
+            write_private(&job, JOB);
+            let check = |spec: &Path, kind| {
+                crate::run(&Options {
+                    spec: spec.to_path_buf(),
+                    allow_degraded: false,
+                    check: true,
+                    kind,
+                })
+            };
+            let kind = crate::Kind::Podman { stop: false };
+
+            passwd_with_the_app();
+            check(&podman, kind).unwrap();
+            fs::write("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\n").unwrap();
+            for (spec, kind) in [(&podman, kind), (&job, crate::Kind::Job)] {
+                let error = check(spec, kind).unwrap_err();
+                assert!(matches!(error, crate::RunError::Account(_)), "{error}");
+            }
+            let missing = dir.path().join("none.json");
+            let error = check(&missing, kind).unwrap_err();
+            assert!(matches!(error, crate::RunError::Spec(_)), "{error}");
         },
     );
 }
@@ -386,7 +430,7 @@ fn a_launch_stops_at_the_first_step_that_fails() {
             spec,
             allow_degraded: false,
             check: false,
-            job: false,
+            kind: crate::Kind::Instance,
         })
         .unwrap_err();
 
@@ -413,7 +457,7 @@ fn a_job_launch_reads_its_variables_and_env_file_and_stops_at_the_cgroup() {
                 spec: job,
                 allow_degraded: false,
                 check: false,
-                job: true,
+                kind: crate::Kind::Job,
             })
             .unwrap_err();
 
@@ -437,7 +481,7 @@ fn an_env_file_that_is_refused_stops_the_launch_before_the_cgroup() {
                 spec,
                 allow_degraded: false,
                 check: false,
-                job: false,
+                kind: crate::Kind::Instance,
             })
             .unwrap_err();
 
@@ -526,7 +570,7 @@ fn a_job_without_an_env_file_launches_without_reading_one() {
                 spec: job,
                 allow_degraded: false,
                 check: false,
-                job: true,
+                kind: crate::Kind::Job,
             })
             .unwrap_err();
 
@@ -584,4 +628,62 @@ fn sealing_makes_the_release_read_only_or_names_the_mount_it_could_not() {
             }
         },
     );
+}
+
+#[test]
+fn a_podman_user_keeps_only_what_maps_its_containers_users() {
+    in_namespace(
+        "a_podman_user_keeps_only_what_maps_its_containers_users",
+        || {
+            use rustix::thread::CapabilitySet;
+            let account = Account {
+                uid: 1001,
+                gid: 1001,
+                home: "/home/rk-web".to_owned(),
+            };
+
+            crate::identity::drop_to_podman_user(&account).unwrap();
+
+            for capability in CapabilitySet::all().iter() {
+                if rustix::thread::capability_is_in_bounding_set(capability) == Ok(true) {
+                    assert!(
+                        [
+                            CapabilitySet::SETUID,
+                            CapabilitySet::SETGID,
+                            CapabilitySet::SYS_ADMIN,
+                            CapabilitySet::DAC_OVERRIDE,
+                        ]
+                        .contains(&capability),
+                        "{capability:?}"
+                    );
+                }
+            }
+            assert_eq!(rustix::process::getuid().as_raw(), 1001);
+            assert!(!rustix::thread::no_new_privs().unwrap());
+            let error = crate::identity::drop_to_podman_user(&account).unwrap_err();
+            assert!(
+                matches!(error, crate::identity::IdentityError::Call { .. }),
+                "{error}"
+            );
+        },
+    );
+}
+
+#[test]
+fn checking_a_podman_spec_accepts_it_and_runs_nothing() {
+    in_namespace("checking_a_podman_spec_accepts_it_and_runs_nothing", || {
+        passwd_with_the_app();
+        let text = r#"{"app":"web","cgroup":"task","memory":null,"cpu_percent":null,"pids":64,"home":"/h","env_file":false,"start":[],"stop":[]}"#;
+        let spec: rakitra_ipc::helper::PodmanSpec = serde_json::from_str(text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(format!("{}.json", spec.cgroup.name(&spec.app)));
+        write_private(&path, text);
+
+        let code =
+            crate::main_with_args(run_args(&["--check", "--podman", path.to_str().unwrap()]));
+
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+    });
 }

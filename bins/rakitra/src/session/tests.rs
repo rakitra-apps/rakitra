@@ -1302,3 +1302,8 @@ fn forgetting_a_token_that_cannot_be_saved_is_an_error() {
         assert!(result.is_err());
     }
 }
+
+#[test]
+fn an_answer_that_is_no_object_has_no_token_to_leave_out() {
+    assert_eq!(without_token(b"[1]"), b"[1]\n");
+}

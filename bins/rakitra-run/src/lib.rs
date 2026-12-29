@@ -16,6 +16,7 @@ pub mod identity;
 pub mod mounts;
 pub mod passwd;
 pub mod plan;
+pub mod podman;
 pub mod spec;
 
 #[cfg(test)]
@@ -41,8 +42,22 @@ pub struct Options {
     pub allow_degraded: bool,
     /// Only read and check the spec, without launching anything.
     pub check: bool,
-    /// The file is a job (a build step or a clone), not an instance's spec.
-    pub job: bool,
+    /// What the file describes.
+    pub kind: Kind,
+}
+
+/// What a spec file describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// An instance of an app.
+    Instance,
+    /// A job: a build step or a clone.
+    Job,
+    /// A run of `podman` (ADR 0045), or of its stop commands.
+    Podman {
+        /// Run the stop commands.
+        stop: bool,
+    },
 }
 
 fn command() -> Command {
@@ -66,6 +81,20 @@ fn command() -> Command {
                 .long("job")
                 .action(ArgAction::SetTrue)
                 .help("The file is a build or clone job, not an instance's spec"),
+        )
+        .arg(
+            Arg::new("podman")
+                .long("podman")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("job")
+                .help("The file is a run of podman, without no_new_privs"),
+        )
+        .arg(
+            Arg::new("stop")
+                .long("stop")
+                .action(ArgAction::SetTrue)
+                .requires("podman")
+                .help("Run the stop commands of a podman spec"),
         )
         .arg(
             Arg::new("check")
@@ -94,7 +123,16 @@ where
             .unwrap_or_default(),
         allow_degraded: matches.get_flag("allow-degraded"),
         check: matches.get_flag("check"),
-        job: matches.get_flag("job"),
+        // clap refuses --podman with --job, and --stop without --podman.
+        kind: if matches.get_flag("podman") {
+            Kind::Podman {
+                stop: matches.get_flag("stop"),
+            }
+        } else if matches.get_flag("job") {
+            Kind::Job
+        } else {
+            Kind::Instance
+        },
     })
 }
 
@@ -164,12 +202,25 @@ pub enum RunError {
     /// The app could not be started.
     #[error(transparent)]
     Exec(#[from] exec::ExecError),
+    /// `podman` could not be set up or failed.
+    #[error(transparent)]
+    Podman(#[from] podman::PodmanError),
 }
 
 /// Reads the spec and, unless only checking, launches the app. Returns only
 /// on failure: on success the process has become the app.
 fn run(options: &Options) -> Result<(), RunError> {
-    if options.job {
+    if let Kind::Podman { stop } = options.kind {
+        let spec = spec::load_podman(&options.spec)?;
+        let user = plan::user_name(&spec.app);
+        info!(app = %spec.app, cgroup = %spec.cgroup.name(&spec.app), "podman spec accepted");
+        let account = passwd::lookup(Path::new(PASSWD), &user)?;
+        if options.check {
+            return Ok(());
+        }
+        return podman::run(&spec, &account, stop);
+    }
+    if options.kind == Kind::Job {
         let job = spec::load_job(&options.spec)?;
         let plan = Plan::job(&job);
         info!(
@@ -206,7 +257,11 @@ fn run(options: &Options) -> Result<(), RunError> {
     if options.check {
         return Ok(());
     }
-    let env = envfile::load(&plan.env_file)?;
+    let mut env = envfile::load(&plan.env_file)?;
+    env.extend(envfile::load_connections(
+        std::path::Path::new(plan::CONNECT_DIR),
+        spec.app.as_str(),
+    )?);
     launch(options, &plan, &account, &env)
 }
 
@@ -254,7 +309,7 @@ mod tests {
         );
         assert!(!options.allow_degraded);
         assert!(!options.check);
-        assert!(!options.job);
+        assert_eq!(options.kind, Kind::Instance);
         assert!(parse_args(args(&[])).is_err());
     }
 
@@ -271,12 +326,12 @@ mod tests {
     #[test]
     fn job_is_a_flag_and_a_missing_job_is_refused() {
         let options = parse_args(args(&["--job", "/etc/rakitra/run/build-web.json"])).unwrap();
-        assert!(options.job);
+        assert_eq!(options.kind, Kind::Job);
         let options = Options {
             spec: PathBuf::from("/nonexistent/build-web.json"),
             allow_degraded: false,
             check: false,
-            job: true,
+            kind: Kind::Job,
         };
         assert!(matches!(
             run(&options),
@@ -290,7 +345,7 @@ mod tests {
             spec: PathBuf::from("/nonexistent/web--20001.json"),
             allow_degraded: true,
             check: false,
-            job: false,
+            kind: Kind::Instance,
         };
 
         assert!(matches!(

@@ -5,7 +5,7 @@
 //! Input arrives as text and is parsed here, once, into the `rakitra_core`
 //! types.
 
-use rakitra_core::{AppId, DeploymentId, ReleaseId};
+use rakitra_core::{AppId, DeploymentId, ImageRef, ReleaseId};
 use rakitra_db::{Database, DbError, Deployment, DeploymentKind, Release};
 
 use crate::access::{Authorized, ops};
@@ -23,6 +23,15 @@ pub enum DeployError {
     QueueFull,
     /// A deployment from Git, for an app with no Git source.
     NoGitSource,
+    /// The app runs in a container, which takes no upload or Git source.
+    ContainerApp,
+    /// A deployment of an image, for an app that does not run in a
+    /// container.
+    NotContainerApp,
+    /// The app is built from its source, so it takes no image.
+    BuiltFromSource,
+    /// The image is no reference that names its registry.
+    ImageInvalid,
     /// The database failed.
     Internal(anyhow::Error),
 }
@@ -35,6 +44,10 @@ impl std::fmt::Display for DeployError {
             Self::NeverLive => "the release was never live",
             Self::QueueFull => "the app's deployment queue is full",
             Self::NoGitSource => "the app has no Git source",
+            Self::ContainerApp => "a container app is deployed from its image",
+            Self::NotContainerApp => "the app does not run in a container",
+            Self::BuiltFromSource => "the app is built from its source",
+            Self::ImageInvalid => "the image does not name its registry",
             Self::Internal(_) => "the database failed",
         })
     }
@@ -52,6 +65,8 @@ impl From<DbError> for DeployError {
                 what: "deployment", ..
             } => Self::NeverLive,
             DbError::Full { .. } => Self::QueueFull,
+            DbError::ContainerApp => Self::ContainerApp,
+            DbError::BuiltFromSource => Self::BuiltFromSource,
             other => Self::Internal(other.into()),
         }
     }
@@ -165,6 +180,38 @@ pub async fn queue_git(
         .await?)
 }
 
+/// Queues a deployment of a container app's image: `image` if one is
+/// given, which the app then keeps, else the one the app already names.
+///
+/// # Errors
+///
+/// [`DeployError::ImageInvalid`] for text that is no image reference,
+/// [`DeployError::NotFound`] for an unknown app,
+/// [`DeployError::NotContainerApp`] for an app that runs no container,
+/// [`DeployError::QueueFull`] when 10 deployments already wait, and
+/// [`DeployError::Internal`] when the database fails.
+pub async fn queue_image(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+    image: Option<&str>,
+) -> Result<Deployment, DeployError> {
+    let image = image
+        .map(str::parse::<ImageRef>)
+        .transpose()
+        .map_err(|_| DeployError::ImageInvalid)?;
+    database
+        .queue_image_deployment(permit.actor(), app, image)
+        .await
+        .map_err(|error| match error {
+            // Not a rollback here: the app has no image to deploy.
+            DbError::Invalid {
+                what: "deployment", ..
+            } => DeployError::NotContainerApp,
+            other => other.into(),
+        })
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -201,6 +248,11 @@ mod tests {
                 },
                 "the app's deployment queue is full",
             ),
+            (
+                DbError::ContainerApp,
+                "a container app is deployed from its image",
+            ),
+            (DbError::BuiltFromSource, "the app is built from its source"),
             (DbError::Closed, "the database failed"),
         ];
         for (from, text) in cases {

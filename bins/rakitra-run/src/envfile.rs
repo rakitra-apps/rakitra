@@ -66,6 +66,19 @@ pub fn load(path: &Path) -> Result<Vec<Var>, EnvFileError> {
     parse(&bytes)
 }
 
+/// The variables of the connections of `app` in `dir`: none when the helper
+/// wrote no file.
+///
+/// # Errors
+///
+/// As [`load`], except for a missing file.
+pub fn load_connections(dir: &Path, app: &str) -> Result<Vec<Var>, EnvFileError> {
+    match load(&dir.join(format!("{app}.env"))) {
+        Err(EnvFileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        outcome => outcome,
+    }
+}
+
 /// Refuses a file of more than [`MAX_ENV_LEN`] bytes.
 fn check_len(len: usize) -> Result<(), EnvFileError> {
     if u64::try_from(len).map_or(true, |len| len > MAX_ENV_LEN) {

@@ -9,18 +9,21 @@
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use rakitra_api::{
-    APP_PATH, APPS_PATH, AppInfo, AppListings, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH,
-    Environments, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
-    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, Projects,
+    APP_CONTAINER_PATH, APP_PATH, APPS_PATH, AppContainer, AppInfo, AppListings,
+    ContainerOptionsRequest, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, Environments, NewAppRequest,
+    NewContainer, NewEnvironmentRequest, NewProjectRequest, PROJECT_ENVIRONMENTS_PATH,
+    PROJECT_PATH, PROJECTS_PATH, Projects,
 };
 use rakitra_client::Bytes;
 use rakitra_core::{
-    AppName, CpuQuota, EnvironmentName, GitUrl, MemorySize, ProjectName, ServerName,
+    AppName, Capability, ContainerPort, CpuQuota, EnvironmentName, GitUrl, ImageRef, MemorySize,
+    ProjectName, ServerName,
 };
 use serde::de::DeserializeOwned;
 
 use crate::app_config;
 use crate::call::{self, call, confirm, parse, path};
+use crate::connections;
 use crate::session::Input;
 use crate::table::{Table, utc};
 use crate::{Context, Failure, Io, Options, json_line};
@@ -79,6 +82,8 @@ pub(crate) fn commands() -> [Command; 3] {
             .subcommand(Command::new("list").about("List every app"))
             .subcommand(Command::new("show").about("Show an app").arg(name("APP")))
             .subcommand(app_create_command())
+            .subcommand(app_container_command())
+            .subcommands(connections::commands())
             .subcommand(
                 Command::new("delete")
                     .about("Delete an app and stop it")
@@ -86,6 +91,26 @@ pub(crate) fn commands() -> [Command; 3] {
                     .arg(yes()),
             ),
     ]
+}
+
+/// `rakitra app container` and its flags.
+fn app_container_command() -> Command {
+    Command::new("container")
+        .about("Set what relaxes a container app's defaults; without flags, restore them")
+        .arg(Arg::new("name").value_name("APP").required(true))
+        .arg(
+            Arg::new("writable-root")
+                .long("writable-root")
+                .action(ArgAction::SetTrue)
+                .help("Let the app write to its root filesystem"),
+        )
+        .arg(
+            Arg::new("cap")
+                .long("cap")
+                .value_name("CAP")
+                .action(ArgAction::Append)
+                .help("Add CHOWN, NET_BIND_SERVICE, SETGID or SETUID (repeatable)"),
+        )
 }
 
 /// `rakitra app create` and its flags.
@@ -132,6 +157,45 @@ fn app_create_command() -> Command {
                             .help("The repository its deployments fetch [default: none, set it later with rakitra git set]"),
                     )
                     .arg(app_config::branch().requires("git"))
+                    .arg(
+                        Arg::new("image")
+                            .long("image")
+                            .value_name("IMAGE")
+                            .requires("port")
+                            .conflicts_with("git")
+                            .help("Run this image in a rootless Podman container, such as docker.io/library/nginx:1.27 [default: a native app]"),
+                    )
+                    .arg(
+                        Arg::new("container")
+                            .long("container")
+                            .action(ArgAction::SetTrue)
+                            .requires("port")
+                            .conflicts_with("image")
+                            .help("Run it in a rootless Podman container whose image is built from its source with its Dockerfile"),
+                    )
+                    .arg(
+                        Arg::new("compose")
+                            .long("compose")
+                            .action(ArgAction::SetTrue)
+                            .requires("port")
+                            .conflicts_with_all(["image", "container"])
+                            .help("Run the services of the Compose file of its source in one rootless Podman pod"),
+                    )
+                    .arg(
+                        Arg::new("port")
+                            .long("port")
+                            .value_name("PORT")
+                            .help("The port the app listens on inside the container"),
+                    )
+                    .arg(
+                        Arg::new("engine")
+                            .long("engine")
+                            .value_name("ENGINE")
+                            .value_parser(["podman", "docker"])
+                            .requires("port")
+                            .conflicts_with("compose")
+                            .help("What runs the container; docker must already be installed on the server [default: podman]"),
+                    )
 }
 
 /// `rakitra project ...`.
@@ -265,6 +329,19 @@ pub(crate) fn app(
             let mut table = Table::new(&["name", &app.name]);
             table.row(["project", &listing.project_name]);
             table.row(["environment", &listing.environment_name]);
+            table.row(["runtime", &app.runtime]);
+            if let Some(container) = &app.container {
+                let built = if container.compose {
+                    "named by its Compose file"
+                } else {
+                    "built from its source"
+                };
+                table.row(["image", container.image.as_deref().unwrap_or(built)]);
+                table.row(["port".to_owned(), container.port.to_string()]);
+                let writable = if container.writable_root { "yes" } else { "no" };
+                table.row(["writable root", writable]);
+                table.row(["capabilities".to_owned(), capabilities(container)]);
+            }
             table.row(["memory".to_owned(), limit(app.memory)]);
             table.row(["cpu".to_owned(), limit(app.cpu)]);
             table.row(["created (UTC)".to_owned(), utc(app.created_at_unix_ms)]);
@@ -272,11 +349,16 @@ pub(crate) fn app(
             Ok(table.render().into_bytes())
         }
         Some(("create", sub)) => app_create(&mut run, sub),
+        Some(("container", sub)) => app_container(&mut run, sub),
+        Some(("connect", sub)) => connections::connect(&mut run, sub),
+        Some(("disconnect", sub)) => connections::disconnect(&mut run, sub),
+        Some(("connections", sub)) => connections::list(&mut run, sub),
+        Some(("strict", sub)) => connections::strict(&mut run, sub),
         Some(("delete", sub)) => {
             let name: AppName = parse(text(sub, "name"), "APP")?;
             run.confirm(
                 sub,
-                &format!("Delete app {name}, its releases and its data?"),
+                &format!("Delete app {name}, its releases, its data and its volumes?"),
             )?;
             run.call(&async |client| {
                 let found = call::app(client, &name).await?;
@@ -287,14 +369,53 @@ pub(crate) fn app(
         _ => {
             let raw = run.call(&async |client| client.get_raw(APPS_PATH).await)?;
             run.list(&raw, |apps: AppListings| {
-                let mut table = Table::new(&["NAME", "PROJECT", "ENVIRONMENT"]);
+                let mut table = Table::new(&["NAME", "PROJECT", "ENVIRONMENT", "RUNTIME"]);
                 for app in apps.apps {
-                    table.row([app.name, app.project_name, app.environment_name]);
+                    let row = [
+                        app.name,
+                        app.project_name,
+                        app.environment_name,
+                        app.runtime,
+                    ];
+                    table.row(row);
                 }
                 table
             })
         }
     }
+}
+
+/// The added capabilities of a container app, as `app show` prints them.
+fn capabilities(container: &AppContainer) -> String {
+    if container.capabilities.is_empty() {
+        "none".to_owned()
+    } else {
+        container.capabilities.join(", ")
+    }
+}
+
+/// `rakitra app container`.
+fn app_container(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>, Failure> {
+    let name: AppName = parse(text(matches, "name"), "APP")?;
+    let capabilities = matches
+        .get_many::<String>("cap")
+        .into_iter()
+        .flatten()
+        .map(|text| parse::<Capability>(text, "--cap").map(|found| found.as_str().to_owned()))
+        .collect::<Result<_, _>>()?;
+    let body = ContainerOptionsRequest {
+        writable_root: matches.get_flag("writable-root"),
+        capabilities,
+    };
+    let raw = run.call(&async |client| {
+        let found = call::app(client, &name).await?;
+        client
+            .put_raw(&path(APP_CONTAINER_PATH, &found.id)?, &body)
+            .await
+    })?;
+    Ok(run.done(&raw, || {
+        format!("Set the container options of {name}. They apply from the next deployment.\n")
+    }))
 }
 
 /// `rakitra app create`.
@@ -317,6 +438,29 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
         .map(|text| {
             let url = parse::<GitUrl>(text, "--git")?;
             Ok::<_, Failure>((url, app_config::branch_of(matches)?))
+        })
+        .transpose()?;
+    // clap takes --image, --container and --compose only with --port, and
+    // at most one of them.
+    let image = matches.get_one::<String>("image");
+    let container = matches
+        .get_one::<String>("port")
+        .map(|port| {
+            let compose = matches.get_flag("compose");
+            if image.is_none() && !compose && !matches.get_flag("container") {
+                return Err(crate::usage(
+                    "--port takes --image, --container or --compose".to_owned(),
+                ));
+            }
+            let image = image
+                .map(|image| parse::<ImageRef>(image, "--image"))
+                .transpose()?;
+            Ok::<_, Failure>(NewContainer {
+                image: image.map(|image| image.to_string()),
+                compose,
+                port: parse::<ContainerPort>(port, "--port")?.get(),
+                engine: matches.get_one::<String>("engine").cloned(),
+            })
         })
         .transpose()?;
     let project: ProjectName = match matches.get_one::<String>("project") {
@@ -345,6 +489,7 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
                     server_id,
                     memory: memory.map(|memory| memory.to_string()),
                     cpu: cpu.map(|cpu| cpu.to_string()),
+                    container: container.clone(),
                 },
             )
             .await

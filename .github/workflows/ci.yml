@@ -50,6 +50,22 @@ jobs:
           tool: just@1.59.0
       - run: just fmt clippy doc
 
+  web:
+    name: web lint · test · axe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: corepack enable
+      - run: just web-install
+      - run: cd web && pnpm exec playwright install --with-deps chromium
+      - run: just web
+
   test:
     name: test · coverage
     runs-on: ubuntu-24.04
@@ -155,6 +171,9 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.59.0
+      # The web UI is embedded in rakitrad. pnpm comes through corepack, at
+      # the version web/package.json names.
+      - run: corepack enable
       - run: just build ${{ matrix.arch }}
 
   mutants:
@@ -181,14 +200,15 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: ${{ env.TOOLS }}
-      # The diff of release 0.2.0 is the whole of Phase 1, far more than fits
-      # in this job, so for that branch alone it reports what it reached and
-      # does not fail on survivors (owner decision, 2026-12-26).
+      # The diffs of releases 0.2.0 and 0.3.0 are the whole of Phase 1 and of
+      # Phase 2, far more than fits in this job, so for those branches alone it
+      # reports what it reached and does not fail on survivors (owner
+      # decisions, 2026-12-26 and 2026-12-28).
       - name: Mutants in the diff (pull request)
         if: github.event_name == 'pull_request'
         env:
           SHARD: ${{ matrix.shard }}/8
-          REPORT_ONLY: ${{ github.head_ref == 'release/0.2.0' }}
+          REPORT_ONLY: ${{ github.head_ref == 'release/0.2.0' || github.head_ref == 'release/0.3.0' }}
         run: |
           mkdir -p target
           git diff "$(git merge-base "$BASE" HEAD)" -- '*.rs' > target/mutants.diff
@@ -239,6 +259,7 @@ jobs:
           - { target: helper_build, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
           - { target: helper_fetch, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
           - { target: helper_logs, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
+          - { target: helper_container_unit, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
           - { target: helper_unit, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
           - { target: core_id, paths: crates/rakitra-core }
           - { target: core_domain, paths: crates/rakitra-core }
@@ -252,6 +273,7 @@ jobs:
           - { target: auth_input, paths: "crates/rakitra-auth crates/rakitra-core" }
           - { target: build_archive, paths: "crates/rakitra-build crates/rakitra-core" }
           - { target: build_config, paths: "crates/rakitra-build crates/rakitra-core" }
+          - { target: compose_stack, paths: "crates/rakitra-build crates/rakitra-core" }
           - { target: cli_config, paths: "bins/rakitra crates/rakitra-client" }
           - { target: dns_response, paths: crates/rakitra-dns }
           - { target: cli_remote, paths: bins/rakitra }
@@ -356,6 +378,9 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.59.0
+      # The web UI is embedded in rakitrad. pnpm comes through corepack, at
+      # the version web/package.json names.
+      - run: corepack enable
       - run: just budget
 
   # The proxy against the HTTP/2 standard, on its static musl release build

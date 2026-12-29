@@ -2,11 +2,11 @@
 
 The detailed steps for [Phase 1 of the roadmap](../10-roadmap.md#phase-1-mvp-end-to-end-native-deployment-multi-server). This document is updated every time a step is merged into `develop`, so the current status can always be read here.
 
-**Change of order (2026-12-23):** the basic web UI (formerly M7) moved to [Phase 2](../10-roadmap.md#phase-2-containers-databases-full-authentication-basic-web-ui), so Phase 1 focuses on the CLI and API. Later milestones were renumbered (multi-server M8 to M7, Alpine M9 to M8, DNS-01 M10 to M9). The installer stays M6 and final testing moved from M11 to M10. All references in `docs/` were updated.
+**Change of order (2026-12-23):** the basic web UI (formerly M7) moved to [Phase 2](../10-roadmap.md#phase-2-containers-server-management-basic-web-ui), so Phase 1 focuses on the CLI and API. Later milestones were renumbered (multi-server M8 to M7, Alpine M9 to M8, DNS-01 M10 to M9). The installer stays M6 and final testing moved from M11 to M10. All references in `docs/` were updated.
 
-**Phase 1 was closed (owner decision, 2026-12-26):** the owner considers Phase 1 finished. The following items were **not done or not yet proven** and are recorded as debt, so their boxes stay empty: 10.1 (distribution matrix in CI), 10.2b (BIND/Knot and OpenRC), 10.7e (12 hour soak; only 90 minutes so far), and 10.5 (release `v0.2.0`, which still needs owner approval). CI on `develop` has also not been proven green since the fix in #181.
+**Phase 1 is complete, with no open debt (owner decision, 2026-12-27).** `v0.2.0` was released on 2026-12-26 (10.5). The owner removed these from the scope instead of carrying them forward, so they were not done and no later phase plans them: the distribution matrix in CI and aarch64 system images (formerly 10.1), a real BIND or Knot scenario and the OpenRC ports of the `deploy`, `acme` and `panel` scenarios (10.2b), the 12 hour soak (10.7e; 90 minutes were run), Node apps on Alpine, and static sites on workers.
 
-**Final goal** (roadmap criteria): Node apps and static sites can be deployed to the main server and workers on Debian, Ubuntu, and Alpine, on a 1 vCPU / 512 MB VPS, within the RAM budgets. Release `v0.2.0`.
+**Final goal** (roadmap criteria): on a 1 vCPU / 512 MB VPS, within the RAM budgets, a Node app can be deployed to the main server and to a worker on Debian and Ubuntu, and a static site can be deployed to the main server on all three tier 1 distributions. Release `v0.2.0`.
 
 ## How to read this
 
@@ -32,7 +32,7 @@ The detailed steps for [Phase 1 of the roadmap](../10-roadmap.md#phase-1-mvp-end
 | M7 | Multi-server | 5 | ✅ 5/5 |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ✅ 5/5 |
 | M9 | DNS-01 | 4 | ✅ |
-| M10 | Final testing, security, resilience, benchmarks, documentation, release `v0.2.0` | 34 | Closed with debt (see the note above) |
+| M10 | Final testing, security, resilience, benchmarks, documentation, release `v0.2.0` | 31 | ✅ 31/31 |
 
 ## M0 · Phase 1 preparation
 
@@ -82,7 +82,7 @@ What must exist before feature code is written, so the following steps can be te
   - **2.2c** (#46): `rakitrad::session`: a session from a bearer token or the `__Host-rakitra-session` cookie (not both), a CSRF token for cookie requests that change state, the session `Set-Cookie`, reauthentication for sudo mode, and removal of expired sessions every 24 hours.
 - [x] **2.3** ✅ 🔒 Brute force protection: rate limit and progressive lockout per account and per IP, with bounded state. Must be in place before the login endpoint opens in 2.5, because the Argon2id queue in `rakitra-auth` is globally bounded (8 callers) and a login flood could fill it. Besides the per account and per IP limits, a global login limit is needed, so that a flood from many addresses cannot exhaust the queue and an admin password change still works. Reauthentication (`reauth`) checks a password too, so it is limited by the same rules.
   - `rakitrad::throttle`: a delay per username from the 5th wrong attempt (1 second, doubling, at most 15 minutes), per origin from the 10th attempt that did not sign in (IPv4, IPv6 /64, or socket uid; at most 1 hour), and a global token bucket (10 attempts, one more every 500 ms). An attempt is counted on entry and settled with a ticket, so parallel requests cannot get past the delay. The tables are bounded to 1,024 usernames and 4,096 origins. Installed in `sign_in` and `reauth` before Argon2id ([04-security](../04-security.md#authentication-web-ui-and-api)).
-- [x] **2.4** ✅ 🔒 📝 Authorization at the service layer (the `owner` role for the MVP, full RBAC in Phase 2) and an audit log for every state changing action. An ADR updating [ADR 0004](../adr/0004-local-api.md): the local socket also requires a login, except for the root emergency path. That path must be able to reset a user's TOTP and recovery codes, because `rakitrad` still starts when a TOTP secret cannot be opened (2.1c).
+- [x] **2.4** ✅ 🔒 📝 Authorization at the service layer (the `owner` role for the MVP, full RBAC in Phase 3) and an audit log for every state changing action. An ADR updating [ADR 0004](../adr/0004-local-api.md): the local socket also requires a login, except for the root emergency path. That path must be able to reset a user's TOTP and recovery codes, because `rakitrad` still starts when a TOTP secret cannot be opened (2.1c).
   - [ADR 0009](../adr/0009-api-authentication.md). The socket for the `rakitra` group (directory `2750` with setgid, socket `0660`), the caller uid as the request origin, `rakitrad::access` (caller, operation, sudo mode, root emergency path), and `create_first_owner` and `reset_second_factor` in the database. The endpoints that use them arrive in 2.5.
 - [x] **2.5** ✅ API endpoints: auth, users (first admin), projects, apps, domains, env, audit (deployment endpoints moved to 3.3). Generated OpenAPI, consistent errors, body size limits.
   - **2.5a**: router state (`Database`, `Keyring`, `Throttle`, clock), a JSON body of at most 64 KiB with `deny_unknown_fields` ([ADR 0004 amendment](../adr/0004-local-api.md#amendment-25a)), new error codes with `Retry-After` and `WWW-Authenticate`, and the session endpoints: login (`POST /v1/session`, `bearer` or `cookie` transport), read session, logout, and reauthentication (`POST /v1/session/reauth`). (#49)
@@ -257,7 +257,7 @@ What must exist before feature code is written, so the following steps can be te
 ## M9 · DNS-01
 
 - [x] **9.1** 📦 The `rakitra-dns` crate: a `DnsProvider` trait, the ACME DNS-01 flow (including wildcards), propagation checks, encrypted credentials.
-- [x] **9.2** 🔒 Universal fallbacks: RFC 2136 (TSIG) and acme-dns. Tested with an UPDATE server inside the test process; there is no VM scenario with a real BIND or Knot yet (debt for 10.4, see [ADR 0042](../adr/0042-dns-01.md)).
+- [x] **9.2** 🔒 Universal fallbacks: RFC 2136 (TSIG) and acme-dns. Tested with an UPDATE server inside the test process; there is no VM scenario with a real BIND or Knot (see [ADR 0042](../adr/0042-dns-01.md)).
 - [x] **9.3** Providers: Cloudflare, AWS Route 53, DigitalOcean, Hetzner, Google Cloud DNS, Vultr, Linode/Akamai, deSEC. Contract tests with HTTP recordings written by hand from the API documentation; sandbox accounts are not available (10.4 debt, see [ADR 0042](../adr/0042-dns-01.md)).
 - [x] **9.4** `rakitra dns add/list/remove`; credentials are validated through `zones()` before being saved (a token scope that is too narrow only shows up on the first order, see [ADR 0042](../adr/0042-dns-01.md)).
 
@@ -291,11 +291,9 @@ Order: A, B, C, D, E, F, G. Fixes from B and C are finished before E and F, so t
 - [x] **10.6h** A security report in `docs/security/`: findings, fixes, remaining risks. (2026-12-25, [Phase 1 report](../security/phase-1-report.md))
 
 ### D · System and acceptance tests (10.1, 10.2)
-- [ ] **10.1** A system test matrix per tier 1 distribution (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) in CI for PRs into `main` and for releases, x86_64 and aarch64 ([gitflow](../dev/gitflow.md#release)). Includes pinning aarch64 images in `rakitra-vm`. On this computer aarch64 is only possible through QEMU TCG emulation and is recorded as emulation, not real hardware.
-- [x] **10.1b** (2026-12-25, passed on debian-12, debian-13, ubuntu-22.04, ubuntu-24.04, alpine-3.25; `deploy`, `acme`, `panel` skipped on OpenRC, see 10.2b) `just system-all` in the local lab. The `alpine` scenario found and fixed three installer defects.
+- [x] **10.1b** (2026-12-25, passed on debian-12, debian-13, ubuntu-22.04, ubuntu-24.04, alpine-3.25; `deploy`, `acme`, `panel` skipped on OpenRC) `just system-all` in the local lab. The `alpine` scenario found and fixed three installer defects.
 - [x] **10.1c** Multi-server scenario: 1 main server and 2 workers on separate VMs, with network disturbance (latency, packet loss, disconnects). (2026-12-25, `tools/lab/multi.sh`, see the [findings](../security/m10-findings.md#multi-server-on-vms-106e-101c))
-- [x] **10.2** (2026-12-26, [results](../benchmark/rakitra-vm.md#acceptance-test-102)) Acceptance test on a 1 vCPU / 512 MB VM: a Node app on the main server and a worker and a static site on the main server on Debian and Ubuntu, a static site on the main server on Alpine; the RAM budgets of every component are met. Coverage was narrowed by owner decision (2026-12-26): Node on Alpine and static sites on workers are Phase 2 debt.
-- [ ] **10.2b** Debt: a real BIND/Knot scenario for RFC 2136 ([ADR 0042](../adr/0042-dns-01.md)); porting `deploy`/`acme`/`panel` to OpenRC (8.5).
+- [x] **10.2** (2026-12-26, [results](../benchmark/rakitra-vm.md#acceptance-test-102)) Acceptance test on a 1 vCPU / 512 MB VM: a Node app on the main server and a worker and a static site on the main server on Debian and Ubuntu, a static site on the main server on Alpine; the RAM budgets of every component are met. Coverage was narrowed by owner decision (2026-12-26): Node on Alpine and static sites on workers are not covered.
 
 ### E · Resilience and resources (10.7)
 Each profile is measured on a 1 vCPU / 512 MB VM, three times. Recorded: CPU, RSS per process, swap, file descriptors, p50/p95/p99 latency, error rate, recovery time.
@@ -303,7 +301,6 @@ Each profile is measured on a 1 vCPU / 512 MB VM, three times. Recorded: CPU, RS
 - [x] **10.7b** (2026-12-26) Minimal load: about 100 rps, 10 connections. ([rakitra-vm](../benchmark/rakitra-vm.md))
 - [x] **10.7c** (2026-12-26) Medium load: thousands of rps, hundreds of connections, a mix of static and proxying to an app. The simultaneous mix is measured in the soak ([rakitra-vm](../benchmark/rakitra-vm.md)).
 - [x] **10.7d** (2026-12-26) Extreme load: saturation to the breaking point, 10k+ connections, 1 GiB bodies, slowloris. No OOM kills or crashes. The single address profile was run only once ([rakitra-vm](../benchmark/rakitra-vm.md)).
-- [ ] **10.7e** A 12 hour soak at medium load: leaks and fragmentation. Partial: 90 minutes, with no sign of leaks ([rakitra-vm](../benchmark/rakitra-vm.md)).
 - [x] **10.7f** (2026-12-26) Chaos: `kill -9` of each component, full disk, out of RAM, restart during a deploy, reboot. ([rakitra-vm](../benchmark/rakitra-vm.md))
 - [x] **10.7g** (2026-12-26) Deploy load: repeated builds, rollback while under load, zero downtime measured with 0 failed requests. A small Go build; Node not yet ([rakitra-vm](../benchmark/rakitra-vm.md)).
 
@@ -314,7 +311,7 @@ Each profile is measured on a 1 vCPU / 512 MB VM, three times. Recorded: CPU, RS
 
 ### G · Documentation and release
 - [x] **10.3** User documentation in `docs/guides/`: [installation](../guides/installation.md), [first deploy](../guides/first-deploy.md), [troubleshooting](../guides/troubleshooting.md). Commands were matched against the CLI help; the full flow on a new server is proven in 10.2.
-- [ ] **10.5** Release `v0.2.0` following [gitflow](../dev/gitflow.md#release) (owner approval needed for `release/*` and the tag).
+- [x] **10.5** Release `v0.2.0` following [gitflow](../dev/gitflow.md#release) (owner approval needed for `release/*` and the tag). (2026-12-26, #184; CI green on the release pull request including aarch64. Mutation testing was time boxed to 8 shards of 30 minutes and only reported: 1,632 of 8,556 mutants reached, 1,331 caught, 7 missed, 9 timed out, 285 unviable.)
 
 ## Owner decisions
 
@@ -324,7 +321,7 @@ All recommendations below were approved by the owner on 2026-12-10. Decisions th
 |---|---|---|
 | K1 | System test environment (systemd, OpenRC, nftables, root) | QEMU VMs from official cloud images. Containers are not enough because they share the kernel and init with the host |
 | K2 | The 512 MB acceptance test | A 1 vCPU / 512 MB QEMU VM for the routine gate, plus one real VPS of the owner before a release |
-| K3 | Hosting `get.rakitra.app` before the Phase 5 site exists | `install.sh` and its signature are published in GitHub Releases; `get.rakitra.app` only needs to redirect there |
+| K3 | Hosting `get.rakitra.app` before the Phase 6 site exists | `install.sh` and its signature are published in GitHub Releases; `get.rakitra.app` only needs to redirect there |
 | K4 | DNS provider sandbox accounts for contract tests | The main tests use HTTP recordings and local RFC 2136 and acme-dns. Sandbox accounts (tokens stored as GitHub secrets, never in the repository) only for providers the owner has |
 | K5 | New Phase 1 dependencies | Proposed per 📦 step through an ADR or PR, not all at once. Expected: `rustls`, `tokio-rustls`, `instant-acme`, `rcgen`, `argon2`, `totp-rs`, `chacha20poly1305`, `secrecy`, `zeroize`, `rust-embed`, `landlock`, `seccompiler`, and `zbus` or none at all |
 | K6 | Git on the server | The operating system's `git` binary, run without a shell, with fixed arguments and timeouts. Not `gix`, which adds many dependencies and binary size |

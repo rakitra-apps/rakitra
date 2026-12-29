@@ -271,7 +271,7 @@ async fn headers(server: &Server, caller: Caller) -> Vec<(String, String)> {
 /// `method` `target` from a caller sending `headers`, with a body of
 /// `{}` when the method takes one.
 async fn send(server: &Server, method: &str, target: &str, headers: &[(String, String)]) -> Answer {
-    let mut raw = format!("{method} {target} HTTP/1.1\r\nHost: rakitrad\r\n");
+    let mut raw = format!("{method} {target} HTTP/1.1\r\nHost: rakitra\r\n");
     for (name, value) in headers {
         write!(raw, "{name}: {value}\r\n").unwrap();
     }
@@ -290,7 +290,9 @@ async fn send(server: &Server, method: &str, target: &str, headers: &[(String, S
 async fn outcome(server: &Server, (method, path): &Operation, caller: Caller) -> String {
     let target = path
         .replace("{id}", &SessionId::generate().to_string())
-        .replace("{name}", "TOKEN");
+        .replace("{name}", "TOKEN")
+        .replace("{engine}", "docker")
+        .replace("{host}", "registry.example.com");
     let headers = headers(server, caller).await;
     let answer = send(server, method, &target, &headers).await;
     match answer.status {

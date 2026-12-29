@@ -3,8 +3,9 @@
 //!
 //! - A deployment is queued and runs in the background. A command returns
 //!   once rakitrad has queued it, and says how to follow it.
-//! - `deploy` without `--archive` or `--dir` builds the app's Git source.
-//!   With `--archive`, the archive is streamed as it is read, so a large
+//! - `deploy` without `--archive` or `--dir` builds the app's Git source,
+//!   or pulls the image of an app that runs in a container; `--image`
+//!   changes which image that is. With `--archive`, the archive is streamed as it is read, so a large
 //!   one never sits in memory, and one over 512 MiB is refused before
 //!   anything is sent. With `--dir`, the directory is packed while it is
 //!   sent ([`crate::pack`]), and the upload stops once it passes 512 MiB.
@@ -38,12 +39,13 @@ pub(crate) fn commands() -> [Command; 4] {
     let app = || Arg::new("app").value_name("APP").required(true);
     [
         Command::new("deploy")
-            .about("Deploy an app from its Git source, or from an archive")
+            .about("Deploy an app from its Git source, an archive or its image")
             .long_about(
-                "Deploy an app from its Git source, or from an archive.\n\n\
+                "Deploy an app from its Git source, an archive or its image.\n\n\
                  The deployment is queued and runs in the background; follow it with \
                  `rakitra deployment show`. Without --archive or --dir, rakitrad \
-                 fetches the last commit of the source's branch.\n\n\
+                 fetches the last commit of the source's branch. A container app has its \
+                 image pulled instead.\n\n\
                  --dir packs the directory as it is sent: regular files, directories \
                  and symlinks, without .git. A FIFO, socket or device in it is refused \
                  before anything is sent.",
@@ -63,6 +65,16 @@ pub(crate) fn commands() -> [Command; 4] {
                     .value_parser(value_parser!(PathBuf))
                     .conflicts_with("archive")
                     .help("Deploy this directory instead, at most 512 MiB packed"),
+            )
+            .arg(
+                Arg::new("image")
+                    .long("image")
+                    .value_name("IMAGE")
+                    .conflicts_with_all(["archive", "dir"])
+                    .help(
+                        "Run this image from now on, such as docker.io/library/nginx:1.27 \
+                         (container apps)",
+                    ),
             ),
         Command::new("deployment")
             .about("List and show the deployments of an app")
@@ -136,6 +148,7 @@ pub(crate) fn deploy(
         .map(|dir| pack::scan(dir).map(Arc::new))
         .transpose()
         .map_err(|error| usage(format!("--dir: {error}")))?;
+    let image = matches.get_one::<String>("image");
     let mut run = Run::new(context, options, io)?;
     let raw = run.call(&async |client| {
         let found = call::app(client, &app).await?;
@@ -149,9 +162,14 @@ pub(crate) fn deploy(
                     .await
             }
             (None, None) => {
-                client
-                    .post_raw(&deployments, &NewDeploymentRequest::Git {})
-                    .await
+                let new = if image.is_some() || found.runtime != "native" {
+                    NewDeploymentRequest::Image {
+                        image: image.cloned(),
+                    }
+                } else {
+                    NewDeploymentRequest::Git {}
+                };
+                client.post_raw(&deployments, &new).await
             }
             (Some((file, length)), None) => {
                 // A second attempt, after the password was asked again,

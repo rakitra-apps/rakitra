@@ -6,13 +6,14 @@
 use std::path::PathBuf;
 
 use rakitra_core::{
-    AppId, AppName, CpuQuota, DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname,
-    MemorySize, ProjectId, ProjectName, ServerId, ServerName,
+    AppId, AppName, AppRuntime, Capability, Container, ContainerEngine, ContainerOptions, CpuQuota,
+    DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname, MemorySize, ProjectId,
+    ProjectName, ServerId, ServerName,
 };
 
 use crate::{
-    Actor, App, AppListing, AuditEvent, Database, DbError, Domain, Environment, MAX_DOMAINS,
-    NewApp, Project, Server, ServerRole,
+    Actor, App, AppListing, AuditEvent, Database, DbError, DeploymentKind, Domain, Environment,
+    MAX_DOMAINS, NewApp, Project, Server, ServerRole,
 };
 
 struct Fixture {
@@ -32,6 +33,16 @@ fn fixture() -> Fixture {
 
 fn owner() -> Actor {
     Actor::new("owner", "socket").unwrap()
+}
+
+fn podman_nginx() -> AppRuntime {
+    AppRuntime::Container(Container {
+        engine: ContainerEngine::Podman,
+        image: Some("docker.io/library/nginx:1.27".parse().unwrap()),
+        compose: false,
+        port: 80_u16.try_into().unwrap(),
+        options: ContainerOptions::default(),
+    })
 }
 
 fn server_name(text: &str) -> ServerName {
@@ -95,6 +106,7 @@ fn new_app(environment: &Environment, server: &Server, name: &str) -> NewApp {
         name: app_name(name),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     }
 }
 
@@ -451,6 +463,143 @@ async fn environments_need_their_project_and_a_free_name() {
         f.db.environments(t.project.id).await.unwrap(),
         [t.environment]
     );
+    assert_eq!(audit(&f.db).await.len(), events);
+}
+
+#[tokio::test]
+async fn a_container_app_keeps_its_image_and_port() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    for (name, engine, port) in [
+        ("podman", ContainerEngine::Podman, 1_u16),
+        ("docker", ContainerEngine::Docker, u16::MAX),
+    ] {
+        let runtime = AppRuntime::Container(Container {
+            engine,
+            image: Some("docker.io/library/nginx:1.27".parse().unwrap()),
+            compose: false,
+            port: port.try_into().unwrap(),
+            options: ContainerOptions {
+                writable_root: true,
+                capabilities: Capability::ALL.into_iter().collect(),
+            },
+        });
+        let new = NewApp {
+            runtime: runtime.clone(),
+            ..new_app(&t.environment, &t.server, name)
+        };
+
+        let app = f.db.create_app(&owner(), &new).await.unwrap();
+
+        assert_eq!(app.runtime, runtime);
+        assert_eq!(f.db.app(app.id).await.unwrap(), Some(app.clone()));
+        let listed = f.db.app_listings(Some(&app.name)).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].app, app);
+    }
+    assert_eq!(t.app.runtime, AppRuntime::Native);
+}
+
+#[tokio::test]
+async fn container_options_are_replaced_and_audited() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let new = NewApp {
+        runtime: podman_nginx(),
+        ..new_app(&t.environment, &t.server, "edge")
+    };
+    let app = f.db.create_app(&owner(), &new).await.unwrap();
+    let relaxed = ContainerOptions {
+        writable_root: true,
+        capabilities: Capability::ALL.into_iter().collect(),
+    };
+
+    for options in [relaxed, ContainerOptions::default()] {
+        let changed =
+            f.db.set_container_options(&owner(), app.id, &options)
+                .await
+                .unwrap();
+
+        let AppRuntime::Container(container) = &changed.runtime else {
+            panic!("{changed:?}");
+        };
+        assert_eq!(container.options, options);
+        assert_eq!(f.db.app(app.id).await.unwrap(), Some(changed));
+    }
+    let audit = f.db.audit_events(0, 100).await.unwrap();
+    let written: Vec<Option<&str>> = audit
+        .iter()
+        .filter(|entry| entry.action == "app.container_options")
+        .map(|entry| entry.target.as_deref())
+        .collect();
+    assert_eq!(
+        written,
+        [
+            Some(
+                "edge writable_root=true \
+                 capabilities=CHOWN,SETGID,SETUID,NET_BIND_SERVICE"
+            ),
+            Some("edge writable_root=false capabilities=none"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn container_options_need_a_container_app() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let options = ContainerOptions::default();
+
+    let actor = owner();
+    let native = f.db.set_container_options(&actor, t.app.id, &options);
+    assert!(matches!(native.await, Err(DbError::NotContainerApp)));
+    let unknown =
+        f.db.set_container_options(&actor, AppId::generate(), &options);
+    assert!(matches!(unknown.await, Err(DbError::NotFound { .. })));
+}
+
+#[tokio::test]
+async fn a_container_app_is_put_on_a_worker() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let worker =
+        f.db.add_server(&owner(), &server_name("worker"), ServerRole::Worker)
+            .await
+            .unwrap();
+    let new = NewApp {
+        runtime: podman_nginx(),
+        ..new_app(&t.environment, &worker, "api")
+    };
+
+    f.db.create_app(&owner(), &new).await.unwrap();
+
+    let listed = f.db.app_listings(Some(&new.name)).await.unwrap();
+    assert_eq!(listed.len(), 1);
+}
+
+#[tokio::test]
+async fn a_container_app_takes_no_deployment_and_no_git_source() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let new = NewApp {
+        runtime: podman_nginx(),
+        ..new_app(&t.environment, &t.server, "web-container")
+    };
+    let app = f.db.create_app(&owner(), &new).await.unwrap();
+    let events = audit(&f.db).await.len();
+
+    for kind in [DeploymentKind::Upload, DeploymentKind::Git] {
+        assert!(matches!(
+            f.db.queue_deployment(&owner(), app.id, kind, None).await,
+            Err(DbError::ContainerApp)
+        ));
+    }
+    let url = "https://github.com/me/web".parse().unwrap();
+    let branch = "main".parse().unwrap();
+    assert!(matches!(
+        f.db.set_git_source(&owner(), app.id, &url, &branch).await,
+        Err(DbError::ContainerApp)
+    ));
     assert_eq!(audit(&f.db).await.len(), events);
 }
 
@@ -1030,7 +1179,7 @@ fn corruptions() -> Vec<(&'static str, String, &'static str)> {
         "d".repeat(60)
     );
     assert_eq!(long_base.len(), 252);
-    vec![
+    let mut all = vec![
         ("servers", "id = 'not-a-uuid'".to_owned(), "server id"),
         ("servers", "name = 'Main'".to_owned(), "server name"),
         ("servers", "role = 'boss'".to_owned(), "server role"),
@@ -1047,6 +1196,29 @@ fn corruptions() -> Vec<(&'static str, String, &'static str)> {
             "environment project id",
         ),
         ("environments", "name = ''".to_owned(), "environment name"),
+        ("domains", "id = 'not-a-uuid'".to_owned(), "domain id"),
+        (
+            "domains",
+            "app_id = 'not-a-uuid'".to_owned(),
+            "domain app id",
+        ),
+        ("domains", "host = 'Example.com'".to_owned(), "domain host"),
+        ("domains", "host = 'example.com.'".to_owned(), "domain host"),
+        ("domains", "host = 'localhost'".to_owned(), "domain host"),
+        ("domains", "wildcard = 2".to_owned(), "domain host"),
+        ("domains", "wildcard = -1".to_owned(), "domain host"),
+        (
+            "domains",
+            format!("wildcard = 1, host = '{long_base}'"),
+            "domain host",
+        ),
+    ];
+    all.extend(app_corruptions());
+    all
+}
+
+fn app_corruptions() -> Vec<(&'static str, String, &'static str)> {
+    vec![
         ("apps", "id = 'not-a-uuid'".to_owned(), "app id"),
         (
             "apps",
@@ -1070,22 +1242,53 @@ fn corruptions() -> Vec<(&'static str, String, &'static str)> {
         ("apps", "cpu_percent = 10001".to_owned(), "app cpu"),
         ("apps", "cpu_percent = 65537".to_owned(), "app cpu"),
         ("apps", "cpu_percent = -1".to_owned(), "app cpu"),
-        ("domains", "id = 'not-a-uuid'".to_owned(), "domain id"),
+        ("apps", "runtime = 'lxc'".to_owned(), "app runtime"),
+        ("apps", "runtime = 'podman'".to_owned(), "app runtime"),
+        ("apps", "image = 'a.io/app'".to_owned(), "app runtime"),
+        ("apps", "container_port = 80".to_owned(), "app runtime"),
         (
-            "domains",
-            "app_id = 'not-a-uuid'".to_owned(),
-            "domain app id",
+            "apps",
+            "runtime = 'lxc', image = 'a.io/app', container_port = 80".to_owned(),
+            "app runtime",
         ),
-        ("domains", "host = 'Example.com'".to_owned(), "domain host"),
-        ("domains", "host = 'example.com.'".to_owned(), "domain host"),
-        ("domains", "host = 'localhost'".to_owned(), "domain host"),
-        ("domains", "wildcard = 2".to_owned(), "domain host"),
-        ("domains", "wildcard = -1".to_owned(), "domain host"),
         (
-            "domains",
-            format!("wildcard = 1, host = '{long_base}'"),
-            "domain host",
+            "apps",
+            "runtime = 'podman', image = 'nginx', container_port = 80".to_owned(),
+            "app image",
         ),
+        (
+            "apps",
+            "runtime = 'podman', image = 'a.io/app', container_port = 0".to_owned(),
+            "app container port",
+        ),
+        (
+            "apps",
+            "runtime = 'docker', image = 'a.io/app', container_port = 65536".to_owned(),
+            "app container port",
+        ),
+        (
+            "apps",
+            "runtime = 'podman', image = 'a.io/app', container_port = 80, \
+             capabilities = 'ALL'"
+                .to_owned(),
+            "app capabilities",
+        ),
+        (
+            "apps",
+            "runtime = 'podman', image = 'a.io/app', container_port = 80, \
+             capabilities = 'SETUID,CHOWN'"
+                .to_owned(),
+            "app capabilities",
+        ),
+        (
+            "apps",
+            "runtime = 'podman', image = 'a.io/app', container_port = 80, \
+             capabilities = 'CHOWN,CHOWN'"
+                .to_owned(),
+            "app capabilities",
+        ),
+        ("apps", "capabilities = 'CHOWN'".to_owned(), "app runtime"),
+        ("apps", "writable_root = 1".to_owned(), "app runtime"),
     ]
 }
 
@@ -1250,4 +1453,53 @@ async fn removing_a_worker_drops_what_it_still_had_to_clean_up() {
     f.db.remove_server(&owner(), worker.id).await.unwrap();
 
     assert_eq!(f.db.app_cleanups().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn an_app_is_not_deleted_when_any_of_its_tables_is_gone() {
+    let actor = owner();
+    for table in [
+        "app_cleanups",
+        "cleanup_ports",
+        "connections",
+        "instances",
+        "sites",
+        "deployments",
+        "release_args",
+        "releases",
+        "webhook_deliveries",
+        "git_webhooks",
+        "git_tokens",
+        "git_sources",
+    ] {
+        let f = fixture();
+        let t = tree(&f.db).await;
+        tamper(&f.db, format!("DROP TABLE {table}")).await;
+        assert!(f.db.delete_app(&actor, t.app.id).await.is_err(), "{table}");
+        // The whole removal is one transaction.
+        assert!(f.db.app(t.app.id).await.unwrap().is_some(), "{table}");
+    }
+}
+
+#[tokio::test]
+async fn a_worker_is_not_removed_when_any_of_its_tables_is_gone() {
+    let actor = owner();
+    for table in [
+        "join_tokens",
+        "worker_certificates",
+        "worker_keys",
+        "cleanup_ports",
+        "app_cleanups",
+    ] {
+        let f = fixture();
+        let worker =
+            f.db.add_server(&actor, &server_name("edge"), ServerRole::Worker)
+                .await
+                .unwrap();
+        tamper(&f.db, format!("DROP TABLE {table}")).await;
+        assert!(
+            f.db.remove_server(&actor, worker.id).await.is_err(),
+            "{table}"
+        );
+    }
 }

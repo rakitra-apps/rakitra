@@ -48,6 +48,7 @@ use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, BuildStep, HelperFailure,
 use tokio::time::Instant;
 
 use crate::app_dirs;
+use crate::build_log;
 use crate::runner::{CP, RunError, Runner, SYSTEMCTL, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name};
 use crate::unit::{SANDBOX, SYSTEM_PATH};
@@ -77,8 +78,9 @@ const GRACE: Duration = Duration::from_secs(60);
 /// kills it: well inside [`GRACE`].
 const STOP_TIMEOUT_SEC: u32 = 15;
 
-/// Every build unit, whatever its app.
-const ALL_BUILDS: &str = "rakitra-build-*.service";
+/// Every build unit, whatever its app. No instance unit can match: an app
+/// name never starts with a hyphen.
+const ALL_BUILDS: &str = "rakitra--build-*.service";
 
 /// The one build slot, held for as long as a build runs, or an app's build
 /// directory is removed.
@@ -134,7 +136,7 @@ pub(crate) enum Stage<'a> {
 
 /// The name of the transient unit an app's build steps run in.
 pub(crate) fn unit_name(app: &AppName) -> String {
-    format!("rakitra-build-{app}")
+    format!("rakitra--build-{app}")
 }
 
 /// The environment of every step, as name and value, for the cache
@@ -307,7 +309,7 @@ pub(crate) fn command(
 }
 
 /// Whether `path` is a directory, without following a symlink.
-async fn is_dir(path: &Path) -> Result<bool, Failure> {
+pub(crate) async fn is_dir(path: &Path) -> Result<bool, Failure> {
     let path = path.to_owned();
     blocking(move || match std::fs::symlink_metadata(&path) {
         Ok(meta) => Ok(meta.file_type().is_dir()),
@@ -382,19 +384,25 @@ async fn run_within<R: Runner>(
         .into_iter()
         .chain(spec.steps.as_slice().iter().map(Stage::Step));
     let openrc = system.init == crate::manager::Init::OpenRc;
+    let log = build_log::start(system, &spec.app, spec.deployment).await?;
     for stage in stages {
+        let title = match stage {
+            Stage::Copy => "==> copying the source".to_owned(),
+            Stage::Step(step) => format!("==> {step:?}"),
+        };
+        build_log::note(&log, title).await;
         let left = time_left(total, start)?;
         let outcome = if openrc {
             let job = job(paths, spec, stage, cpus);
             let command = crate::job::prepare(system, &job, left).await?;
-            let outcome = system.runner.run(&command).await;
+            let outcome = system.runner.record(&command, &log).await;
             // Whatever the step started and left running goes with it.
             crate::job::kill(system, &spec.app).await?;
             outcome
         } else {
             system
                 .runner
-                .run(&command(paths, spec, stage, left, cpus))
+                .record(&command(paths, spec, stage, left, cpus), &log)
                 .await
         };
         if let Err(error) = outcome {

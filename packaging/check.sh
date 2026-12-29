@@ -39,7 +39,8 @@ for file in \
     etc/rakitra/keys/master-1.key \
     etc/systemd/system/rakitra-helper.service etc/systemd/system/rakitra-proxy.service \
     etc/systemd/system/rakitrad.service etc/systemd/system/rakitra-agent.service \
-    etc/systemd/system/rakitra-firewall.service; do
+    etc/systemd/system/rakitra-firewall.service \
+    etc/systemd/system/rakitra-connections.service; do
     [ -f "$root/$file" ] || fail "$file was not laid out"
 done
 [ "$(wc -c <"$root/etc/rakitra/keys/master-1.key")" -eq 32 ] || fail "the master key is not 32 bytes"
@@ -88,7 +89,7 @@ grep -q 'for tool in .*checkpath' "$here/install-files.sh" && fail "install-file
 # rakitrad's own file because there is no credential to hand it over.
 alpine=$scratch/alpine
 "$here/install-files.sh" --release "$release" --root "$alpine" --init openrc >/dev/null
-for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
+for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall rakitra-connections; do
     [ -x "$alpine/etc/init.d/$name" ] || fail "etc/init.d/$name was not laid out"
     head -n 1 "$alpine/etc/init.d/$name" | grep -q '^#!/sbin/openrc-run$' || fail "$name has no openrc-run shebang"
     sh -n "$alpine/etc/init.d/$name" || fail "$name does not parse"
@@ -105,6 +106,10 @@ grep -q 'checkpath -d -m 2750 -o rakitrad:rakitra /run/rakitra/rakitrad' "$alpin
 if "$here/install-files.sh" --release "$release" --root "$scratch/badinit" --init runit >/dev/null 2>&1; then
     fail "an unknown init system was accepted"
 fi
+
+# Container apps work with OpenRC too. With --root no package is installed.
+"$here/install-files.sh" --release "$release" --root "$scratch/alpine-containers" --init openrc --containers >/dev/null 2>&1 ||
+    fail "--containers was refused with OpenRC"
 
 # Running it again keeps the key.
 before=$(cksum <"$root/etc/rakitra/keys/master-1.key")

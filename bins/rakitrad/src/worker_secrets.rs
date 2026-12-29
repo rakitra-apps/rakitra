@@ -160,6 +160,7 @@ mod tests {
             name: name.parse().unwrap(),
             memory: None,
             cpu: None,
+            runtime: rakitra_core::AppRuntime::Native,
         };
         let app = w.database.create_app(&actor(), &new).await.unwrap();
         for (var, value) in vars {

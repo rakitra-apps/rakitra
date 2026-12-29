@@ -16,6 +16,10 @@ use thiserror::Error;
 use crate::exec::{Cmd, ExecError, Output, Process, Runner};
 use crate::tools::{ToolError, Tools};
 
+/// How large a VM's disk may grow. The images' own sizes, from 0.4 to
+/// 3.5 GiB, do not hold both Podman and Docker.
+const DISK_SIZE: &str = "8G";
+
 /// The label cloud-init's `NoCloud` source looks for on the seed disk.
 const SEED_LABEL: &str = "CIDATA";
 
@@ -442,7 +446,8 @@ impl<'r> Vm<'r> {
         let image = qemu_path(boot.image)?;
         let overlay = Cmd::new(tools.find("qemu-img")?)
             .args(["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", image])
-            .arg(&disk);
+            .arg(&disk)
+            .arg(DISK_SIZE);
         host(runner, &overlay, quick)?;
 
         let port = free_port()?;
@@ -493,7 +498,7 @@ impl<'r> Vm<'r> {
         };
         let qemu_log = vm.command.1.clone();
         vm.wait_for_ssh(&qemu_log)?;
-        vm.check_with(&["cloud-init", "status", "--wait"], vm.timeouts.ready)?;
+        vm.check_within(&["cloud-init", "status", "--wait"], vm.timeouts.ready)?;
         Ok(vm)
     }
 
@@ -570,10 +575,14 @@ impl<'r> Vm<'r> {
     ///
     /// [`VmError::Remote`] when it fails, or as [`Vm::exec`].
     pub fn check(&mut self, args: &[&str]) -> Result<String, VmError> {
-        self.check_with(args, self.timeouts.command)
+        self.check_within(args, self.timeouts.command)
     }
 
-    fn check_with(&mut self, args: &[&str], timeout: Duration) -> Result<String, VmError> {
+    pub(crate) fn check_within(
+        &mut self,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<String, VmError> {
         let output = self.exec_with(args, None, timeout)?;
         if output.success() {
             return Ok(output.stdout_text());
@@ -659,7 +668,7 @@ impl<'r> Vm<'r> {
         let (command, log) = self.command.clone();
         self.qemu = self.runner.start(&command, &log)?;
         self.wait_for_ssh(&log)?;
-        self.check_with(&["cloud-init", "status", "--wait"], self.timeouts.ready)?;
+        self.check_within(&["cloud-init", "status", "--wait"], self.timeouts.ready)?;
         Ok(())
     }
 
@@ -1074,7 +1083,8 @@ mod tests {
                 "qcow2",
                 "-b",
                 "/images/base.qcow2",
-                run.join("disk.qcow2").to_str().unwrap()
+                run.join("disk.qcow2").to_str().unwrap(),
+                "8G"
             ]
         );
         assert_eq!(remote(&runner.calls[6]), "'cloud-init' 'status' '--wait'");

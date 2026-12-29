@@ -32,6 +32,10 @@
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#transport
 //! [ADR 0004]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0004-local-api.md
 //! [ADR 0015]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0015-env-file-and-app-logs.md#api-log
+//!
+//! A request that asks to switch protocols (the terminal of a container) is
+//! the last one: once rakitrad switched, the bytes go both ways as they
+//! come until it closes.
 
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
@@ -40,7 +44,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc::{self, SyncSender};
 
-use crate::framing::{self, FramingError, Head};
+use crate::framing::{self, Body, FramingError, Head};
 
 /// The most bytes read from the socket before they are written on, and
 /// from stdin at a time.
@@ -103,7 +107,21 @@ where
             Err(error) => return Err(BridgeError::Request(error)),
         };
         let mut downstream = UnixStream::connect(socket).map_err(BridgeError::Connect)?;
-        let upstream = downstream.try_clone().map_err(BridgeError::Connect)?;
+        let mut upstream = downstream.try_clone().map_err(BridgeError::Connect)?;
+        if asks_upgrade(&head) {
+            if !switched(&head, &mut downstream, output)? {
+                continue;
+            }
+            // Both ways as they come, until rakitrad closes. The thread may
+            // be blocked on stdin then; the process ends with the bridge.
+            std::thread::spawn(move || {
+                // Either side gone ends the copy; the other half tells.
+                let _ = io::copy(&mut input, &mut upstream);
+                let _ = upstream.shutdown(Shutdown::Write);
+            });
+            pump(&mut downstream, output)?;
+            return Ok(());
+        }
         let (failure, failed) = mpsc::sync_channel(1);
         let sender = std::thread::spawn(move || {
             let sent = send(&head, &mut input, upstream, &failure);
@@ -133,6 +151,46 @@ where
             Err(error) => return Err(BridgeError::Request(error)),
         }
     }
+}
+
+/// Whether the request of `head` asks to switch to another protocol: it
+/// has no body and an `Upgrade` field.
+fn asks_upgrade(head: &Head) -> bool {
+    head.body == Body::Empty
+        && head.bytes.split(|&byte| byte == b'\n').skip(1).any(|line| {
+            line.get(..8)
+                .is_some_and(|name| name.eq_ignore_ascii_case(b"upgrade:"))
+        })
+}
+
+/// Sends the request of `head` and passes on the start of its answer:
+/// whether it switched protocols. When it did not, the whole answer is
+/// passed on.
+fn switched(
+    head: &Head,
+    socket: &mut UnixStream,
+    output: &mut dyn Write,
+) -> Result<bool, BridgeError> {
+    const SWITCHED: &[u8] = b"HTTP/1.1 101";
+    // A refusal to read is what an answer says.
+    let _ = socket.write_all(&head.bytes);
+    let mut start = Vec::with_capacity(SWITCHED.len());
+    socket
+        .take(u64::try_from(SWITCHED.len()).unwrap_or(u64::MAX))
+        .read_to_end(&mut start)
+        .map_err(BridgeError::Socket)?;
+    if start.is_empty() {
+        return Err(BridgeError::Unanswered);
+    }
+    output
+        .write_all(&start)
+        .and_then(|()| output.flush())
+        .map_err(BridgeError::Output)?;
+    if start == SWITCHED {
+        return Ok(true);
+    }
+    pump(socket, output)?;
+    Ok(false)
 }
 
 /// Writes `head` and the body after it in `input` to `socket`. Once rakitrad

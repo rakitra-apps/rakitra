@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::Path;
 
-use rakitra_ipc::helper::{JobSpec, UnitSpec};
+use rakitra_ipc::helper::{JobSpec, PodmanSpec, UnitSpec};
 use rustix::fs::{FileType, Mode, OFlags};
 
 use crate::plan::instance_name;
@@ -128,6 +128,33 @@ fn load_job_owned_by(path: &Path, owner: u32) -> Result<JobSpec, SpecError> {
     check_name(path, shown, expected).map(|()| spec)
 }
 
+/// Reads and checks the spec of a run of `podman` at `path` as [`load`] does
+/// a spec, named after its cgroup.
+///
+/// # Errors
+///
+/// A [`SpecError`] for each way the file can be refused.
+pub fn load_podman(path: &Path) -> Result<PodmanSpec, SpecError> {
+    load_podman_owned_by(path, 0)
+}
+
+/// [`load_podman`] for a file owned by `owner`.
+fn load_podman_owned_by(path: &Path, owner: u32) -> Result<PodmanSpec, SpecError> {
+    let (shown, text) = read_trusted(path, owner)?;
+    let spec: PodmanSpec = serde_json::from_slice(&text).map_err(|source| SpecError::Invalid {
+        path: shown.clone(),
+        source,
+    })?;
+    if !Path::new(&spec.home).is_absolute() {
+        return Err(SpecError::Relative {
+            path: shown,
+            what: "the home directory",
+        });
+    }
+    let expected = format!("{}.json", spec.cgroup.name(&spec.app));
+    check_name(path, shown, expected).map(|()| spec)
+}
+
 /// Whether the file is named `expected`.
 fn check_name(path: &Path, shown: String, expected: String) -> Result<(), SpecError> {
     if path.file_name().and_then(|name| name.to_str()) != Some(expected.as_str()) {
@@ -219,6 +246,38 @@ mod tests {
     // The tests run as an ordinary user, so a file they make is never owned
     // by root: that one refusal is checked here, and the acceptance of a
     // root-owned file by the system test of 8.1d.
+    #[test]
+    fn a_podman_spec_is_named_after_its_cgroup_and_has_an_absolute_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = |home: &str| {
+            format!(
+                r#"{{"app":"web","cgroup":"keeper","memory":null,"cpu_percent":null,"pids":64,"home":"{home}","env_file":false,"start":[],"stop":[]}}"#
+            )
+        };
+        let good = write(dir.path(), "ctr-web.json", &text("/h"), 0o600);
+        let named = write(dir.path(), "web.json", &text("/h"), 0o600);
+
+        assert!(super::load_podman_owned_by(&good, me()).is_ok());
+        assert!(matches!(
+            super::load_podman_owned_by(&named, me()),
+            Err(SpecError::WrongName { .. })
+        ));
+        let relative = write(dir.path(), "ctr-web.json", &text("h"), 0o600);
+        assert!(matches!(
+            super::load_podman_owned_by(&relative, me()),
+            Err(SpecError::Relative { .. })
+        ));
+        let broken = write(dir.path(), "ctr-web.json", "{", 0o600);
+        assert!(matches!(
+            super::load_podman_owned_by(&broken, me()),
+            Err(SpecError::Invalid { .. })
+        ));
+        assert!(matches!(
+            super::load_podman_owned_by(&dir.path().join("none.json"), me()),
+            Err(SpecError::Io { .. })
+        ));
+    }
+
     #[test]
     fn a_file_not_owned_by_root_is_refused() {
         let dir = tempfile::tempdir().unwrap();

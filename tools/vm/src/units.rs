@@ -21,6 +21,7 @@ pub const PACKAGING_FILES: &[&str] = &[
     "systemd/rakitrad.service",
     "systemd/rakitra-agent.service",
     "systemd/rakitra-firewall.service",
+    "systemd/rakitra-connections.service",
 ];
 
 /// The services of a main server, each with the command that succeeds once it

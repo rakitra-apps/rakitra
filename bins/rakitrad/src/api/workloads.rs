@@ -7,20 +7,22 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
-    AppInfo, AppListing, AppListings, Apps, EnvironmentInfo, Environments, ErrorCode,
-    NewAppRequest, NewEnvironmentRequest, NewProjectRequest, NewServerRequest, ProjectInfo,
-    Projects, ServerInfo, ServerRole, Servers, WorkerInvite,
+    AppContainer, AppInfo, AppListing, AppListings, AppNetworkInfo, Apps, ConnectionInfo,
+    ContainerOptionsRequest, EnvironmentInfo, Environments, ErrorCode, NewAppRequest,
+    NewConnectionRequest, NewEnvironmentRequest, NewProjectRequest, NewServerRequest, ProjectInfo,
+    Projects, ServerInfo, ServerRole, Servers, StrictRequest, WorkerInvite,
 };
-use rakitra_core::AppName;
+use rakitra_core::{AppName, ConnectionName};
 use rakitra_db::{
-    App as AppRow, AppListing as AppListingRow, Environment, Project, Server, Worker,
+    App as AppRow, AppConnection, AppListing as AppListingRow, AppNetwork, ConnectionTarget,
+    Environment, NewTarget, Project, Server, Worker,
 };
 use serde::de::IntoDeserializer as _;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::{Deserialize as _, Serialize};
 use tracing::error;
 
-use super::{App, answer, failure};
+use super::{App, answer, failure, path_segment};
 use crate::access::{Peer, ops};
 use crate::servers;
 use crate::workloads::{self, TypedApp, WorkloadError};
@@ -186,6 +188,15 @@ pub(super) async fn create_app(
         server: new.server_id.as_deref(),
         memory: new.memory.as_deref(),
         cpu: new.cpu.as_deref(),
+        container: new
+            .container
+            .as_ref()
+            .map(|container| workloads::TypedContainer {
+                image: container.image.as_deref(),
+                compose: container.compose,
+                port: container.port,
+                engine: container.engine.as_deref(),
+            }),
     };
     let made = workloads::create_app(&app.database, permit, environment, typed).await;
     respond(StatusCode::CREATED, made.map(|found| app_info(&found)))
@@ -246,6 +257,113 @@ pub(super) async fn app(
     let id = id!(&uri);
     let found = workloads::app(&app.database, permit, id).await;
     respond(StatusCode::OK, found.map(|found| app_info(&found)))
+}
+
+/// `PUT /v1/apps/{id}/container`.
+pub(super) async fn set_container_options(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::RelaxContainer);
+    let id = id!(request.uri());
+    let new = body!(request, ContainerOptionsRequest);
+    let changed = workloads::set_container_options(
+        &app.database,
+        permit,
+        id,
+        new.writable_root,
+        &new.capabilities,
+    )
+    .await;
+    respond(StatusCode::OK, changed.map(|found| app_info(&found)))
+}
+
+/// `GET /v1/apps/{id}/connections`.
+pub(super) async fn app_connections(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let id = id!(&uri);
+    let found = workloads::app_network(&app.database, permit, id).await;
+    respond(StatusCode::OK, found.map(|found| network_info(&found)))
+}
+
+/// `POST /v1/apps/{id}/connections`.
+pub(super) async fn add_connection(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(request.uri());
+    let new = body!(request, NewConnectionRequest);
+    let parsed =
+        workloads::connection_request(&new.name, new.app_id.as_deref(), new.address.as_deref());
+    let (name, target) = match parsed {
+        Ok(parsed) => parsed,
+        Err(error) => return refused(&error),
+    };
+    let made = match target {
+        NewTarget::App(target) => {
+            workloads::connect_app(&app.database, permit, id, &name, target).await
+        }
+        NewTarget::Address(address) => {
+            let permit = permit!(caller, app, ops::RelaxNetwork);
+            workloads::connect_address(&app.database, permit, id, &name, address).await
+        }
+    };
+    app.deploys.network_changed();
+    respond(
+        StatusCode::CREATED,
+        made.map(|found| connection_info(&found)),
+    )
+}
+
+/// `DELETE /v1/apps/{id}/connections/{name}`.
+pub(super) async fn delete_connection(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(&uri);
+    let Some(name) = path_segment::<ConnectionName>(&uri, 5) else {
+        return failure(ErrorCode::NotFound);
+    };
+    let removed = workloads::disconnect(&app.database, permit, id, &name).await;
+    app.deploys.network_changed();
+    gone(removed)
+}
+
+/// `PUT /v1/apps/{id}/strict`.
+pub(super) async fn set_strict(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(request.uri());
+    let new = body!(request, StrictRequest);
+    let changed = if new.strict {
+        workloads::restrict(&app.database, permit, id).await
+    } else {
+        let permit = permit!(caller, app, ops::RelaxNetwork);
+        workloads::unrestrict(&app.database, permit, id).await
+    };
+    app.deploys.network_changed();
+    respond(StatusCode::OK, changed.map(|found| network_info(&found)))
 }
 
 /// `DELETE /v1/apps/{id}`.
@@ -359,6 +477,13 @@ fn refused(error: &WorkloadError) -> Response {
         WorkloadError::NameInvalid => ErrorCode::NameInvalid,
         WorkloadError::MemoryInvalid => ErrorCode::MemoryInvalid,
         WorkloadError::CpuInvalid => ErrorCode::CpuInvalid,
+        WorkloadError::ImageInvalid => ErrorCode::ContainerImageInvalid,
+        WorkloadError::PortInvalid => ErrorCode::ContainerPortInvalid,
+        WorkloadError::EngineUnsupported => ErrorCode::ContainerEngineUnsupported,
+        WorkloadError::CapabilityInvalid => ErrorCode::ContainerCapabilityInvalid,
+        WorkloadError::NotContainerApp => ErrorCode::NotContainerApp,
+        WorkloadError::ConnectionInvalid => ErrorCode::ConnectionInvalid,
+        WorkloadError::ConnectionLimit => ErrorCode::ConnectionLimitReached,
         WorkloadError::NotFound => ErrorCode::NotFound,
         WorkloadError::NameTaken => ErrorCode::NameTaken,
         WorkloadError::InUse => ErrorCode::InUse,
@@ -392,6 +517,30 @@ fn environment_info(environment: &Environment) -> EnvironmentInfo {
     }
 }
 
+/// A connection, as the API shows it.
+fn connection_info(connection: &AppConnection) -> ConnectionInfo {
+    let (app, address) = match &connection.target {
+        ConnectionTarget::App { id, name } => (Some((id, name)), None),
+        ConnectionTarget::Address(address) => (None, Some(address.to_string())),
+    };
+    ConnectionInfo {
+        name: connection.name.to_string(),
+        port: connection.port.get(),
+        app_id: app.map(|(id, _)| id.to_string()),
+        app_name: app.map(|(_, name)| name.to_string()),
+        address,
+        created_at_unix_ms: connection.created_at_unix_ms,
+    }
+}
+
+/// An app's network rules, as the API shows them.
+fn network_info(network: &AppNetwork) -> AppNetworkInfo {
+    AppNetworkInfo {
+        strict: network.strict,
+        connections: network.connections.iter().map(connection_info).collect(),
+    }
+}
+
 /// An app, as the API shows it.
 fn app_info(app: &AppRow) -> AppInfo {
     AppInfo {
@@ -401,6 +550,22 @@ fn app_info(app: &AppRow) -> AppInfo {
         name: app.name.to_string(),
         memory: app.memory.map(|memory| memory.to_string()),
         cpu: app.cpu.map(|cpu| cpu.to_string()),
+        runtime: app.runtime.name().to_owned(),
+        container: app.runtime.container().map(|container| AppContainer {
+            image: container
+                .image
+                .as_ref()
+                .map(|image| image.as_str().to_owned()),
+            compose: container.compose,
+            port: container.port.get(),
+            writable_root: container.options.writable_root,
+            capabilities: container
+                .options
+                .capabilities
+                .iter()
+                .map(|capability| capability.as_str().to_owned())
+                .collect(),
+        }),
         created_at_unix_ms: app.created_at_unix_ms,
     }
 }
@@ -414,6 +579,7 @@ fn app_listing(listing: &AppListingRow) -> AppListing {
         project_name: listing.project_name.to_string(),
         environment_id: listing.app.environment_id.to_string(),
         environment_name: listing.environment_name.to_string(),
+        runtime: listing.app.runtime.name().to_owned(),
     }
 }
 
@@ -450,8 +616,9 @@ fn worker_info(worker: &Worker) -> ServerInfo {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use rakitra_api::{
-        APP_PATH, APPS_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH,
-        PROJECT_PATH, PROJECTS_PATH, SERVERS_PATH,
+        APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_CONTAINER_PATH, APP_DEPLOYMENTS_PATH,
+        APP_GIT_PATH, APP_PATH, APP_STRICT_PATH, APPS_PATH, ENVIRONMENT_APPS_PATH,
+        ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, SERVERS_PATH,
     };
     use rakitra_core::{AppId, EnvironmentId, ProjectId, ServerId};
     use rakitra_db::Actor;
@@ -581,6 +748,175 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_container_app_is_made_with_its_image_and_takes_no_source() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let (_, production) = shop(&f, &auth).await;
+        let container = json!({"image": "docker.io/library/nginx:1.27", "port": 80});
+
+        let made = create_app(
+            &f,
+            &auth,
+            &production,
+            &json!({"name": "web", "container": container.clone()}),
+        )
+        .await;
+
+        assert_eq!(made.status, 201, "{made:?}");
+        assert_eq!(made.json()["runtime"], "podman");
+        assert_eq!(made.json()["container"]["image"], container["image"]);
+        assert_eq!(made.json()["container"]["port"], container["port"]);
+        assert_eq!(made.json()["container"]["writable_root"], false);
+        assert_eq!(made.json()["container"]["capabilities"], json!([]));
+        let app = id_of(&made);
+        let one = f.send("GET", &at(APP_PATH, &app), &auth, None).await;
+        assert_eq!(one.json(), made.json());
+
+        let git = f
+            .send(
+                "PUT",
+                &at(APP_GIT_PATH, &app),
+                &auth,
+                Some(&json!({"url": "https://github.com/me/web", "branch": "main"})),
+            )
+            .await;
+        assert_error(&git, ErrorCode::ContainerApp);
+        let deploy = f
+            .send(
+                "POST",
+                &at(APP_DEPLOYMENTS_PATH, &app),
+                &auth,
+                Some(&json!({"kind": "git"})),
+            )
+            .await;
+        assert_error(&deploy, ErrorCode::ContainerApp);
+        let images = [
+            (json!({"kind": "image", "image": "nginx:1.27"}), 422),
+            (json!({"kind": "image", "image": "ghcr.io/me/web:2"}), 202),
+            (json!({"kind": "image"}), 202),
+        ];
+        for (body, status) in images {
+            let answer = f
+                .send("POST", &at(APP_DEPLOYMENTS_PATH, &app), &auth, Some(&body))
+                .await;
+            assert_eq!(answer.status, status, "{body}: {answer:?}");
+        }
+        let kept = f.send("GET", &at(APP_PATH, &app), &auth, None).await;
+        assert_eq!(kept.json()["container"]["image"], "ghcr.io/me/web:2");
+    }
+
+    #[tokio::test]
+    async fn the_options_of_a_container_app_are_changed_and_those_of_a_native_one_are_not() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let (_, production) = shop(&f, &auth).await;
+        let container = json!({"image": "docker.io/library/nginx:1.27", "port": 80});
+        let web = json!({"name": "web", "container": container});
+        let made = create_app(&f, &auth, &production, &web).await;
+        let app = id_of(&made);
+        let native = create_app(&f, &auth, &production, &json!({"name": "plain"})).await;
+        let options_of = |id: &str| at(APP_CONTAINER_PATH, id);
+        let relaxed = json!({
+            "writable_root": true,
+            "capabilities": ["SETUID", "CHOWN", "SETUID"],
+        });
+        let changed = f
+            .send("PUT", &options_of(&app), &auth, Some(&relaxed))
+            .await;
+        assert_eq!(changed.status, 200, "{changed:?}");
+        assert_eq!(changed.json()["container"]["writable_root"], true);
+        assert_eq!(
+            changed.json()["container"]["capabilities"],
+            json!(["CHOWN", "SETUID"])
+        );
+        for name in ["SYS_ADMIN", "chown", ""] {
+            let body = json!({"capabilities": [name]});
+            let refused = f.send("PUT", &options_of(&app), &auth, Some(&body)).await;
+            assert_error(&refused, ErrorCode::ContainerCapabilityInvalid);
+        }
+        let restored = f
+            .send("PUT", &options_of(&app), &auth, Some(&json!({})))
+            .await;
+        assert_eq!(restored.json()["container"]["writable_root"], false);
+        assert_eq!(restored.json()["container"]["capabilities"], json!([]));
+        let refused = f
+            .send("PUT", &options_of(&id_of(&native)), &auth, Some(&relaxed))
+            .await;
+        assert_error(&refused, ErrorCode::NotContainerApp);
+        let refused = f
+            .send(
+                "POST",
+                &at(APP_DEPLOYMENTS_PATH, &id_of(&native)),
+                &auth,
+                Some(&json!({"kind": "image"})),
+            )
+            .await;
+        assert_error(&refused, ErrorCode::NotContainerApp);
+    }
+
+    #[tokio::test]
+    async fn a_container_app_that_cannot_be_made_is_refused() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let (_, production) = shop(&f, &auth).await;
+        let relaxed = json!({
+            "writable_root": true,
+            "capabilities": ["SETUID", "CHOWN", "SETUID"],
+        });
+        let options_of = |id: &str| at(APP_CONTAINER_PATH, id);
+
+        let cases = [
+            ("nginx:1.27", 80, ErrorCode::ContainerImageInvalid),
+            ("", 80, ErrorCode::ContainerImageInvalid),
+            (
+                "docker.io/library/nginx",
+                0,
+                ErrorCode::ContainerPortInvalid,
+            ),
+        ];
+        for (image, port, code) in cases {
+            let body = json!({"name": "api", "container": {"image": image, "port": port}});
+            let answer = create_app(&f, &auth, &production, &body).await;
+            assert_error(&answer, code);
+        }
+        // A Compose file names its own images.
+        let both = json!({"name": "api", "container": {
+            "compose": true, "image": "docker.io/library/nginx", "port": 80
+        }});
+        let answer = create_app(&f, &auth, &production, &both).await;
+        assert_error(&answer, ErrorCode::ContainerImageInvalid);
+        for refused in [
+            json!({"image": "docker.io/library/nginx", "port": 80, "engine": "lxc"}),
+            json!({"image": "docker.io/library/nginx", "port": 80, "engine": ""}),
+            json!({"compose": true, "port": 80, "engine": "docker"}),
+        ] {
+            let body = json!({"name": "api", "container": refused});
+            let answer = create_app(&f, &auth, &production, &body).await;
+            assert_error(&answer, ErrorCode::ContainerEngineUnsupported);
+        }
+        let docker = json!({"name": "api", "container": {
+            "image": "docker.io/library/nginx", "port": 80, "engine": "docker"
+        }});
+        let made = create_app(&f, &auth, &production, &docker).await;
+        assert_eq!(made.status, 201, "{made:?}");
+        assert_eq!(made.json()["runtime"], "docker");
+        let docker = options_of(&id_of(&made));
+        let refused = f.send("PUT", &docker, &auth, Some(&relaxed)).await;
+        assert_error(&refused, ErrorCode::ContainerEngineUnsupported);
+        let kept = f.send("PUT", &docker, &auth, Some(&json!({}))).await;
+        assert_eq!(kept.status, 200, "{kept:?}");
+    }
+
+    #[tokio::test]
     async fn every_app_is_listed_with_where_it_lives() {
         rakitra_testkit::log::init();
         let f = fixture().await;
@@ -623,6 +959,7 @@ mod tests {
                 "project_name": "shop",
                 "environment_id": production,
                 "environment_name": "production",
+                "runtime": "native",
             }]})
         );
         assert_eq!(all.json()["apps"][0]["id"], id_of(&api).as_str());
@@ -950,6 +1287,82 @@ mod tests {
             assert_eq!(status, 401);
             assert_eq!(body, error_json(ErrorCode::Unauthorized));
         }
+    }
+
+    /// The apps `web` and `api` on the main server, made by an owner in
+    /// sudo mode; the fixture, its bearer header and their ids.
+    async fn two_apps(engine: bool) -> (Fixture, [(&'static str, String); 1], String, String) {
+        let f = crate::api::session::tests::fixture_with(engine).await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let auth = [bearer(&f.signed_in("bearer").await)];
+        let (_, environment) = shop(&f, &auth).await;
+        let web = id_of(&create_app(&f, &auth, &environment, &json!({"name": "web"})).await);
+        let api = id_of(&create_app(&f, &auth, &environment, &json!({"name": "api"})).await);
+        (f, auth, web, api)
+    }
+
+    #[tokio::test]
+    async fn an_app_is_connected_restricted_and_let_go_again() {
+        rakitra_testkit::log::init();
+        // An engine, when there is one, is told to apply what changed.
+        for engine in [true, false] {
+            let (f, auth, web, api) = two_apps(engine).await;
+            let connections = at(APP_CONNECTIONS_PATH, &web);
+            let strict = at(APP_STRICT_PATH, &web);
+            let db = APP_CONNECTION_PATH
+                .replace("{id}", &web)
+                .replace("{name}", "db");
+
+            let to_app = json!({"name": "api", "app_id": api});
+            let made = f.send("POST", &connections, &auth, Some(&to_app)).await;
+            let to_address = json!({"name": "db", "address": "127.0.0.1:5432"});
+            let outside = f.send("POST", &connections, &auth, Some(&to_address)).await;
+            let on = json!({"strict": true});
+            let restricted = f.send("PUT", &strict, &auth, Some(&on)).await;
+            let off = json!({"strict": false});
+            let relaxed = f.send("PUT", &strict, &auth, Some(&off)).await;
+            let listed = f.send("GET", &connections, &auth, None).await;
+            let removed = f.send("DELETE", &db, &auth, None).await;
+            let again = f.send("DELETE", &db, &auth, None).await;
+
+            assert_eq!(made.status, 201, "{made:?}");
+            assert_eq!(outside.status, 201, "{outside:?}");
+            assert_eq!(restricted.status, 200, "{restricted:?}");
+            assert_eq!(restricted.json()["strict"], true);
+            assert_eq!(relaxed.json()["strict"], false);
+            assert_eq!(names(&listed, "connections"), ["api", "db"]);
+            assert_eq!(removed.status, 204, "{removed:?}");
+            assert_error(&again, ErrorCode::NotFound);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_makes_no_sense_is_refused() {
+        rakitra_testkit::log::init();
+        let (f, auth, web, api) = two_apps(false).await;
+        let connections = at(APP_CONNECTIONS_PATH, &web);
+
+        let invalid = ErrorCode::ConnectionInvalid;
+        for (body, code) in [
+            (json!({"name": "api"}), invalid),
+            (
+                json!({"name": "api", "app_id": api, "address": "127.0.0.1:1"}),
+                invalid,
+            ),
+            (
+                json!({"name": "Not A Name", "app_id": api}),
+                ErrorCode::NameInvalid,
+            ),
+            (json!({"name": "out", "address": "203.0.113.7:80"}), invalid),
+        ] {
+            let answer = f.send("POST", &connections, &auth, Some(&body)).await;
+            assert_error(&answer, code);
+        }
+        let path = APP_CONNECTION_PATH
+            .replace("{id}", &web)
+            .replace("{name}", "No%20Name");
+        let unnamed = f.send("DELETE", &path, &auth, None).await;
+        assert_error(&unnamed, ErrorCode::NotFound);
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use rakitra_core::RequestId;
+use rakitra_core::{ImageDigest, RequestId};
 use rakitra_ipc::helper::{HELPER_FRAME_TIMEOUT, HelperRequest, HelperResponse, helper_limits};
 use rakitra_ipc::{Envelope, IpcError, receive, require_peer_uid, send};
 use tokio::net::UnixStream;
@@ -92,15 +92,56 @@ impl HelperClient {
         receive(&mut stream, answer_limits).await
     }
 
+    /// Sends a request for an image and gives its digest.
+    pub(crate) async fn image(&self, request: HelperRequest) -> Result<ImageDigest, RuntimeError> {
+        match self.ask(request).await? {
+            HelperResponse::Image { digest } => Ok(digest),
+            HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
+            HelperResponse::Done
+            | HelperResponse::Pong
+            | HelperResponse::Version { .. }
+            | HelperResponse::Logs { .. }
+            | HelperResponse::ServerManagement { .. }
+            | HelperResponse::Inventory { .. }
+            | HelperResponse::Inspected { .. }
+            | HelperResponse::HostUsage { .. }
+            | HelperResponse::AppUsage { .. }
+            | HelperResponse::BuildLog { .. }
+            | HelperResponse::Usage { .. }
+            | HelperResponse::ContainerLog { .. }
+            | HelperResponse::Services { .. }
+            | HelperResponse::Created { .. }
+            | HelperResponse::ItemsPresent { .. }
+            | HelperResponse::Terminal { .. }
+            | HelperResponse::TerminalOutput { .. }
+            | HelperResponse::Registries { .. } => Err(RuntimeError::UnexpectedAnswer),
+        }
+    }
+
     /// Sends a request that changes the system and turns the answer into a
     /// result.
     pub(crate) async fn carry_out(&self, request: HelperRequest) -> Result<(), RuntimeError> {
         match self.ask(request).await? {
             HelperResponse::Done => Ok(()),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
-            HelperResponse::Pong | HelperResponse::Version { .. } | HelperResponse::Logs { .. } => {
-                Err(RuntimeError::UnexpectedAnswer)
-            }
+            HelperResponse::Pong
+            | HelperResponse::Version { .. }
+            | HelperResponse::Logs { .. }
+            | HelperResponse::Image { .. }
+            | HelperResponse::ServerManagement { .. }
+            | HelperResponse::Inventory { .. }
+            | HelperResponse::Inspected { .. }
+            | HelperResponse::HostUsage { .. }
+            | HelperResponse::AppUsage { .. }
+            | HelperResponse::BuildLog { .. }
+            | HelperResponse::Usage { .. }
+            | HelperResponse::ContainerLog { .. }
+            | HelperResponse::Services { .. }
+            | HelperResponse::Created { .. }
+            | HelperResponse::ItemsPresent { .. }
+            | HelperResponse::Terminal { .. }
+            | HelperResponse::TerminalOutput { .. }
+            | HelperResponse::Registries { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 }

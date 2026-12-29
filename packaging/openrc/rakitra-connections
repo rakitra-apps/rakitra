@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# Rakitra connection rules between apps, saved by rakitra-helper
+# (docs/adr/0049-app-connections.md).
+description="Rakitra connection rules"
+
+depend() {
+	need localmount
+	after rakitra-firewall
+	before net
+}
+
+start() {
+	[ -f /etc/rakitra/connections.nft ] || return 0
+	ebegin "Loading the Rakitra connection rules"
+	/usr/sbin/nft -f /etc/rakitra/connections.nft
+	eend $?
+}
+
+# No stop: removing the rules would open every strict app.

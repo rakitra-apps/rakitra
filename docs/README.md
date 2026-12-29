@@ -8,6 +8,11 @@ This folder is the source of truth for Rakitra's design. Code follows the docume
 |---|---|
 | [Installation](guides/installation.md) | Install on a server, secure it, connect the command line, add workers |
 | [First deploy](guides/first-deploy.md) | Apps, sources, environment variables, domains, rollback |
+| [Containers](guides/containers.md) | Images, Dockerfiles, Compose, Docker, safety defaults |
+| [Connections between apps](guides/connections.md) | Which app may reach which, strict mode |
+| [Server management](guides/server-management.md) | Docker, Podman and the server's services |
+| [Web UI](guides/web-ui.md) | Open the panel and what each page does |
+| [Terminal UI](guides/terminal-ui.md) | `rakitra tui` and its keys |
 | [Troubleshooting](guides/troubleshooting.md) | Common failures and how to fix them |
 
 ## Product and architecture
@@ -24,7 +29,7 @@ This folder is the source of truth for Rakitra's design. Code follows the docume
 | 07 | [Web UI design](07-web-ui-design.md) | Design tokens, typography, logo, components, accessibility |
 | 08 | [Data](08-data.md) | SQLite, schema, migrations, backups |
 | 09 | [Platform support](09-platform-support.md) | Distributions, init systems, CPU architectures |
-| 10 | [Roadmap](10-roadmap.md) | Phases 0 to 5 |
+| 10 | [Roadmap](10-roadmap.md) | Phases 0 to 6 |
 | 11 | [Risks](11-risks.md) | Risks and how they are reduced |
 | - | [Phase 1 plan](roadmap/fase-1.md) | Steps, checklist and progress |
 | - | [Decision records](adr/README.md) | Architecture decision records (ADRs) |

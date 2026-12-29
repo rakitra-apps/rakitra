@@ -5,7 +5,7 @@
 # that first, and runs this on the verified, unpacked release.
 #
 #   install-files.sh [--release DIR] [--root DIR] [--init systemd|openrc]
-#                    [--role main|worker] [--no-start]
+#                    [--role main|worker] [--containers] [--no-start]
 #
 #   --release DIR  the unpacked release (default: the directory above this
 #                  script's own, which is how the release archive is laid out)
@@ -17,6 +17,8 @@
 #                  the target
 #   --role ROLE    main (default): rakitrad with its master key; worker: the
 #                  agent instead, no master key (ADR 0037)
+#   --containers   also install what container apps need: rootless Podman
+#                  and its helpers (ADR 0045)
 #   --no-start     lay everything out but do not enable or start the services
 #
 # It can be run again: users, directories and the master key that exist are
@@ -36,6 +38,7 @@ root=''
 start=yes
 role=''
 init=''
+containers=no
 
 while [ $# -gt 0 ]; do
     case $1 in
@@ -66,6 +69,10 @@ while [ $# -gt 0 ]; do
         *) die "--role must be main or worker" ;;
         esac
         shift 2
+        ;;
+    --containers)
+        containers=yes
+        shift
         ;;
     --no-start)
         start=no
@@ -126,12 +133,13 @@ if [ "$init" = systemd ]; then
         packaging/sysusers.d/rakitra.conf packaging/tmpfiles.d/rakitra.conf \
         packaging/systemd/rakitra-helper.service packaging/systemd/rakitra-proxy.service \
         packaging/systemd/rakitrad.service packaging/systemd/rakitra-agent.service \
-        packaging/systemd/rakitra-firewall.service; do
+        packaging/systemd/rakitra-firewall.service \
+        packaging/systemd/rakitra-connections.service; do
         [ -f "$release/$file" ] || die "$release/$file is missing: not an unpacked release"
     done
 else
     [ -f "$release/rakitra-run" ] || die "$release/rakitra-run is missing: not an unpacked release"
-    for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
+    for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall rakitra-connections; do
         [ -f "$release/packaging/openrc/$name" ] || die "$release/packaging/openrc/$name is missing: not an unpacked release"
     done
 fi
@@ -163,6 +171,16 @@ if [ -z "$root" ]; then
                         apt-get install -y --no-install-recommends $missing >/dev/null 2>&1; } ||
                     echo "warning: could not install $missing; install it before deploying apps" >&2
             fi
+        fi
+        # Asked for by name, so failing to install it stops here. Recommended
+        # packages are kept: Podman expects them.
+        if [ "$containers" = yes ]; then
+            command -v apt-get >/dev/null 2>&1 || die "--containers needs apt-get"
+            echo "installing podman uidmap slirp4netns catatonit"
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update >/dev/null 2>&1 || echo "warning: apt-get update failed" >&2
+            apt-get install -y podman uidmap slirp4netns catatonit >/dev/null 2>&1 ||
+                die "could not install Podman"
         fi
         # One host is one role: a main server does not become a worker by
         # running this again, because its database and keys would be left behind.
@@ -198,6 +216,16 @@ if [ -z "$root" ]; then
         if ! grep -q ' /sys/fs/cgroup cgroup2 ' /proc/mounts; then
             echo "  /etc/rc.conf now sets rc_cgroup_mode=\"unified\"; REBOOT this host once so that"
             echo "  apps can start (rakitra-run needs cgroup v2 at /sys/fs/cgroup)."
+        fi
+        # Podman and what a rootless container needs on Alpine: subordinate
+        # ids, pasta for its network, and catatonit for a Compose pod.
+        if [ "$containers" = yes ]; then
+            echo "installing podman shadow-subids shadow-uidmap passt catatonit"
+            apk add --no-cache podman shadow-subids shadow-uidmap passt catatonit >/dev/null ||
+                die "could not install Podman"
+            # pasta opens /dev/net/tun, which needs the module now and at boot.
+            grep -qx tun /etc/modules 2>/dev/null || echo tun >>/etc/modules
+            modprobe tun || echo "warning: cannot load the tun module; reboot before deploying" >&2
         fi
         if [ "$role" = worker ] && [ -e /etc/runlevels/default/rakitrad ]; then
             die "this host runs rakitrad (a main server) and cannot become a worker"
@@ -352,7 +380,7 @@ fi
 if [ "$init" = openrc ]; then
     scripts=$root/etc/init.d
     mkdir -p -- "$scripts"
-    for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
+    for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall rakitra-connections; do
         sed \
             -e "s|@RAKITRAD_UID@|$rakitrad_uid|g" \
             -e "s|@RAKITRAD_GID@|$rakitrad_gid|g" \
@@ -363,7 +391,7 @@ if [ "$init" = openrc ]; then
         mv -f -- "$scripts/$name.new" "$scripts/$name"
     done
 fi
-for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
+for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall rakitra-connections; do
     [ "$init" = systemd ] || break
     mkdir -p -- "$units"
     sed \
@@ -387,6 +415,8 @@ if [ -z "$root" ] && [ "$init" = openrc ]; then
         if [ -f /etc/rakitra/firewall.nft ]; then
             rc-update add rakitra-firewall default >/dev/null
         fi
+        # It does nothing until the helper has saved rules.
+        rc-update add rakitra-connections default >/dev/null
         rc-update add rakitra-helper default >/dev/null
         rc-update add rakitra-proxy default >/dev/null
         # Stopping the helper stops the services that need it, and waits for
@@ -416,6 +446,10 @@ if [ -z "$root" ] && [ "$init" = openrc ]; then
     fi
 elif [ -z "$root" ]; then
     systemctl daemon-reload
+    if [ "$start" = yes ]; then
+        # It does nothing until the helper has saved rules.
+        systemctl enable rakitra-connections.service
+    fi
     if [ "$start" = yes ] && [ "$role" = worker ]; then
         # The agent starts once `rakitra join` has written `main`.
         systemctl enable rakitra-helper.service rakitra-proxy.service rakitra-agent.service

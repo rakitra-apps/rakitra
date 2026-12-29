@@ -91,6 +91,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "helper_container_unit"
+path = "fuzz_targets/helper_container_unit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "helper_unit"
 path = "fuzz_targets/helper_unit.rs"
 test = false
@@ -235,6 +242,13 @@ bench = false
 [[bin]]
 name = "dns_response"
 path = "fuzz_targets/dns_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compose_stack"
+path = "fuzz_targets/compose_stack.rs"
 test = false
 doc = false
 bench = false

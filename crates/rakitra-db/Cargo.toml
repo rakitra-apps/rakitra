@@ -14,6 +14,7 @@ rakitra-core.workspace = true
 rakitra-crypto.workspace = true
 rusqlite.workspace = true
 secrecy.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 zeroize.workspace = true

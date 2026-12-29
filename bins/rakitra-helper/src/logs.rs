@@ -18,6 +18,7 @@ use rakitra_ipc::helper::{
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
+use crate::docker;
 use crate::runner::{JOURNALCTL, Line, OutputLimits, Runner, SystemCommand};
 use crate::system::{Failure, System};
 use crate::unit::APP_LOG_FIELD;
@@ -72,8 +73,8 @@ pub(crate) const LOG_OUTPUT_LIMITS: OutputLimits = OutputLimits {
     line: 64 * 1024,
 };
 
-/// The `journalctl` command that reads the log of `app`, whose user is
-/// `uid`.
+/// The `journalctl` command that reads the log of `app`, whose entries `uid`
+/// writes: the app's user, or root for a Docker app.
 ///
 /// Entries are matched by `_UID`, which journald sets, and by the field
 /// the app's units add to them: not the entries of the app's builds, also
@@ -126,13 +127,17 @@ pub(crate) async fn read<R: Runner>(
     let Some(user) = users::find_ours(system, app).await? else {
         return Ok(journal.finish());
     };
+    // Docker's client runs as root, and it is what writes the app's log.
+    let uid = if docker::is_marked(system, app) {
+        0
+    } else {
+        user.uid
+    };
     system
         .runner
-        .read_lines(
-            &command(app, user.uid, after, max),
-            LOG_OUTPUT_LIMITS,
-            |line| journal.line(line),
-        )
+        .read_lines(&command(app, uid, after, max), LOG_OUTPUT_LIMITS, |line| {
+            journal.line(line)
+        })
         .await
         .map_err(|error| Failure::run("reading the journal", &error))?;
     Ok(journal.finish())

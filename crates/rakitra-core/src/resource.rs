@@ -42,6 +42,9 @@ impl MemorySize {
     pub const MIN: Self = Self(16 * MIB);
     /// The largest limit: 1 TiB.
     pub const MAX: Self = Self(1024 * GIB);
+    /// The most a download of a container image may use, as much as a
+    /// build (ADR 0012, ADR 0045).
+    pub const IMAGE_PULL: Self = Self(GIB);
 
     /// The size in bytes.
     #[must_use]

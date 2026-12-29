@@ -905,3 +905,66 @@ fn only_a_typed_yes_agrees_at_a_terminal() {
         assert_eq!(put, agreed, "{answer:?}");
     }
 }
+
+#[test]
+fn a_standard_setup_with_a_panel_domain_set_does_not_ask_for_one() {
+    let private = r#"{"mode":"private","domain":"panel.example.com"}"#;
+    let calls = super::with_swap_when_small(super::Step::ALL.to_vec()).len() + 1;
+    let mut replies = vec![("204 No Content", ""); calls];
+    replies.push(("200 OK", ONE_USER));
+    replies.push(("200 OK", ACME_ON));
+    replies.push(("200 OK", private));
+    let script = Script::new(&replies);
+
+    let outcome = rakitra(
+        &["setup", "--profile", "standard", "--confirm-firewall"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(outcome.stdout.contains("rakitra panel mode public"));
+    assert!(!outcome.stdout.contains("rakitra panel domain HOST"));
+}
+
+#[test]
+fn another_panel_domain_replaces_the_one_that_was_set() {
+    let script = Script::new(&[
+        ("204 No Content", ""),
+        ("200 OK", ONE_USER),
+        ("200 OK", ACME_ON),
+        (
+            "200 OK",
+            r#"{"host":"old.example.com","certificate":{"state":"none","failures":0}}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"host":"panel.example.com","certificate":{"state":"none","failures":0}}"#,
+        ),
+        ("200 OK", PRIVATE),
+    ]);
+
+    let outcome = rakitra(
+        &[
+            "setup",
+            "--profile",
+            "custom",
+            "--steps",
+            "sysctl",
+            "--panel-domain",
+            "panel.example.com",
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        outcome
+            .stdout
+            .contains("panel domain: set to panel.example.com")
+    );
+    assert_eq!(script.seen().len(), 6);
+}

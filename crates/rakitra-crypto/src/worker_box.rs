@@ -107,6 +107,16 @@ pub fn secret_context(server: &str, app: &str, name: &str) -> Vec<u8> {
         .into_bytes()
 }
 
+/// The context a container's secret or config is sealed under for a worker
+/// (ADR 0052): the container, the kind and the name, so a value moved to
+/// another of them does not open. The worker's key binds the worker.
+#[must_use]
+pub fn item_context(container: &str, kind: &str, name: &str) -> Vec<u8> {
+    ["rakitra worker-item v1", container, kind, name]
+        .join("\0")
+        .into_bytes()
+}
+
 fn decode_hex(text: &str) -> Result<[u8; BOX_KEY_LEN], CryptoError> {
     if text.len() != BOX_KEY_LEN.saturating_mul(2)
         || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))

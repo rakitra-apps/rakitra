@@ -3,7 +3,7 @@
 | Risk | Mitigation |
 |---|---|
 | Native isolation is weaker than containers | A user per app, a systemd sandbox and `SocketBindAllow`. A network namespace per app may follow in a later phase. Containers remain available for untrusted workloads |
-| Native apps can reach each other on `127.0.0.1` | Later phase: `IPAddressDeny=localhost` with access only to declared dependencies, or Unix sockets |
+| Native apps can reach each other on `127.0.0.1` | Phase 2 M2 ([plan](roadmap/fase-2.md)): `IPAddressDeny=localhost` with access only to declared dependencies, or Unix sockets |
 | Maintaining a native builder per language is expensive | Start with a few languages (static, Node, Go, binary). Use a Dockerfile for the rest |
 | Builds run out of memory on 512 MB | Local or CI builds as the main path on small servers; a queue and swap |
 | Writing our own proxy adds attack surface | Rust and rustls, parser fuzzing, minimal features, integration tests with h2spec and autobahn |

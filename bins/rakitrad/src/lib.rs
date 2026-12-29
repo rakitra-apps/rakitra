@@ -62,6 +62,7 @@ pub mod session;
 mod socket;
 pub mod throttle;
 pub mod users;
+mod web;
 mod worker_disk;
 #[cfg_attr(
     not(test),
@@ -638,10 +639,7 @@ async fn serve(
         .await
         .context("failing the uploads a stop cut short")?;
     let deploys = deployer.handle();
-    socket::prepare_dir(&config.socket_dir, uid, || {
-        socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
-    })?;
-    let (bound, panel, agent) = bind_sockets(config, uid)?;
+    let (bound, panel, agent) = open_sockets(config, uid)?;
     retention::purge(&database, config.audit_retention).await;
     ready();
     let deploying = tokio::spawn(Arc::clone(&deployer).work());
@@ -697,6 +695,7 @@ async fn serve(
         .with_deploys(deploys)
         .with_routes(routes)
         .with_acme(control);
+    let restoring = tokio::spawn(api::keep_containers(app.clone()));
     serve_sockets(app, &bound, panel.as_ref(), shutdown).await;
     // A purge or a rotation batch already handed to the writer still
     // finishes; closing the database waits for it. A batch is one
@@ -704,6 +703,7 @@ async fn serve(
     // next start goes on with the rest.
     retaining.abort();
     reverting.abort();
+    restoring.abort();
     // A deployment cut short here is failed and cleaned up by the next
     // start's recovery.
     deploying.abort();
@@ -730,6 +730,14 @@ async fn serve(
     let panel = panel.map_or(Ok(()), |(panel, _)| panel.close());
     let api = bound.close();
     panel.and(api)
+}
+
+/// Makes the socket directory ready, then binds the sockets in it.
+fn open_sockets(config: &Config, uid: u32) -> Result<Bound3> {
+    socket::prepare_dir(&config.socket_dir, uid, || {
+        socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
+    })?;
+    bind_sockets(config, uid)
 }
 
 /// The API socket, and with a proxy to reach them the panel's and the
@@ -781,8 +789,10 @@ async fn reseal(database: Database, keyring: Arc<Keyring>) {
     keys::report_rekey(&certificates, keyring.active(), keys::CERTIFICATE_KEYS);
     let dns = database.rekey_dns_providers(&keyring).await;
     keys::report_rekey(&dns, keyring.active(), keys::DNS_PROVIDERS);
+    let items = database.rekey_server_items(&keyring).await;
+    keys::report_rekey(&items, keyring.active(), keys::SERVER_ITEMS);
     // Only when all went through; otherwise their warnings stand.
-    if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates, &dns]) {
+    if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates, &dns, &items]) {
         info!(key = %keyring.active(), "rotation at start is done");
     }
 }
@@ -1273,6 +1283,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_other_sockets_are_closed_when_the_agents_cannot_be_bound() {
+        let (parent, mut config) = fixture();
+        config.proxy = Some(proxy_routes::ProxyLink {
+            socket: parent.path().join("proxy.sock"),
+            uid: own_uid(),
+        });
+        let file = parent.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        config.agent_dir = SocketDir::new(&file.join("agent")).unwrap();
+        std::fs::create_dir_all(config.socket_dir.as_path()).unwrap();
+
+        let bound = bind_sockets(&config, own_uid());
+
+        assert!(bound.is_err());
+        let panel = config.panel_dir.as_path().join(socket::PANEL_SOCKET_NAME);
+        assert!(!panel.exists());
+    }
+
+    #[tokio::test]
     async fn the_panel_socket_exists_only_with_a_proxy_and_only_it_is_served() {
         let (parent, mut config) = fixture();
         let socket = parent.path().join("proxy.sock");
@@ -1366,7 +1395,8 @@ mod tests {
         );
         let asking = async {
             let answer =
-                server::tests::exchange(&path, b"GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n").await;
+                server::tests::exchange(&path, b"GET /v1/health HTTP/1.1\r\nHost: rakitra\r\n\r\n")
+                    .await;
             stop.send(()).unwrap();
             answer
         };

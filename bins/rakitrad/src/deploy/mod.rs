@@ -12,32 +12,37 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::fleet::Fleet;
+use crate::fleet::{CallError, Fleet};
 use crate::proxy_routes::RoutesChanged;
 use anyhow::Context as _;
 use rakitra_build::{CopyLimits, Toolchain, Toolchains};
 use rakitra_core::{
-    AppId, AppName, AppPort, DeploymentId, HealthPath, LogCursor, LogLines, ReleaseId, ReleasePath,
+    AppId, AppName, AppPort, ContainerEngine, DeploymentId, EnvVarName, HealthPath, ImageDigest,
+    ImageRef, LogCursor, LogLines, ReleaseId, ReleasePath, ServerId, ServerName,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{
     Actor, App, AppCleanup, Database, DbError, Deployment, DeploymentFailure, DeploymentKind,
-    DeploymentState, Failed, InstanceRole, ServerRole, SiteLive, StartCommand, StartProgram,
-    WentLive,
+    DeploymentState, Failed, InstanceRole, ReleaseRun, ServerRole, SiteLive, StartCommand,
+    StartProgram, WentLive,
 };
 use rakitra_ipc::helper::{
-    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, GitAuth, HelperFailure, Program,
-    SiteKeep, UnitSpec,
+    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, ContainerUnitSpec, FetchSpec, GitAuth,
+    HelperFailure, HelperRequest, HelperResponse, ImageBuild, ImageKeep, Program, SiteKeep,
+    UnitSpec,
 };
+use rakitra_ipc::network::Network;
 use rakitra_runtime::{
     AppLog, InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError,
 };
 use tokio::sync::{Notify, Semaphore};
 use tracing::{info, warn};
 
+mod container;
 pub(crate) mod env_file;
 pub(crate) mod health;
 pub(crate) mod layout;
+mod network;
 pub(crate) mod plan;
 mod seat;
 pub(crate) mod upload;
@@ -168,6 +173,14 @@ impl Driver {
         }
     }
 
+    async fn stop(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.stop(app, port).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.stop(app, port).await,
+        }
+    }
+
     async fn remove_instance(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
         match self {
             Self::Native(driver) => driver.remove_instance(app, port).await,
@@ -181,6 +194,54 @@ impl Driver {
             Self::Native(driver) => driver.remove_app(app).await,
             #[cfg(test)]
             Self::Fake(driver) => driver.remove_app(app).await,
+        }
+    }
+
+    async fn pull_image(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        image: &ImageRef,
+    ) -> Result<ImageDigest, RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.pull_image(app, engine, image).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.pull_image(app, engine, image).await,
+        }
+    }
+
+    async fn build_image(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        deployment: DeploymentId,
+        build: &ImageBuild,
+    ) -> Result<ImageDigest, RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.build_image(app, engine, deployment, build).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.build_image(app, engine, deployment, build).await,
+        }
+    }
+
+    async fn write_container(&self, spec: &ContainerUnitSpec) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.write_container(spec).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.write_container(spec).await,
+        }
+    }
+
+    async fn remove_images(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        keep: ImageKeep,
+    ) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.remove_images(app, engine, keep).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.remove_images(app, engine, keep).await,
         }
     }
 
@@ -230,6 +291,14 @@ impl Driver {
         }
     }
 
+    async fn apply_connections(&self, network: Network) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.apply_connections(network).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.apply_connections(network).await,
+        }
+    }
+
     async fn status(&self, app: &AppName, port: AppPort) -> Result<InstanceStatus, RuntimeError> {
         match self {
             Self::Native(driver) => driver.status(app, port).await,
@@ -238,12 +307,23 @@ impl Driver {
         }
     }
 
-    /// One health check of the instance on `port` (ADR 0021).
-    async fn check(&self, port: AppPort, path: Option<&HealthPath>) -> Result<(), String> {
+    /// One health check of the instance on `port` (ADR 0021). A port that
+    /// is `published` for a container is accepted on by Podman's forwarder,
+    /// whether or not anything listens behind it.
+    async fn check(
+        &self,
+        port: AppPort,
+        path: Option<&HealthPath>,
+        published: bool,
+    ) -> Result<(), String> {
+        let address = (Ipv4Addr::LOCALHOST, port.get()).into();
         match self {
-            Self::Native(_) => health::check((Ipv4Addr::LOCALHOST, port.get()).into(), path).await,
+            Self::Native(_) if published && path.is_none() => {
+                health::check_published(address).await
+            }
+            Self::Native(_) => health::check(address, path).await,
             #[cfg(test)]
-            Self::Fake(driver) => driver.check(port, path),
+            Self::Fake(driver) => driver.check(port, path, published),
         }
     }
 
@@ -327,6 +407,13 @@ impl Deploys {
         self.wake.notify_one();
     }
 
+    /// Has the engine apply the connection rules again.
+    pub(crate) fn network_changed(&self) {
+        if let Some(engine) = &self.engine {
+            engine.network_wake.notify_one();
+        }
+    }
+
     /// Reads at most `max` entries of `app`'s log after `after`, or its
     /// last ones, through the engine's runtime. `None` when there is no
     /// engine, and so no runtime to read from.
@@ -339,6 +426,24 @@ impl Deploys {
         let engine = self.engine.as_ref()?;
         let seat = engine.seat_named(app).await;
         Some(seat.logs(app, after, max).await)
+    }
+
+    /// Asks the helper of the worker `name`. `Away` without a channel to
+    /// workers.
+    pub(crate) async fn ask_worker(
+        &self,
+        name: &ServerName,
+        request: HelperRequest,
+        timeout: Duration,
+    ) -> Result<HelperResponse, CallError> {
+        let fleet = self
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.fleet.as_ref());
+        match fleet {
+            Some(fleet) => fleet.ask(name, request, timeout).await,
+            None => Err(CallError::Away),
+        }
     }
 
     /// The fake runtime of an engine [`Self::with_fake_engine`] made.
@@ -382,6 +487,12 @@ pub(crate) struct Deployer {
     /// restart of main drops every channel, and the workers take a while to
     /// come back.
     grace_ends: tokio::time::Instant,
+    /// Told when the connection rules of a server may have changed.
+    network_wake: Notify,
+    /// Lets one send of rules run at a time.
+    network_turn: Semaphore,
+    /// The rules each server was last sent.
+    networks_sent: std::sync::Mutex<BTreeMap<ServerId, Network>>,
 }
 
 /// Runs `work` on the layout on the blocking pool.
@@ -392,6 +503,29 @@ where
 {
     let layout = layout.clone();
     tokio::task::spawn_blocking(move || work(&layout)).await?
+}
+
+/// Removes a unit left on `port`, of this app or of one since deleted. It
+/// may still run there when removing it failed after the database let the
+/// port go, and starting would reuse it. Whether there was one.
+async fn clear_port(seat: &seat::Seat<'_>, port: AppPort) -> Result<bool, Failure> {
+    let units = seat.units().await.map_err(|e| {
+        (
+            DeploymentFailure::StartFailed,
+            format!("listing units: {e:#}"),
+        )
+    })?;
+    let mut cleared = false;
+    for (owner, port) in units.into_iter().filter(|(_, used)| *used == port) {
+        seat.remove_instance(&owner, port).await.map_err(|e| {
+            (
+                DeploymentFailure::HelperFailed,
+                format!("removing a unit left on the port: {e}"),
+            )
+        })?;
+        cleared = true;
+    }
+    Ok(cleared)
 }
 
 impl Deployer {
@@ -421,6 +555,9 @@ impl Deployer {
             routes: None,
             fleet: None,
             grace_ends: tokio::time::Instant::now(),
+            network_wake: Notify::new(),
+            network_turn: Semaphore::new(1),
+            networks_sent: std::sync::Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -466,7 +603,12 @@ impl Deployer {
 
     /// The engine's hands where `app` lives.
     async fn seat_of(&self, app: &App) -> Result<seat::Seat<'_>, DbError> {
-        let place = match self.database.server(app.server_id).await? {
+        self.seat_on(app.server_id).await
+    }
+
+    /// The engine's hands on the server `id`.
+    async fn seat_on(&self, id: ServerId) -> Result<seat::Seat<'_>, DbError> {
+        let place = match self.database.server(id).await? {
             Some(server) if server.role == ServerRole::Worker => seat::Place::Worker {
                 id: server.id,
                 name: server.name,
@@ -526,6 +668,10 @@ impl Deployer {
     /// rather than before the API opens, because it may wait on the helper;
     /// nothing is deployed before it is done.
     pub(crate) async fn work(self: Arc<Self>) {
+        tokio::join!(self.run_deployments(), self.keep_networks());
+    }
+
+    async fn run_deployments(&self) {
         self.recover().await;
         loop {
             // Deployments first: a cleanup stuck on the helper must not
@@ -562,6 +708,9 @@ impl Deployer {
             }
         };
         let mut all = true;
+        if !cleanups.is_empty() {
+            self.network_wake.notify_one();
+        }
         for cleanup in cleanups {
             let name = cleanup.name.clone();
             all &= self.forget(cleanup).await
@@ -605,6 +754,7 @@ impl Deployer {
             &format!("removing {app}'s directories"),
             seat.remove_app_dirs(app).await,
         );
+        self.resend_networks();
         done
     }
 
@@ -660,7 +810,7 @@ impl Deployer {
         match outcome {
             Ok((app, Live::Program(went))) => {
                 info!(deployment = %deployment.id, port = went.live.port.get(), "switching");
-                self.after_live(&app.name, &went).await;
+                self.after_live(&app, &went).await;
             }
             Ok((app, Live::Site(site))) => {
                 info!(deployment = %deployment.id, "switching to a static site");
@@ -682,11 +832,24 @@ impl Deployer {
             .seat_of(&app)
             .await
             .map_err(|e| build_failed("reading the app's server", &e))?;
+        // A container app is built into an image, or pulled: either way the
+        // image is the release.
+        if let Some(container) = app.runtime.container()
+            && deployment.kind != DeploymentKind::Image
+        {
+            return if container.compose {
+                self.build_services_release(&seat, &app, deployment).await
+            } else {
+                self.build_image_release(&seat, &app, deployment).await
+            };
+        }
         let built = match deployment.kind {
             DeploymentKind::Git => match self.fetch_source(&seat, &app, deployment.id).await {
                 Ok(()) => self.build_source(&seat, &app, deployment.id).await,
                 Err(failure) => Err(failure),
             },
+            // There is no source: the image is the release.
+            DeploymentKind::Image => return self.pull_release(&seat, &app, deployment).await,
             _ => self.build_source(&seat, &app, deployment.id).await,
         };
         self.remove_source(&seat, &app.name, deployment.id).await;
@@ -884,6 +1047,41 @@ impl Deployer {
         );
     }
 
+    /// Writes the env vars as they are now into the env file every start
+    /// reads, rollbacks too (ADR 0015), and answers with their names: a
+    /// container gets each by name.
+    async fn install_env_file(
+        &self,
+        seat: &seat::Seat<'_>,
+        app: &App,
+    ) -> Result<Vec<EnvVarName>, Failure> {
+        let start_failed = |what: &str, error: &dyn std::fmt::Display| {
+            (DeploymentFailure::StartFailed, format!("{what}: {error}"))
+        };
+        let vars = self
+            .database
+            .env_values(&self.keyring, app.id)
+            .await
+            .map_err(|e| start_failed("opening the env vars", &e))?;
+        let names = vars.iter().map(|(name, _)| name.clone()).collect();
+        seat.stage_env(&app.name, vars)
+            .await
+            .map_err(|e| start_failed("staging the env file", &format!("{e:#}")))?;
+        let installed = seat.install_env(&app.name).await;
+        // The values stay open only in the file the helper installed.
+        log_failure(
+            &format!("removing {}'s staged env file", app.name),
+            seat.remove_env(&app.name).await,
+        );
+        installed.map_err(|e| {
+            (
+                DeploymentFailure::HelperFailed,
+                format!("installing the env file: {e}"),
+            )
+        })?;
+        Ok(names)
+    }
+
     /// Starts the next instance and switches to it.
     async fn start(&self, deployment: &Deployment) -> Result<(App, Live), Failure> {
         let start_failed = |what: &str, error: &dyn std::fmt::Display| {
@@ -932,54 +1130,65 @@ impl Deployer {
         seat.prepare_app(&app.name)
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
-        // The env vars as they are now go into the env file every start
-        // reads, rollbacks too (ADR 0015).
-        let vars = self
-            .database
-            .env_values(&self.keyring, app.id)
-            .await
-            .map_err(|e| start_failed("opening the env vars", &e))?;
-        seat.stage_env(&app.name, vars)
-            .await
-            .map_err(|e| start_failed("staging the env file", &format!("{e:#}")))?;
-        let installed = seat.install_env(&app.name).await;
-        // The values stay open only in the file the helper installed.
-        log_failure(
-            &format!("removing {}'s staged env file", app.name),
-            seat.remove_env(&app.name).await,
-        );
-        installed.map_err(|e| helper_failed("installing the env file", &e))?;
+        let names = self.install_env_file(&seat, &app).await?;
         let next = self
             .database
             .open_next_instance(deployment.id)
             .await
             .map_err(|e| start_failed("giving the instance a port", &e))?;
-        // A unit left on the port, of this app or of one since deleted,
-        // may still run there when removing it failed after the database
-        // let the port go: remove it first, or starting would reuse it.
-        let units = seat
-            .units()
-            .await
-            .map_err(|e| start_failed("listing units", &format!("{e:#}")))?;
-        for (owner, port) in units.into_iter().filter(|(_, port)| *port == next.port) {
-            seat.remove_instance(&owner, port)
-                .await
-                .map_err(|e| helper_failed("removing a unit left on the port", &e))?;
+        if clear_port(&seat, next.port).await? {
+            self.resend_networks();
         }
-        let spec = unit_spec(&app, next.port, release.id, &release.start);
-        seat.write_instance(&spec)
+        // The rules come before the unit: an app that has some never
+        // starts without them.
+        let guarded = self
+            .database
+            .app_network(app.id)
             .await
-            .map_err(|e| helper_failed("writing the unit", &e))?;
+            .map(|rules| rules.strict || !rules.connections.is_empty())
+            .map_err(|e| start_failed("reading the app's connections", &e))?;
+        match self.sync_network(app.server_id).await {
+            Err(error) if guarded => {
+                return Err(helper_failed(
+                    "applying the connections",
+                    &format!("{error:#}"),
+                ));
+            }
+            outcome => {
+                log_failure("applying the connections", outcome);
+            }
+        }
+        let published = self
+            .write_release_unit(&seat, &app, next.port, &release, names)
+            .await?;
+        // Two instances must not write one volume at once: the live one stops
+        // first, and `resume_live` starts it again if this deployment fails.
+        if matches!(&release.run, ReleaseRun::Services(services) if services.has_volumes())
+            && let Some(live) = self
+                .live_port(app.id)
+                .await
+                .map_err(|e| start_failed("reading the instances", &e))?
+        {
+            seat.stop(&app.name, live)
+                .await
+                .map_err(|e| helper_failed("stopping the running instance", &e))?;
+        }
         seat.start(&app.name, next.port)
             .await
             .map_err(|e| helper_failed("starting the instance", &e))?;
-        self.wait_settled(&seat, &app.name, next.port, health.as_ref())
+        self.wait_settled(&seat, &app.name, next.port, health.as_ref(), published)
             .await?;
         let went = self
             .database
             .go_live(&self.actor, deployment.id)
             .await
             .map_err(|e| start_failed("going live", &e))?;
+        // Apps that connect to this one follow it to its new port before
+        // the old instance stops.
+        log_failure(
+            "applying the connections",
+            self.sync_network(app.server_id).await,
+        );
         Ok((app, Live::Program(went)))
     }
 
@@ -992,6 +1201,7 @@ impl Deployer {
         app: &AppName,
         port: AppPort,
         health: Option<&HealthPath>,
+        published: bool,
     ) -> Result<(), Failure> {
         let mut last = String::from("not read yet");
         let waited = tokio::time::timeout(self.patience, async {
@@ -1003,7 +1213,7 @@ impl Deployer {
                             if status.restarts == restarts =>
                         {
                             if since.elapsed() >= self.settle {
-                                match seat.check(port, health).await {
+                                match seat.check(port, health, published).await {
                                     Ok(()) => return Ok(()),
                                     Err(error) => last = error,
                                 }
@@ -1044,8 +1254,14 @@ impl Deployer {
     /// What follows the switch (ADR 0021): `current`, the proxy, the
     /// drain, the old instance, pruned releases. Each step that fails is
     /// done again by recovery.
-    async fn after_live(&self, app: &AppName, went: &WentLive) {
-        self.point_current(app, went.live.release_id).await;
+    async fn after_live(&self, app: &App, went: &WentLive) {
+        // A container runs its image: there is no release directory.
+        let container = app.runtime.container().is_some();
+        if !container {
+            self.point_current(&app.name, went.live.release_id).await;
+        }
+        let found = app;
+        let app = &app.name;
         self.follow_switch(went.replaced.is_some()).await;
         if let Some(old) = &went.replaced {
             self.remove_instance(app, old.port).await;
@@ -1053,6 +1269,7 @@ impl Deployer {
         self.remove_releases(app, went.pruned.clone()).await;
         // Retention prunes sites and programs alike.
         self.remove_sites(&went.pruned).await;
+        self.prune_images(found).await;
         self.finish(went.deployment.id).await;
     }
 
@@ -1139,9 +1356,12 @@ impl Deployer {
         if let Some(next) = failed.next {
             self.remove_instance(&app.name, next.port).await;
         }
+        self.resume_live(&app).await;
         let pruned: Vec<ReleaseId> = failed.pruned.into_iter().collect();
         self.remove_releases(&app.name, pruned.clone()).await;
         self.remove_sites(&pruned).await;
+        self.prune_images(&app).await;
+        self.network_wake.notify_one();
     }
 
     /// Removes the next instance of a deployment whose failure could not be
@@ -1160,15 +1380,50 @@ impl Deployer {
         if let Some(next) = next {
             self.remove_instance(&app.name, next.port).await;
         }
+        self.resume_live(&app).await;
+    }
+
+    /// The port of the app's live instance, if it has one.
+    async fn live_port(&self, app: AppId) -> Result<Option<AppPort>, DbError> {
+        let instances = self.database.instances().await?;
+        Ok(instances
+            .into_iter()
+            .find(|i| i.app_id == app && i.role == InstanceRole::Live)
+            .map(|i| i.port))
+    }
+
+    /// Starts a Compose app's live instance again, which a failed deployment
+    /// may have stopped. Starting one that runs changes nothing.
+    async fn resume_live(&self, app: &App) {
+        if !app
+            .runtime
+            .container()
+            .is_some_and(|container| container.compose)
+        {
+            return;
+        }
+        match self.live_port(app.id).await {
+            Ok(Some(port)) => log_failure(
+                &format!("starting {}'s running instance again", app.name),
+                self.seat_named(&app.name)
+                    .await
+                    .start(&app.name, port)
+                    .await,
+            ),
+            Ok(None) => true,
+            Err(error) => log_failure("reading the instances", Err::<(), _>(error)),
+        };
     }
 
     /// Removes an instance's unit through the helper, logging a failure;
     /// whether it went.
     async fn remove_instance(&self, app: &AppName, port: AppPort) -> bool {
-        log_failure(
+        let went = log_failure(
             &format!("removing instance {app} on port {}", port.get()),
             self.seat_named(app).await.remove_instance(app, port).await,
-        )
+        );
+        self.resend_networks();
+        went
     }
 
     /// Points `current` at a release, logging a failure.
@@ -1338,18 +1593,18 @@ impl Deployer {
 
     /// Asks the helper with `ask`, asking again while it is busy, for as
     /// long as `patience`: as long as the work it is busy with may take.
-    async fn when_free<F, A>(
+    async fn when_free<T, F, A>(
         &self,
         app: &AppName,
         patience: Duration,
         ask: F,
-    ) -> Result<(), RuntimeError>
+    ) -> Result<T, RuntimeError>
     where
         F: Fn() -> A,
-        A: Future<Output = Result<(), RuntimeError>>,
+        A: Future<Output = Result<T, RuntimeError>>,
     {
         let asked = tokio::time::Instant::now();
-        let busy = |answer: &Result<(), RuntimeError>| {
+        let busy = |answer: &Result<T, RuntimeError>| {
             matches!(answer, Err(RuntimeError::Refused(HelperFailure::InUse)))
         };
         let mut answer = ask().await;
@@ -1491,8 +1746,10 @@ impl Deployer {
                 continue;
             };
             match known.live {
-                Some(live) => self.point_current(&name, live).await,
-                None => self.remove_current(&name).await,
+                Some(live) if known.app.runtime.container().is_none() => {
+                    self.point_current(&name, live).await;
+                }
+                _ => self.remove_current(&name).await,
             }
             self.recover_sources(&name, known.app.id).await;
             match self.stray_releases(&name, known).await {

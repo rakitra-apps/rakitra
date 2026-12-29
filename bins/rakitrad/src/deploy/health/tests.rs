@@ -109,3 +109,34 @@ async fn an_attempt_with_no_answer_ends() {
         Err("the health check got no answer in time".to_owned())
     );
 }
+
+#[tokio::test]
+async fn a_published_port_passes_while_the_connection_stays_open() {
+    rakitra_testkit::log::init();
+    // Never accepted: a server that waits for the client.
+    let (_quiet, address) = listener().await;
+    assert_eq!(check_published(address).await, Ok(()));
+
+    let (speaking, address) = listener().await;
+    let app = tokio::spawn(async move {
+        let (mut stream, _) = speaking.accept().await.unwrap();
+        stream.write_all(b"220 ready\r\n").await.unwrap();
+        stream
+    });
+    assert_eq!(check_published(address).await, Ok(()));
+    app.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_published_port_fails_when_nothing_is_behind_it() {
+    rakitra_testkit::log::init();
+    let (closing, address) = listener().await;
+    let app = tokio::spawn(async move { drop(closing.accept().await.unwrap()) });
+    let closed = check_published(address).await;
+    app.await.unwrap();
+    assert_eq!(closed, Err(format!("nothing listens behind {address}")));
+
+    // The listener is gone with the task.
+    let failure = check_published(address).await.unwrap_err();
+    assert!(failure.starts_with("connecting to "), "{failure}");
+}

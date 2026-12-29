@@ -21,11 +21,15 @@
 pub mod acme;
 pub mod alpine;
 pub mod app;
+pub mod apt;
+pub mod connections;
+pub mod containers;
 pub mod deploy;
 pub mod exec;
 pub mod guest;
 pub mod image;
 pub mod isolation;
+pub mod managed;
 pub mod mirror;
 pub mod panel;
 pub mod smoke;
@@ -118,6 +122,15 @@ pub enum Error {
     /// The `alpine` scenario failed.
     #[error(transparent)]
     Alpine(#[from] AlpineError),
+    /// The `containers` scenario failed.
+    #[error(transparent)]
+    Containers(#[from] containers::ContainersError),
+    /// The `connections` scenario failed.
+    #[error(transparent)]
+    Connections(#[from] connections::ConnectionsError),
+    /// The `managed` scenario failed.
+    #[error(transparent)]
+    Managed(#[from] managed::ManagedError),
     /// The guest's package mirror cannot be made.
     #[error(transparent)]
     Mirror(#[from] mirror::MirrorError),
@@ -463,6 +476,18 @@ fn scenarios(
                 let _ = writeln!(out, "{name}: {line}");
             }
             let _ = writeln!(out, "{name}: panel passed");
+            for line in containers::run(vm, tools, name, &request.work_dir.join("apt"))? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: containers passed");
+            for line in connections::run(vm, tools, name, &request.work_dir.join("apt"))? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: connections passed");
+            for line in managed::run(vm)? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: managed passed");
         }
         // Last: it replaces the test daemons with the installed services.
         if let Some(packaging) = &request.packaging {
@@ -966,6 +991,33 @@ mod tests {
         })
     }
 
+    /// What `get` prints for the pages the fake host serves.
+    fn page_answer(line: &str, deployed: bool, issued: bool) -> Option<Output> {
+        Some(if line.ends_with("'get' '127.0.0.1:8080' 'web.test'") {
+            ok(if issued {
+                "308\n"
+            } else if deployed {
+                "200\nhello from the deployed app\n"
+            } else {
+                "503\n"
+            })
+        } else if line.contains("'get' '127.0.0.1:8080' 'docs.test'") {
+            ok(if line.ends_with("'/'") {
+                "200\n<h1>docs index</h1>\n"
+            } else if line.ends_with("'/app.css'") {
+                "200\nbody { margin: 0 }\n"
+            } else if line.ends_with("'/app.css' 'gzip'") {
+                "200\nstand-in for the gzip file\n"
+            } else if line.ends_with("'/missing'") {
+                "404\n<h1>docs not found</h1>\n"
+            } else {
+                "404\nnot found\n"
+            })
+        } else {
+            return None;
+        })
+    }
+
     /// A healthy fake host for `image`: the cache holds the pinned image,
     /// the VM boots and the scenario passes. `ssh` may override answers.
     fn healthy(
@@ -974,6 +1026,9 @@ mod tests {
     ) -> FakeRunner {
         let mut deployed = false;
         let mut issued = false;
+        let mut removed = false;
+        let (mut strict, mut deleted) = (false, false);
+        let mut managed = managed::tests::Fake::default();
         let mut panel = PanelState::default();
         FakeRunner::new(move |cmd: &Cmd| {
             let program = cmd
@@ -1029,26 +1084,31 @@ mod tests {
                             1,
                             "rakitra: the certificate is valid for more than 30 days; it is renewed then\n",
                         )
-                    } else if line.ends_with("'get' '127.0.0.1:8080' 'web.test'") {
-                        ok(if issued {
-                            "308\n"
-                        } else if deployed {
-                            "200\nhello from the deployed app\n"
-                        } else {
-                            "503\n"
-                        })
-                    } else if line.contains("'get' '127.0.0.1:8080' 'docs.test'") {
-                        ok(if line.ends_with("'/'") {
-                            "200\n<h1>docs index</h1>\n"
-                        } else if line.ends_with("'/app.css'") {
-                            "200\nbody { margin: 0 }\n"
-                        } else if line.ends_with("'/app.css' 'gzip'") {
-                            "200\nstand-in for the gzip file\n"
-                        } else if line.ends_with("'/missing'") {
-                            "404\n<h1>docs not found</h1>\n"
-                        } else {
-                            "404\nnot found\n"
-                        })
+                    } else if let Some(answer) = page_answer(&line, deployed, issued) {
+                        answer
+                    } else if let Some(answer) = managed::tests::answers(&line, &mut managed) {
+                        answer
+                    } else if let Some(answer) =
+                        connections::tests::answers(&line, &mut strict, &mut deleted)
+                    {
+                        answer
+                    } else if [
+                        "box.test",
+                        "'box",
+                        "rakitra-box",
+                        "rakitra-ctr-",
+                        "apps/box",
+                        "'/reach/",
+                        "127.0.0.1:5000",
+                        "'ss'",
+                        "MemoryCurrent",
+                        "'list-units'",
+                    ]
+                    .iter()
+                    .any(|part| line.contains(part))
+                    {
+                        removed |= line.contains("'delete' 'box2'");
+                        containers::tests::healthy(&line, removed)
                     } else if let Some(answer) = panel_answer(&line, &mut panel) {
                         answer
                     } else {
@@ -1123,11 +1183,12 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.ends_with(
+            out.contains(
                 "debian-12: web.test through rakitra-proxy: 200 from the app\ndebian-12: redeploy of web: 900 requests, none failed\ndebian-12: rollback of web: 900 requests, none failed\ndebian-12: docs.test: the index page served from files\ndebian-12: docs.test: app.css plain, and app.css.gz for a browser that takes gzip\ndebian-12: docs.test: 404 with the site's own 404.html\ndebian-12: docs.test: a path out of the site is refused\ndebian-12: deploy passed\ndebian-12: pebble: started\ndebian-12: rakitrad: restarted with the ACME flags\ndebian-12: web.test: certificate issued by pebble (HTTP-01)\ndebian-12: web.test through rakitra-proxy: 308 to HTTPS on 127.0.0.1:8443\ndebian-12: renewing a fresh certificate: refused as too early\ndebian-12: alpn.test: certificate issued by pebble (HTTP-01 refused, TLS-ALPN-01)\ndebian-12: acme passed\ndebian-12: panel.test: set as the panel's domain, certificate issued\ndebian-12: public: refused while no owner has a second factor\ndebian-12: public: set by root without a session, nothing to confirm\ndebian-12: https://panel.test:8443: trusted through https://127.0.0.1:15001/roots/0, sign-in refused without a second factor\ndebian-12: https://panel.test:8443: refused when its root is not trusted (127.0.0.1:8443)\ndebian-12: private: set by the owner, confirmed on the server's own socket\ndebian-12: panel passed\n"
             ),
             "{out}"
         );
+        assert!(out.ends_with("debian-12: managed passed\n"), "{out}");
         assert!(s.dir.path().join("logs/debian-12/session.log").exists());
         let runs: Vec<_> = fs::read_dir(s.dir.path().join("runs")).unwrap().collect();
         assert!(

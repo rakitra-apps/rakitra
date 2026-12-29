@@ -1,9 +1,15 @@
 //! The native runtime: apps as systemd services under their own user.
 
-use rakitra_core::{AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath};
-use rakitra_ipc::helper::{
-    BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction, SiteKeep, UnitSpec,
+use rakitra_core::{
+    AppName, AppPort, ContainerEngine, DeploymentId, ImageDigest, ImageRef, LogCursor, LogLines,
+    MemorySize, ReleaseId, ReleasePath,
 };
+use rakitra_ipc::helper::{
+    BuildSpec, ContainerUnitSpec, FetchSpec, HelperRequest, HelperResponse, ImageBuild, ImageKeep,
+    ServiceAction, SiteKeep, UnitSpec,
+};
+
+use rakitra_ipc::network::Network;
 
 use crate::{AppLog, HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, StatusSource};
 
@@ -89,6 +95,60 @@ impl RuntimeDriver for NativeDriver {
             .await
     }
 
+    async fn pull_image(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        image: &ImageRef,
+    ) -> Result<ImageDigest, RuntimeError> {
+        self.helper
+            .image(HelperRequest::PullImage {
+                app: app.clone(),
+                engine,
+                image: image.clone(),
+                memory: MemorySize::IMAGE_PULL,
+            })
+            .await
+    }
+
+    async fn build_image(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        deployment: DeploymentId,
+        build: &ImageBuild,
+    ) -> Result<ImageDigest, RuntimeError> {
+        self.helper
+            .image(HelperRequest::BuildImage {
+                app: app.clone(),
+                engine,
+                deployment,
+                build: build.clone(),
+            })
+            .await
+    }
+
+    async fn write_container(&self, spec: &ContainerUnitSpec) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::WriteContainerUnit { spec: spec.clone() })
+            .await
+    }
+
+    async fn remove_images(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        keep: ImageKeep,
+    ) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::RemoveImages {
+                app: app.clone(),
+                engine,
+                keep,
+            })
+            .await
+    }
+
     async fn build(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
         self.helper
             .carry_out(HelperRequest::RunBuild { spec: spec.clone() })
@@ -130,6 +190,12 @@ impl RuntimeDriver for NativeDriver {
             .await
     }
 
+    async fn apply_connections(&self, network: Network) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::ApplyConnections { network })
+            .await
+    }
+
     async fn status(&self, app: &AppName, port: AppPort) -> Result<InstanceStatus, RuntimeError> {
         self.status
             .show(app, port)
@@ -151,9 +217,24 @@ impl RuntimeDriver for NativeDriver {
         match self.helper.ask(request).await? {
             HelperResponse::Logs { entries, cursor } => Ok(AppLog { entries, cursor }),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
-            HelperResponse::Pong | HelperResponse::Version { .. } | HelperResponse::Done => {
-                Err(RuntimeError::UnexpectedAnswer)
-            }
+            HelperResponse::Pong
+            | HelperResponse::Version { .. }
+            | HelperResponse::Done
+            | HelperResponse::Image { .. }
+            | HelperResponse::ServerManagement { .. }
+            | HelperResponse::Inventory { .. }
+            | HelperResponse::Inspected { .. }
+            | HelperResponse::HostUsage { .. }
+            | HelperResponse::AppUsage { .. }
+            | HelperResponse::BuildLog { .. }
+            | HelperResponse::Usage { .. }
+            | HelperResponse::ContainerLog { .. }
+            | HelperResponse::Services { .. }
+            | HelperResponse::Created { .. }
+            | HelperResponse::ItemsPresent { .. }
+            | HelperResponse::Terminal { .. }
+            | HelperResponse::TerminalOutput { .. }
+            | HelperResponse::Registries { .. } => Err(RuntimeError::UnexpectedAnswer),
         }
     }
 }
@@ -163,7 +244,7 @@ impl RuntimeDriver for NativeDriver {
 mod tests {
     use std::path::PathBuf;
 
-    use rakitra_ipc::helper::{HelperFailure, LogEntry, Program};
+    use rakitra_ipc::helper::{ContainerRun, HelperFailure, LogEntry, Program};
 
     use super::*;
     use crate::StatusError;
@@ -191,6 +272,51 @@ mod tests {
 
     fn driver(helper: &FakeHelper) -> NativeDriver {
         NativeDriver::new(helper.client(), StatusSource::default())
+    }
+
+    #[tokio::test]
+    async fn a_pull_gives_the_digest_the_helper_read() {
+        let digest: ImageDigest = format!("sha256:{}", "a".repeat(64)).parse().unwrap();
+        let image: ImageRef = "docker.io/library/nginx:1.27".parse().unwrap();
+        let helper = FakeHelper::start(vec![
+            HelperResponse::Image {
+                digest: digest.clone(),
+            },
+            HelperResponse::Done,
+            HelperResponse::Failed {
+                reason: HelperFailure::InUse,
+            },
+        ]);
+        let driver = driver(&helper);
+
+        let pulled = driver
+            .pull_image(&app(), ContainerEngine::Podman, &image)
+            .await
+            .unwrap();
+        let other = driver
+            .pull_image(&app(), ContainerEngine::Podman, &image)
+            .await
+            .unwrap_err();
+        let busy = driver
+            .pull_image(&app(), ContainerEngine::Podman, &image)
+            .await
+            .unwrap_err();
+
+        assert_eq!(pulled, digest);
+        assert!(matches!(other, RuntimeError::UnexpectedAnswer), "{other:?}");
+        assert!(
+            matches!(busy, RuntimeError::Refused(HelperFailure::InUse)),
+            "{busy:?}"
+        );
+        assert_eq!(
+            helper.asked().first(),
+            Some(&HelperRequest::PullImage {
+                app: app(),
+                engine: ContainerEngine::Podman,
+                image,
+                memory: MemorySize::IMAGE_PULL,
+            })
+        );
     }
 
     #[tokio::test]
@@ -226,6 +352,84 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn each_container_change_is_one_helper_request() {
+        let digest: ImageDigest = format!("sha256:{}", "a".repeat(64)).parse().unwrap();
+        let helper = FakeHelper::start(vec![
+            HelperResponse::Image {
+                digest: digest.clone(),
+            },
+            HelperResponse::Done,
+            HelperResponse::Done,
+            HelperResponse::Done,
+        ]);
+        let driver = driver(&helper);
+        let deployment: DeploymentId = "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap();
+        let build = ImageBuild {
+            dockerfile: "Dockerfile".parse().unwrap(),
+            context: None,
+            service: None,
+        };
+        let unit = ContainerUnitSpec {
+            app: app(),
+            engine: ContainerEngine::Podman,
+            port: port(),
+            release: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8e".parse().unwrap(),
+            run: ContainerRun::Image(format!("docker.io/library/nginx@{digest}").parse().unwrap()),
+            container_port: "80".parse().unwrap(),
+            memory: None,
+            cpu: None,
+            env: Vec::new().try_into().unwrap(),
+            writable_root: false,
+            capabilities: std::collections::BTreeSet::new(),
+        };
+
+        let image = driver
+            .build_image(&app(), ContainerEngine::Podman, deployment, &build)
+            .await
+            .unwrap();
+        driver.write_container(&unit).await.unwrap();
+        driver
+            .remove_images(&app(), ContainerEngine::Podman, ImageKeep::default())
+            .await
+            .unwrap();
+        driver.apply_connections(Network::default()).await.unwrap();
+
+        assert_eq!(image, digest);
+        assert_eq!(
+            helper.asked(),
+            [
+                HelperRequest::BuildImage {
+                    app: app(),
+                    engine: ContainerEngine::Podman,
+                    deployment,
+                    build,
+                },
+                HelperRequest::WriteContainerUnit { spec: unit },
+                HelperRequest::RemoveImages {
+                    app: app(),
+                    engine: ContainerEngine::Podman,
+                    keep: ImageKeep::default(),
+                },
+                HelperRequest::ApplyConnections {
+                    network: Network::default(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn logs_answered_with_something_else_are_refused() {
+        let helper = FakeHelper::start(vec![HelperResponse::Done]);
+
+        let error = driver(&helper)
+            .logs(&app(), None, "10".parse().unwrap())
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, RuntimeError::UnexpectedAnswer), "{error:?}");
     }
 
     #[tokio::test]

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use rakitra_core::{ImageRef, ReleasePath, Services};
 use rakitra_ipc::helper::{BuildSpec, HelperRequest, HelperResponse};
 use rakitra_ipc::proxy::{ProxyRequest, ProxyResponse};
 use rakitra_ipc::{IpcError, Limits, read_frame, write_frame};
@@ -16,7 +17,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
@@ -343,6 +344,25 @@ pub enum DiskRequest {
         port: u16,
         /// The path to ask for, or `None` to only connect.
         path: Option<String>,
+        /// Whether the port is one a container publishes: without a path,
+        /// the connection must then not be closed at once.
+        published: bool,
+    },
+    /// Finds the Dockerfile a container app is built with in a deployment's
+    /// source: [`DiskOutcome::Dockerfile`].
+    PlanImage {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
+    },
+    /// Reads the services of a Compose app from a deployment's source:
+    /// [`DiskOutcome::Services`].
+    PlanCompose {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
     },
     /// Reads the status of the instance of `app` on `port` from systemd on
     /// the worker (ADR 0035).
@@ -415,6 +435,24 @@ pub enum DiskRequest {
         part: u16,
         /// Whether it is the last one: the worker stages the file then.
         last: bool,
+    },
+}
+
+/// Where the image of a Compose service comes from, as a worker read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "from", rename_all = "snake_case")]
+pub enum WireImageSource {
+    /// Pulled from a registry.
+    Pull {
+        /// The image.
+        image: ImageRef,
+    },
+    /// Built from the source.
+    Build {
+        /// The folder of the source given to the build, or all of it.
+        context: Option<ReleasePath>,
+        /// The Dockerfile, from the top of the source.
+        dockerfile: ReleasePath,
     },
 }
 
@@ -491,6 +529,16 @@ pub enum DiskOutcome {
     Units {
         /// The app of each instance and its port.
         units: Vec<(String, u16)>,
+    },
+    /// The answer to a [`DiskRequest::PlanImage`].
+    Dockerfile {
+        /// The Dockerfile, from the top of the source.
+        path: ReleasePath,
+    },
+    /// The answer to a [`DiskRequest::PlanCompose`].
+    Services {
+        /// The services, in the order they start.
+        services: Services<WireImageSource>,
     },
     /// The plan of a [`DiskRequest::Plan`].
     Planned {
@@ -906,8 +954,45 @@ mod tests {
                 },
             },
             Message::Work {
+                id: 3,
+                request: DiskRequest::PlanImage {
+                    app: "shop".to_owned(),
+                    deployment: "d1".to_owned(),
+                },
+            },
+            Message::Work {
+                id: 4,
+                request: DiskRequest::PlanCompose {
+                    app: "shop".to_owned(),
+                    deployment: "d1".to_owned(),
+                },
+            },
+            Message::Worked {
+                id: 3,
+                outcome: DiskOutcome::Dockerfile {
+                    path: "Dockerfile".parse().unwrap(),
+                },
+            },
+            Message::Worked {
+                id: 4,
+                outcome: DiskOutcome::Services {
+                    services: rakitra_core::Services::try_from(vec![rakitra_core::Service {
+                        name: "web".parse().unwrap(),
+                        image: WireImageSource::Build {
+                            context: None,
+                            dockerfile: "Dockerfile".parse().unwrap(),
+                        },
+                        command: Vec::new(),
+                        env: Vec::new(),
+                        volumes: Vec::new(),
+                    }])
+                    .unwrap(),
+                },
+            },
+            Message::Work {
                 id: 2,
                 request: DiskRequest::Probe {
+                    published: false,
                     port: 3000,
                     path: Some("/health".to_owned()),
                 },

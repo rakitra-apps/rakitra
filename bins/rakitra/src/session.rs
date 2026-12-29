@@ -11,6 +11,7 @@ use rakitra_api::{
     REAUTH_PATH, ReauthRequest, SESSION_PATH, SecondFactor, Secret, SignInRequest, SignedIn,
     Transport,
 };
+use rakitra_client::Client;
 use rakitra_client::SessionToken;
 use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret, SecretString};
@@ -168,6 +169,37 @@ pub(crate) fn reauth(
         config::save(&path, &config).map_err(|error| config_failure(&error))?;
     }
     Ok(token)
+}
+
+/// [`reauth`] for the terminal UI, over the client it already has: it
+/// asked for the password and second factor itself. The client goes on
+/// with the new token.
+pub(crate) async fn reauth_over(
+    client: &mut Client,
+    context: &Context,
+    target: &Target,
+    password: &SecretString,
+    code: Option<&SecretString>,
+) -> Result<(), Failure> {
+    let path = config_path(context)?;
+    // A lock on the config file, not one other tasks wait on: the terminal
+    // UI is one task.
+    let _lock = lock(&path, context, false)?;
+    let mut config = load(&path)?;
+    let body = ReauthRequest {
+        password: Secret::new(password.expose_secret().to_owned()),
+        second_factor: code.map(|code| second_factor(code.expose_secret())),
+    };
+    let raw = client
+        .post_raw(REAUTH_PATH, &body)
+        .await
+        .map_err(|error| Failure::from(&error))?;
+    let (_, token) = session_of(&raw)?;
+    client.set_token(token.clone());
+    if keep_reauthed(&mut config, target, &token) {
+        config::save(&path, &config).map_err(|error| config_failure(&error))?;
+    }
+    Ok(())
 }
 
 /// Keeps `token` for `target` in `config`, unless the remote was removed

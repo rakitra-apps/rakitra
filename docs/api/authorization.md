@@ -15,6 +15,10 @@ Webhook receivers (`POST /v1/hooks/{id}/github` and `/gitlab`) use no session at
 
 Worker join (`POST /v1/agent/join`) does not use a session either. The proof is a single use join token ([ADR 0026](../adr/0026-internal-ca-and-join.md)). This test sends the body `{}`, so every column is `ok` (the answer is `400`), not `unauthorized`.
 
+`POST /v1/apps/{id}/connections` needs sudo mode when the body names an address, and `PUT /v1/apps/{id}/strict` when it turns strict mode off ([ADR 0049](../adr/0049-app-connections.md)). This test sends the body `{}`, so both rows are `ok` outside sudo mode.
+
+`GET /v1/servers/{id}/containers/{engine}/{name}/terminal` opens a WebSocket. A browser always sends `Origin` with one, so a cookie request without it is `forbidden`, as the test sends it.
+
 Columns. The test reads the table by its header row, which is currently written in Indonesian, so the headings are listed here with their meaning:
 
 | Column heading | Caller |
@@ -28,13 +32,14 @@ Columns. The test reads the table by its header row, which is currently written 
 | `cookie` | the owner with a session cookie and CSRF token, in sudo mode |
 | `cookie tanpa CSRF` | the owner with a session cookie and no CSRF token, in sudo mode |
 
-Columns for other roles (`viewer`, `developer`, `admin`) and for other projects arrive with RBAC in Phase 2.
+Columns for other roles (`viewer`, `developer`, `admin`) and for other projects arrive with RBAC in Phase 3.
 
 | Method | Path | tanpa sesi | sesi kedaluwarsa | sesi dicabut | root tanpa sesi | bearer | bearer tanpa sudo | cookie | cookie tanpa CSRF |
 |---|---|---|---|---|---|---|---|---|---|
 | DELETE | `/v1/account/sessions/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | DELETE | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | DELETE | `/v1/apps/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| DELETE | `/v1/apps/{id}/connections/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | DELETE | `/v1/apps/{id}/env/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | DELETE | `/v1/apps/{id}/git` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | DELETE | `/v1/apps/{id}/git/token` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
@@ -44,6 +49,11 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | DELETE | `/v1/environments/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | DELETE | `/v1/projects/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | DELETE | `/v1/servers/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| DELETE | `/v1/servers/{id}/configs/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| DELETE | `/v1/servers/{id}/containers/{engine}/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| DELETE | `/v1/servers/{id}/pods/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| DELETE | `/v1/servers/{id}/registries/{host}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| DELETE | `/v1/servers/{id}/secrets/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | DELETE | `/v1/session` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | DELETE | `/v1/users/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | DELETE | `/v1/users/{id}/second-factor` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
@@ -51,6 +61,7 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | GET | `/v1/account/sessions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/apps/{id}/connections` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/deployments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/domains` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/env` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
@@ -59,8 +70,10 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | GET | `/v1/apps/{id}/logs` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/logs/stream` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/releases` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/apps/{id}/usage` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/audit` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/deployments/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/deployments/{id}/build-log` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/dns-providers` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/domains/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/environments/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
@@ -73,12 +86,24 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | GET | `/v1/projects/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/projects/{id}/environments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/servers` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/configs` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/configs/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/containers/{engine}/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/containers/{engine}/{name}/logs` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/containers/{engine}/{name}/terminal` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | forbidden | forbidden |
+| GET | `/v1/servers/{id}/containers/{engine}/{name}/usage` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/inventory` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/management` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/registries` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/secrets` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/servers/{id}/usage` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/session` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/users` | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok |
 | GET | `/v1/version` | ok | ok | ok | ok | ok | ok | ok | ok |
 | POST | `/v1/account/recovery-codes` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | POST | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | POST | `/v1/agent/join` | ok | ok | ok | ok | ok | ok | ok | ok |
+| POST | `/v1/apps/{id}/connections` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/apps/{id}/deployments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/apps/{id}/domains` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/apps/{id}/git/webhook` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
@@ -94,15 +119,41 @@ Columns for other roles (`viewer`, `developer`, `admin`) and for other projects 
 | POST | `/v1/projects` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/projects/{id}/environments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/servers` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/containers` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/containers/{engine}/{name}/actions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| POST | `/v1/servers/{id}/images/{engine}/build` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/images/{engine}/prune` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/images/{engine}/pull` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| POST | `/v1/servers/{id}/images/{engine}/push` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/images/{engine}/remove` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/images/{engine}/tag` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/pods` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/stacks` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| GET | `/v1/servers/{id}/services` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| POST | `/v1/servers/{id}/services/{name}/actions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| GET | `/v1/servers/{id}/services/{name}/logs` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| POST | `/v1/servers/{id}/pods/{name}/actions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| POST | `/v1/servers/{id}/networks/{engine}/create` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/networks/{engine}/prune` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/networks/{engine}/remove` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/volumes/{engine}/create` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/volumes/{engine}/prune` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| POST | `/v1/servers/{id}/volumes/{engine}/remove` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | POST | `/v1/session` | ok | ok | ok | ok | ok | ok | ok | ok |
 | POST | `/v1/session/reauth` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/users` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/account/password` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| PUT | `/v1/apps/{id}/container` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/apps/{id}/env/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | PUT | `/v1/apps/{id}/git` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | PUT | `/v1/apps/{id}/git/token` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| PUT | `/v1/apps/{id}/strict` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | PUT | `/v1/host/acme` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/panel/domain` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/panel/mode` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
+| PUT | `/v1/servers/{id}/configs/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| PUT | `/v1/servers/{id}/management` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| PUT | `/v1/servers/{id}/registries/{host}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
+| PUT | `/v1/servers/{id}/secrets/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed |
 | PUT | `/v1/users/{id}/password` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |

@@ -145,3 +145,11 @@ fn a_procs_file_that_vanished_or_cannot_be_read_ends_the_wait() {
     let error = kill_dir(unreadable.path()).unwrap_err();
     assert!(error.detail.contains("reading"), "{error:?}");
 }
+
+#[test]
+fn an_app_named_build_something_keeps_its_instances() {
+    assert!(is_build_cgroup("build-web"));
+    assert!(is_build_cgroup("build-build-web"));
+    assert!(!is_build_cgroup("build-web--20001"));
+    assert!(!is_build_cgroup("web--20001"));
+}

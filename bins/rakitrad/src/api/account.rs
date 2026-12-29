@@ -502,7 +502,7 @@ mod tests {
         let late = put_password(&f, &[bearer(&new)], "another new password").await;
         assert_error(&late, ErrorCode::ReauthRequired);
         let broken = format!(
-            "PUT {PASSWORD_PATH} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer rks1_x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n"
+            "PUT {PASSWORD_PATH} HTTP/1.1\r\nHost: rakitra\r\nAuthorization: Bearer rks1_x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n"
         );
         assert_error(&f.raw(broken.as_bytes()).await, ErrorCode::Unauthorized);
     }

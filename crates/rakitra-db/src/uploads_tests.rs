@@ -47,6 +47,7 @@ async fn fixture() -> Fixture {
         name: "web".parse().unwrap(),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     let app = db.create_app(&actor, &new).await.unwrap();
     Fixture {

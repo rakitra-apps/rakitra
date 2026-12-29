@@ -44,7 +44,7 @@ mod app {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let new = body(Some("v2"));
-        thread::spawn(move || serve(&listener, &new));
+        thread::spawn(move || serve(&listener, &new, false));
 
         let output = Command::new(APP)
             .args([
@@ -82,7 +82,7 @@ mod app {
         assert_eq!(
             output.stdout,
             b"error: usage: rakitra-vm-app serve [VERSION] | get ADDR HOST [PATH [ENCODING]] \
-              | watch ADDR HOST FROM TO -- COMMAND... | probe DATA_DIR OTHER_FILE\n"
+              | watch ADDR HOST FROM TO -- COMMAND... | registry ADDR DIR | probe DATA_DIR OTHER_FILE\n"
         );
     }
 }

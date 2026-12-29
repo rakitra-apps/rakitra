@@ -47,7 +47,7 @@ Product decisions approved by the owner. New decisions are recorded as [ADRs](ad
 | 8 | Branching | **Gitflow** ([dev/gitflow](dev/gitflow.md)) |
 | 9 | Changelog | Every change that users need to know about is recorded in `CHANGELOG.md` ([dev/changelog](dev/changelog.md)) |
 | 10 | Quality | Coverage of at least 95 %, all tests passing, positive, negative and edge case tests ([dev/testing](dev/testing.md)) |
-| 11 | Landing page and docs site | Phase 5 ([10-roadmap](10-roadmap.md#phase-5-landing-page-and-documentation-site)) |
+| 11 | Landing page and docs site | Phase 6 ([10-roadmap](10-roadmap.md#phase-6-landing-page-and-documentation-site)) |
 | 12 | Repository layout | **One repository without submodules** ([ADR 0001](adr/0001-monorepo.md)) |
 
 ## Glossary

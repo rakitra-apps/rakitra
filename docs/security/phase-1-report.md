@@ -65,6 +65,6 @@ This guarantee does **not** cover dependencies such as rustls, aws-lc-rs, SQLite
 - aarch64.
 - BIND or Knot, and real DNS provider accounts, for DNS-01.
 - The rlimit values on Alpine.
-- Long running load (soak) for resource leaks. A 12-hour soak is still open, see [step 10.7](../roadmap/fase-1.md#e--resilience-and-resources-107).
+- Long running load (soak) for resource leaks. A 12 hour soak was not run (90 minutes were) and is not planned, see [step 10.7](../roadmap/fase-1.md#e--resilience-and-resources-107).
 
 To report a vulnerability, follow [SECURITY.md](../../SECURITY.md).

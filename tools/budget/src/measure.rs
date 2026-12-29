@@ -1014,7 +1014,7 @@ fn http_client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
             .and_then(|()| stream.set_write_timeout(Some(patience)))
             .map_err(Fault::io("setting socket timeouts"))?;
         let path = if n % HTTP_MISS_EVERY == 0 {
-            "/nowhere"
+            "/v1/nowhere"
         } else {
             "/v1/health"
         };
@@ -1037,7 +1037,7 @@ fn http_client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
 /// Sends one `GET` and returns the answer's status, or `None` when the
 /// connection closed without a readable status line.
 fn http_status(stream: &mut UnixStream, path: &str) -> Option<u16> {
-    let request = format!("GET {path} HTTP/1.1\r\nHost: rakitrad\r\n\r\n");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: rakitra\r\n\r\n");
     stream.write_all(request.as_bytes()).ok()?;
     let mut answer = Vec::new();
     // rakitrad closes after one answer; a reset still leaves what arrived.

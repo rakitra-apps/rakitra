@@ -4,7 +4,7 @@ use super::*;
 use crate::system::tests::{Fixture, app, user_line};
 
 const DEPLOYMENT: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
-const STOP: &str = "/usr/bin/systemctl stop --no-ask-password -- rakitra-build-*.service";
+const STOP: &str = "/usr/bin/systemctl stop --no-ask-password -- rakitra--build-*.service";
 
 fn spec(steps: Vec<BuildStep>) -> BuildSpec {
     BuildSpec {
@@ -134,7 +134,7 @@ async fn a_build_cleans_copies_and_runs_its_steps_as_the_app_user() {
             "{line}"
         );
         for property in [
-            "--unit=rakitra-build-web ",
+            "--unit=rakitra--build-web ",
             "--property=User=rk-web ",
             "--property=Group=rk-web ",
             "--property=MemoryMax=1G ",
@@ -496,7 +496,7 @@ fn every_word_is_plain_text_for_systemd_run() {
             assert!(!arg.chars().any(char::is_control), "{arg}");
         }
     }
-    assert_eq!(unit_name(&app()), "rakitra-build-web");
+    assert_eq!(unit_name(&app()), "rakitra--build-web");
 }
 
 fn on_openrc() -> Fixture {

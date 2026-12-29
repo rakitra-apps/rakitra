@@ -45,12 +45,20 @@ mod acme_consent_tests;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod acme_tests;
+mod app_connections;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod app_connections_tests;
 mod backups;
 mod certificates;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod certificates_tests;
 mod connection;
+mod container_items;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod container_items_tests;
 mod database;
 mod deploys;
 #[cfg(test)]
@@ -97,6 +105,7 @@ mod retention;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod schema_tests;
 mod sealed;
+mod server_items;
 mod sessions;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -118,13 +127,17 @@ pub use acme::{
     MAX_ATTEMPT_ERROR_LEN, MAX_ATTEMPT_FAILURES,
 };
 pub use acme_consent::{AcmeCa, AcmeConsent};
+pub use app_connections::{
+    AppConnection, AppNetwork, ConnectionTarget, NetworkedApp, NewTarget, ServerNetwork,
+};
 pub use certificates::{
     MAX_CERTIFICATE_CHAIN_LEN, NewCertificate, StoredCertificate, StoredCertificateKey,
 };
+pub use container_items::ContainerItemsRecord;
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use deploys::{
     AppCleanup, Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance,
-    InstanceRole, KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release,
+    InstanceRole, KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, ReleaseRun,
     ServedDomain, SiteLive, StartCommand, StartProgram, WentLive,
 };
 pub use dns_providers::{
@@ -143,9 +156,12 @@ pub use panel_mode::PanelRevert;
 pub use pki::{StoredCa, Worker};
 pub use repository::MAX_DOMAINS;
 pub use retention::{AuditRetention, ParseAuditRetentionError};
+pub use server_items::{MAX_SERVER_ITEMS, ServerItemRecord};
 pub use sessions::{
     Clock, Keep, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Session, SessionTime,
     TOUCH_EVERY_MS, UserAgent,
 };
 pub use webhooks::{WEBHOOK_DELIVERY_KEPT_MS, WebhookPush};
 pub use workload::{App, AppListing, Domain, Environment, NewApp, Project, Server, ServerRole};
+#[cfg(test)]
+mod server_items_tests;

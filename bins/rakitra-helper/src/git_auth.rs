@@ -109,7 +109,7 @@ pub(crate) fn contents(auth: &GitAuth) -> Zeroizing<String> {
 
 /// Makes `dir` if it is missing, then checks it is a directory, not a
 /// symlink, owned by `uid` and closed to everyone else.
-fn ensure_dir(dir: &Path, uid: u32) -> Result<(), Failure> {
+pub(crate) fn ensure_dir(dir: &Path, uid: u32) -> Result<(), Failure> {
     match DirBuilder::new().mode(0o700).create(dir) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}

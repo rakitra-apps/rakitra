@@ -12,13 +12,22 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::ops::ControlFlow;
+use std::os::fd::OwnedFd;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt as _, BufReader};
+use tokio::net::unix::pipe::Receiver;
+use zeroize::Zeroizing;
+
+use crate::build_log;
 
 /// `useradd`, from the `passwd` package on Debian and Ubuntu.
 pub(crate) const USERADD: &str = "/usr/sbin/useradd";
+
+/// `usermod`, from the same package.
+pub(crate) const USERMOD: &str = "/usr/sbin/usermod";
 
 /// `userdel`, from the same package.
 pub(crate) const USERDEL: &str = "/usr/sbin/userdel";
@@ -34,6 +43,11 @@ pub(crate) const RC_UPDATE: &str = "/sbin/rc-update";
 
 /// `systemd-run`, which starts a build step as a transient unit.
 pub(crate) const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
+
+/// `podman`, which runs container apps (ADR 0045).
+pub(crate) const PODMAN: &str = "/usr/bin/podman";
+/// Docker's client, for the apps that run on it (ADR 0047).
+pub(crate) const DOCKER: &str = "/usr/bin/docker";
 
 /// `cp`, which a build's first step runs as the app's user.
 pub(crate) const CP: &str = "/bin/cp";
@@ -61,6 +75,9 @@ pub(crate) const SWAPON: &str = "/usr/sbin/swapon";
 
 pub(crate) const JOURNALCTL: &str = "/usr/bin/journalctl";
 
+/// How long the rest of a recorded program's output is read after it ended.
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// How long one program may run. `systemctl stop` waits for the app to stop,
 /// which its unit bounds at 30 seconds.
 pub(crate) const RUN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -74,6 +91,24 @@ pub(crate) struct SystemCommand {
     pub(crate) args: Vec<OsString>,
     /// How long it may run, when not the runner's default.
     pub(crate) timeout: Option<Duration>,
+    /// Whether [`Runner::read_lines`] also reads what it writes to stderr,
+    /// in the order written.
+    pub(crate) merge_stderr: bool,
+    /// Its environment, which is otherwise empty.
+    pub(crate) env: CommandEnv,
+}
+
+/// Environment variables of a program. Their values may be secrets, so
+/// only the names are printed.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct CommandEnv(pub(crate) Vec<(String, Zeroizing<String>)>);
+
+impl fmt::Debug for CommandEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
 }
 
 impl SystemCommand {
@@ -87,7 +122,25 @@ impl SystemCommand {
             program,
             args: args.into_iter().map(Into::into).collect(),
             timeout: None,
+            merge_stderr: false,
+            env: CommandEnv::default(),
         }
+    }
+
+    /// The same command, with what it writes to stderr read as output.
+    #[must_use]
+    pub(crate) fn with_stderr(mut self) -> Self {
+        self.merge_stderr = true;
+        self
+    }
+
+    /// The same command with `name` set to `value` in its environment.
+    #[must_use]
+    pub(crate) fn with_env(mut self, name: &str, value: &str) -> Self {
+        self.env
+            .0
+            .push((name.to_owned(), Zeroizing::new(value.to_owned())));
+        self
     }
 
     /// The same command, allowed to run for `timeout`.
@@ -262,10 +315,48 @@ impl Lines {
 /// How many bytes of output are read at once.
 const READ_CHUNK: usize = 16 * 1024;
 
+/// A program left running with a pseudo terminal as its standard streams.
+pub(crate) trait Attached: Send + std::fmt::Debug {
+    /// Tells it that its terminal has a new size.
+    fn window_changed(&mut self);
+
+    /// Kills it.
+    fn kill(&mut self);
+}
+
+impl Attached for tokio::process::Child {
+    fn window_changed(&mut self) {
+        // No ID: it has ended and was waited for.
+        if let Some(pid) = self
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::WINCH);
+        }
+    }
+
+    fn kill(&mut self) {
+        // Fails only for one that has ended; dropping it reaps it.
+        let _ = self.start_kill();
+    }
+}
+
 /// Runs system programs. Tests use a fake that records what it is asked.
 pub(crate) trait Runner: Send + Sync + 'static {
     /// Runs `command` to the end.
     fn run(&self, command: &SystemCommand) -> impl Future<Output = Result<(), RunError>> + Send;
+
+    /// [`Runner::run`], writing what the program prints to the file `log`,
+    /// as [`build_log`] does. A runner that cannot just runs it.
+    fn record(
+        &self,
+        command: &SystemCommand,
+        log: &Path,
+    ) -> impl Future<Output = Result<(), RunError>> + Send {
+        let _ = log;
+        self.run(command)
+    }
 
     /// Runs `command` and passes each line it prints to `on_line`, as
     /// [`Lines`] cuts them. When `on_line` breaks or the output reaches
@@ -279,6 +370,22 @@ pub(crate) trait Runner: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), RunError>> + Send
     where
         F: FnMut(Line<'_>) -> ControlFlow<()> + Send;
+
+    /// Runs `from` with what it prints as the input of `to`, both to the end,
+    /// within the time `from` may run. Both must exit with 0.
+    fn pipe(
+        &self,
+        from: &SystemCommand,
+        to: &SystemCommand,
+    ) -> impl Future<Output = Result<(), RunError>> + Send;
+
+    /// Starts `command` with `terminal` as its standard streams and leaves
+    /// it running, with no time limit: who holds it ends it.
+    fn attach(
+        &self,
+        command: &SystemCommand,
+        terminal: OwnedFd,
+    ) -> Result<Box<dyn Attached>, RunError>;
 }
 
 /// Runs programs for real.
@@ -296,11 +403,48 @@ impl Default for ProcessRunner {
     }
 }
 
+/// `command` with its arguments and no variable but its own.
+fn prepare<'a>(
+    process: &'a mut tokio::process::Command,
+    command: &SystemCommand,
+) -> &'a mut tokio::process::Command {
+    process.args(&command.args).env_clear().envs(
+        command
+            .env
+            .0
+            .iter()
+            .map(|(name, value)| (name, value.as_str())),
+    )
+}
+
+fn builder(command: &SystemCommand) -> tokio::process::Command {
+    let mut process = tokio::process::Command::new(command.program);
+    prepare(&mut process, command);
+    process
+}
+
 impl Runner for ProcessRunner {
+    fn attach(
+        &self,
+        command: &SystemCommand,
+        terminal: OwnedFd,
+    ) -> Result<Box<dyn Attached>, RunError> {
+        let again = || terminal.try_clone().map_err(RunError::Spawn);
+        let (input, output) = (again()?, again()?);
+        // The builder holds these sides of the terminal and is gone at the
+        // end of this function, so reading ends when the program does.
+        let child = builder(command)
+            .stdin(Stdio::from(input))
+            .stdout(Stdio::from(output))
+            .stderr(Stdio::from(terminal))
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(RunError::Spawn)?;
+        Ok(Box::new(child))
+    }
+
     async fn run(&self, command: &SystemCommand) -> Result<(), RunError> {
-        let mut child = tokio::process::Command::new(command.program)
-            .args(&command.args)
-            .env_clear()
+        let mut child = builder(command)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -317,6 +461,97 @@ impl Runner for ProcessRunner {
         }
     }
 
+    async fn record(&self, command: &SystemCommand, log: &Path) -> Result<(), RunError> {
+        let mut log = build_log::Writer::open(log).map_err(RunError::Spawn)?;
+        let (read, write) = io::pipe().map_err(RunError::Spawn)?;
+        let errors = write.try_clone().map_err(RunError::Spawn)?;
+        let mut read = Receiver::from_owned_fd(read.into()).map_err(RunError::Spawn)?;
+        // The builder, which holds the write ends, is gone after this block.
+        let mut child = {
+            let mut builder = tokio::process::Command::new(command.program);
+            // systemd-run gives its own streams to the unit only when asked.
+            if command.program == SYSTEMD_RUN {
+                builder.arg("--pipe");
+            }
+            prepare(&mut builder, command)
+                .stdin(Stdio::null())
+                .stdout(write)
+                .stderr(errors)
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(RunError::Spawn)?
+        };
+        let timeout = command.timeout.unwrap_or(self.timeout);
+        let work = async {
+            let mut chunk = vec![0; READ_CHUNK];
+            let status = loop {
+                tokio::select! {
+                    taken = read.read(&mut chunk) => match taken {
+                        Ok(0) | Err(_) => break child.wait().await,
+                        Ok(len) => log.append(chunk.get(..len).unwrap_or_default()),
+                    },
+                    status = child.wait() => {
+                        // What a program left running may hold the pipe
+                        // open, so the rest is only waited for briefly.
+                        let rest = async {
+                            while let Ok(len @ 1..) = read.read(&mut chunk).await {
+                                log.append(chunk.get(..len).unwrap_or_default());
+                            }
+                        };
+                        let _ = tokio::time::timeout(DRAIN_TIMEOUT, rest).await;
+                        break status;
+                    }
+                }
+            };
+            match status {
+                Ok(status) if status.success() => Ok(()),
+                Ok(status) => Err(RunError::Exit(status.code())),
+                Err(error) => Err(RunError::Spawn(error)),
+            }
+        };
+        let outcome = tokio::time::timeout(timeout, work)
+            .await
+            .unwrap_or(Err(RunError::TimedOut));
+        log.finish();
+        outcome
+    }
+
+    async fn pipe(&self, from: &SystemCommand, to: &SystemCommand) -> Result<(), RunError> {
+        let mut source = builder(from)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(RunError::Spawn)?;
+        let output = source
+            .stdout
+            .take()
+            .ok_or_else(|| RunError::Spawn(std::io::ErrorKind::BrokenPipe.into()))?;
+        let input = Stdio::from(output.into_owned_fd().map_err(RunError::Spawn)?);
+        // The builder, which holds the read end, is gone after this line, so
+        // the source sees a closed pipe once the sink ends.
+        let mut sink = builder(to)
+            .stdin(input)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(RunError::Spawn)?;
+        let timeout = from.timeout.unwrap_or(self.timeout);
+        let both = async { tokio::join!(source.wait(), sink.wait()) };
+        let (sent, taken) = tokio::time::timeout(timeout, both)
+            .await
+            .map_err(|_| RunError::TimedOut)?;
+        for status in [taken, sent] {
+            let status = status.map_err(RunError::Spawn)?;
+            if !status.success() {
+                return Err(RunError::Exit(status.code()));
+            }
+        }
+        Ok(())
+    }
+
     async fn read_lines<F>(
         &self,
         command: &SystemCommand,
@@ -326,21 +561,33 @@ impl Runner for ProcessRunner {
     where
         F: FnMut(Line<'_>) -> ControlFlow<()> + Send,
     {
-        let mut child = tokio::process::Command::new(command.program)
-            .args(&command.args)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(RunError::Spawn)?;
-        let stdout = child.stdout.take();
+        // The builder, which holds the write ends, is gone after this block,
+        // so the output ends when the program does.
+        let (mut child, output) = {
+            let mut builder = builder(command);
+            builder.stdin(Stdio::null()).kill_on_drop(true);
+            let read: Option<Box<dyn AsyncRead + Send + Unpin>> = if command.merge_stderr {
+                let (read, write) = io::pipe().map_err(RunError::Spawn)?;
+                let errors = write.try_clone().map_err(RunError::Spawn)?;
+                builder.stdout(write).stderr(errors);
+                let read = Receiver::from_owned_fd(read.into()).map_err(RunError::Spawn)?;
+                Some(Box::new(read))
+            } else {
+                builder.stdout(Stdio::piped()).stderr(Stdio::null());
+                None
+            };
+            let mut child = builder.spawn().map_err(RunError::Spawn)?;
+            let read = read.or_else(|| {
+                let stdout: Box<dyn AsyncRead + Send + Unpin> = Box::new(child.stdout.take()?);
+                Some(stdout)
+            });
+            (child, read)
+        };
         let timeout = command.timeout.unwrap_or(self.timeout);
         let work = async move {
-            let stdout =
-                stdout.ok_or_else(|| RunError::Spawn(io::Error::other("no output pipe")))?;
-            let mut reader = BufReader::with_capacity(READ_CHUNK, stdout);
+            let output =
+                output.ok_or_else(|| RunError::Spawn(io::Error::other("no output pipe")))?;
+            let mut reader = BufReader::with_capacity(READ_CHUNK, output);
             let mut lines = Lines::new(limits);
             loop {
                 let bytes = reader.fill_buf().await.map_err(RunError::Spawn)?;
@@ -373,9 +620,52 @@ impl Runner for ProcessRunner {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod tests {
-    use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+    use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
     use super::*;
+
+    #[test]
+    fn a_recorded_program_writes_both_streams_to_its_log() {
+        while_forking(async {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("build.log");
+            std::fs::write(&log, "before\n").unwrap();
+            // The background sleep holds the pipe open past the shell's end.
+            let script = "echo out; echo err >&2; sleep 5 & exit 3";
+            let command = SystemCommand::new("/bin/sh", ["-c", script]);
+            let outcome = ProcessRunner::default().record(&command, &log).await;
+            assert!(matches!(outcome, Err(RunError::Exit(Some(3)))));
+            let written = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(written, "before\nout\nerr\n");
+        });
+    }
+
+    #[test]
+    fn stderr_is_read_only_when_asked_for() {
+        while_forking(async {
+            for (merge, expected) in [(false, vec!["out"]), (true, vec!["err", "out"])] {
+                let mut command = SystemCommand::new("/bin/sh", ["-c", "echo err >&2; echo out"]);
+                if merge {
+                    command = command.with_stderr();
+                }
+                let limits = OutputLimits {
+                    total: 1024,
+                    line: 64,
+                };
+                let mut lines = Vec::new();
+                ProcessRunner::default()
+                    .read_lines(&command, limits, |line| {
+                        if let Line::Whole(bytes) = line {
+                            lines.push(String::from_utf8_lossy(bytes).into_owned());
+                        }
+                        ControlFlow::Continue(())
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(lines, expected);
+            }
+        });
+    }
 
     #[test]
     fn output_is_read_16_kib_at_a_time() {
@@ -425,6 +715,24 @@ pub(crate) mod tests {
         pub(crate) holds: Mutex<Vec<&'static str>>,
         /// What runs print, for [`Runner::read_lines`].
         pub(crate) outputs: Mutex<Vec<(&'static str, Vec<u8>)>>,
+        /// The side of the program of each attached run, to print and read
+        /// as the program would.
+        pub(crate) attached: Mutex<Vec<std::fs::File>>,
+        /// What was done to attached runs.
+        pub(crate) signals: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    #[derive(Debug)]
+    struct FakeAttached(Arc<Mutex<Vec<&'static str>>>);
+
+    impl Attached for FakeAttached {
+        fn window_changed(&mut self) {
+            self.0.lock().unwrap().push("winch");
+        }
+
+        fn kill(&mut self) {
+            self.0.lock().unwrap().push("kill");
+        }
     }
 
     impl std::fmt::Debug for FakeRunner {
@@ -456,6 +764,12 @@ pub(crate) mod tests {
         /// the steps of one job are told apart by their order.
         pub(crate) fn fail_after(&self, matching: &'static str, skip: usize, code: Option<i32>) {
             self.failures.lock().unwrap().push((matching, code, skip));
+        }
+
+        /// Makes the run after `skip` others fail, whatever it is, also when
+        /// other failures are waiting.
+        pub(crate) fn fail_nth(&self, skip: usize, code: Option<i32>) {
+            self.failures.lock().unwrap().insert(0, ("", code, skip));
         }
 
         /// Makes the next run whose line contains `matching` never finish.
@@ -528,6 +842,16 @@ pub(crate) mod tests {
     }
 
     impl Runner for FakeRunner {
+        fn attach(
+            &self,
+            command: &SystemCommand,
+            terminal: OwnedFd,
+        ) -> Result<Box<dyn Attached>, RunError> {
+            self.begin(command).0?;
+            self.attached.lock().unwrap().push(terminal.into());
+            Ok(Box::new(FakeAttached(Arc::clone(&self.signals))))
+        }
+
         fn run(
             &self,
             command: &SystemCommand,
@@ -538,6 +862,21 @@ pub(crate) mod tests {
                     std::future::pending::<()>().await;
                 }
                 outcome
+            }
+        }
+
+        fn pipe(
+            &self,
+            from: &SystemCommand,
+            to: &SystemCommand,
+        ) -> impl Future<Output = Result<(), RunError>> + Send {
+            let (sent, first) = self.begin(from);
+            let (taken, second) = self.begin(to);
+            async move {
+                if first || second {
+                    std::future::pending::<()>().await;
+                }
+                taken.and(sent)
             }
         }
 
@@ -630,6 +969,74 @@ pub(crate) mod tests {
             let command = SystemCommand::new("/usr/bin/printenv", ["PATH"]);
             let error = runner(RUN_TIMEOUT).run(&command).await.unwrap_err();
             assert!(matches!(error, RunError::Exit(Some(1))), "{error:?}");
+        });
+    }
+
+    #[test]
+    fn a_missing_program_cannot_start_however_it_is_run() {
+        while_forking(async {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("build.log");
+            std::fs::write(&log, "").unwrap();
+            let real = runner(RUN_TIMEOUT);
+            let missing = SystemCommand::new("/nonexistent", ["x"]);
+            let fine = SystemCommand::new("/usr/bin/true", ["x"]);
+            let limits = OutputLimits {
+                line: 1024,
+                total: 1024,
+            };
+            let terminal = std::fs::File::open("/dev/null").unwrap();
+
+            let failed = [
+                real.record(&missing, &log).await,
+                real.record(&fine, &dir.path().join("none/build.log")).await,
+                real.pipe(&missing, &fine).await,
+                real.pipe(&fine, &missing).await,
+                real.read_lines(&missing, limits, |_| ControlFlow::Continue(()))
+                    .await,
+                real.attach(&missing, terminal.into()).map(drop),
+            ];
+
+            for outcome in failed {
+                assert!(matches!(outcome, Err(RunError::Spawn(_))), "{outcome:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_pipe_fails_when_either_side_does() {
+        while_forking(async {
+            let real = runner(RUN_TIMEOUT);
+            let fine = SystemCommand::new("/usr/bin/true", ["x"]);
+            let fails = SystemCommand::new("/usr/bin/false", ["x"]);
+            let slow =
+                SystemCommand::new("/usr/bin/sleep", ["5"]).with_timeout(Duration::from_millis(50));
+
+            real.pipe(&fine, &fine).await.unwrap();
+            for (from, to) in [(&fails, &fine), (&fine, &fails)] {
+                let outcome = real.pipe(from, to).await;
+                assert!(matches!(outcome, Err(RunError::Exit(Some(1)))));
+            }
+            let outcome = real.pipe(&slow, &fine).await;
+            assert!(matches!(outcome, Err(RunError::TimedOut)), "{outcome:?}");
+        });
+    }
+
+    #[test]
+    fn a_recorded_program_is_bound_by_its_time_and_its_status() {
+        while_forking(async {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("build.log");
+            std::fs::write(&log, "").unwrap();
+            let real = runner(RUN_TIMEOUT);
+            let fine = SystemCommand::new("/usr/bin/true", ["x"]);
+            let slow =
+                SystemCommand::new("/usr/bin/sleep", ["5"]).with_timeout(Duration::from_millis(50));
+
+            real.record(&fine, &log).await.unwrap();
+            let outcome = real.record(&slow, &log).await;
+
+            assert!(matches!(outcome, Err(RunError::TimedOut)), "{outcome:?}");
         });
     }
 
@@ -957,6 +1364,20 @@ pub(crate) mod tests {
         });
     }
 
+    #[test]
+    fn a_programs_own_variables_are_given_wherever_it_is_started() {
+        while_forking(async {
+            let env = || SystemCommand::new("/usr/bin/env", Vec::<OsString>::new());
+            let (result, seen) = printed(&env().with_env("MARK", "x"), WIDE, usize::MAX).await;
+            result.unwrap();
+            assert_eq!(seen.len(), 1, "{seen:?}");
+            let test = |script: &str| SystemCommand::new("/bin/sh", ["-c", script]);
+            let from = test("echo \"$MARK\"").with_env("MARK", "from");
+            let to = test("read -r got && [ \"$got$MARK\" = fromto ]").with_env("MARK", "to");
+            ProcessRunner::default().pipe(&from, &to).await.unwrap();
+        });
+    }
+
     #[tokio::test]
     async fn the_fake_prints_as_scripted() {
         let fake = FakeRunner::default();
@@ -977,5 +1398,22 @@ pub(crate) mod tests {
             .await;
         assert!(result.is_ok());
         assert_eq!(fake.lines(), ["/usr/bin/journalctl --quiet"; 2]);
+    }
+
+    #[tokio::test]
+    async fn an_attached_run_that_ended_takes_a_resize_and_a_kill() {
+        let mut child = tokio::process::Command::new("/bin/true").spawn().unwrap();
+        Attached::window_changed(&mut child);
+        child.wait().await.unwrap();
+
+        Attached::window_changed(&mut child);
+        Attached::kill(&mut child);
+    }
+
+    #[test]
+    fn the_environment_of_a_command_is_printed_by_name_only() {
+        let env = CommandEnv(vec![("TOKEN".to_owned(), "hunter2".to_owned().into())]);
+
+        assert_eq!(format!("{env:?}"), "[\"TOKEN\"]");
     }
 }

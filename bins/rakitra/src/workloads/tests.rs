@@ -896,7 +896,7 @@ fn app_list_prints_where_each_app_lives() {
     assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
     assert_eq!(
         outcome.stdout,
-        "NAME  PROJECT  ENVIRONMENT\nweb   shop     prod\n"
+        "NAME  PROJECT  ENVIRONMENT  RUNTIME\nweb   shop     prod         native\n"
     );
     assert_eq!(lines(&script.seen()), ["get /v1/apps"]);
 }
@@ -921,7 +921,8 @@ fn app_show_prints_its_settings() {
     assert_eq!(
         outcome.stdout,
         format!(
-            "name           web\nproject        shop\nenvironment    prod\nmemory         512M\n\
+            "name           web\nproject        shop\nenvironment    prod\nruntime        native\n\
+             memory         512M\n\
              cpu            none\ncreated (UTC)  2026-12-17 10:46\nid             {APP}\n"
         )
     );
@@ -1007,6 +1008,108 @@ fn app_create_with_flags_sends_its_limits() {
         seen[2].body,
         r#"{"name":"web","memory":"512M","cpu":"50%"}"#
     );
+}
+
+fn container_app_info() -> String {
+    app_info().replace(
+        r#""name":"web","#,
+        r#""name":"web","runtime":"podman","container":{"image":"ghcr.io/me/web:1","port":8080},"#,
+    )
+}
+
+#[test]
+fn app_create_with_an_image_sends_the_container() {
+    let script = Script::new(&[
+        ("200 OK", &projects()),
+        ("200 OK", &environments()),
+        ("201 Created", &container_app_info()),
+    ]);
+
+    let outcome = rakitra(
+        &[
+            "app",
+            "create",
+            "web",
+            "-p",
+            "shop",
+            "-e",
+            "prod",
+            "--image",
+            "ghcr.io/me/web:1",
+            "--port",
+            "8080",
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        script.seen()[2].body,
+        r#"{"name":"web","container":{"image":"ghcr.io/me/web:1","port":8080}}"#
+    );
+}
+
+#[test]
+fn app_create_refuses_an_engine_it_cannot_send() {
+    let base = ["app", "create", "web", "-p", "shop", "-e", "prod"];
+    for flags in [
+        &["--engine", "docker"][..],
+        &["--port", "80", "--container", "--engine", "lxc"],
+        &["--port", "80", "--compose", "--engine", "docker"],
+    ] {
+        let script = Script::new(&[("200 OK", "{}")]);
+
+        let outcome = rakitra(&[&base[..], flags].concat(), &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{flags:?}: {}", outcome.stderr);
+    }
+}
+
+#[test]
+fn app_create_refuses_a_container_it_cannot_send() {
+    let base = ["app", "create", "web", "-p", "shop", "-e", "prod"];
+    for flags in [
+        &["--image", "ghcr.io/me/web:1"][..],
+        &["--port", "80"],
+        &["--image", "nginx", "--port", "80"],
+        &["--image", "", "--port", "80"],
+        &["--image", "ghcr.io/me/web:1", "--port", "0"],
+        &["--image", "ghcr.io/me/web:1", "--port", "65536"],
+        &["--image", "ghcr.io/me/web:1", "--port", "http"],
+        &[
+            "--image",
+            "ghcr.io/me/web:1",
+            "--port",
+            "80",
+            "--git",
+            GIT_URL,
+        ],
+    ] {
+        let script = Script::new(&[("200 OK", "{}")]);
+
+        let outcome = rakitra(&[&base[..], flags].concat(), &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{flags:?}: {}", outcome.stderr);
+        assert!(script.seen().is_empty(), "{flags:?}");
+    }
+}
+
+#[test]
+fn app_show_names_a_container_apps_image_and_port() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", &container_app_info())]);
+
+    let outcome = rakitra(&["app", "show", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    for row in [
+        "runtime        podman\n",
+        "image          ghcr.io/me/web:1\n",
+        "port           8080\n",
+    ] {
+        assert!(outcome.stdout.contains(row), "{row}: {}", outcome.stdout);
+    }
 }
 
 fn servers() -> String {
@@ -1377,7 +1480,7 @@ fn app_delete_looks_the_name_up() {
     assert_eq!(
         prompt.asked,
         [(
-            "Delete app web, its releases and its data? [y/N] ".to_owned(),
+            "Delete app web, its releases, its data and its volumes? [y/N] ".to_owned(),
             false
         )]
     );
@@ -1419,4 +1522,264 @@ fn app_delete_of_an_app_already_gone_is_not_found() {
 
     assert_eq!(outcome.code, EXIT_NOT_FOUND);
     script.seen();
+}
+
+#[test]
+fn app_container_sends_the_whole_set_of_options() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", "{}")]);
+
+    let outcome = rakitra(
+        &[
+            "app",
+            "container",
+            "web",
+            "--writable-root",
+            "--cap",
+            "CHOWN",
+            "--cap",
+            "SETUID",
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        outcome.stdout.contains("next deployment"),
+        "{}",
+        outcome.stdout
+    );
+    let seen = script.seen();
+    assert_eq!(
+        lines(&seen),
+        [
+            "get /v1/apps?name=web",
+            &format!("put /v1/apps/{APP}/container")
+        ]
+    );
+}
+
+#[test]
+fn app_container_refuses_an_unknown_capability_before_calling() {
+    let script = Script::new(&[]);
+
+    let outcome = rakitra(
+        &["app", "container", "web", "--cap", "SYS_ADMIN"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, crate::EXIT_USAGE);
+    assert!(script.seen().is_empty());
+}
+
+// --- connections ---------------------------------------------------------
+
+#[test]
+fn app_connect_looks_up_both_apps_and_posts_the_connection() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("200 OK", &listings()),
+        ("201 Created", "{}"),
+    ]);
+
+    let outcome = rakitra(
+        &["app", "connect", "web", "db", "--to", "web"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        outcome.stdout.contains("Deploy web again"),
+        "{}",
+        outcome.stdout
+    );
+    let seen = script.seen();
+    assert_eq!(
+        lines(&seen),
+        [
+            "get /v1/apps?name=web",
+            "get /v1/apps?name=web",
+            &format!("post /v1/apps/{APP}/connections")
+        ]
+    );
+}
+
+#[test]
+fn app_connect_refuses_bad_targets_before_calling() {
+    for args in [
+        &["app", "connect", "web", "db"][..],
+        &[
+            "app",
+            "connect",
+            "web",
+            "db",
+            "--to",
+            "a",
+            "--address",
+            "127.0.0.1:5432",
+        ],
+        &["app", "connect", "web", "db", "--address", "8.8.8.8:53"],
+        &[
+            "app",
+            "connect",
+            "web",
+            "db",
+            "--address",
+            "127.0.0.1:20000",
+        ],
+        &[
+            "app",
+            "connect",
+            "web",
+            "db",
+            "--address",
+            "169.254.169.254:80",
+        ],
+        &["app", "connect", "web", "db", "--address", "localhost:5432"],
+        &["app", "connect", "web", "DB", "--address", "127.0.0.1:5432"],
+        &["app", "strict", "web", "maybe"],
+    ] {
+        let script = Script::new(&[]);
+
+        let outcome = rakitra(args, &script.context, None, None);
+
+        assert_eq!(outcome.code, crate::EXIT_USAGE, "{args:?}");
+        assert!(script.seen().is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn app_disconnect_deletes_by_name() {
+    let script = Script::new(&[("200 OK", &listings()), ("204 No Content", "")]);
+
+    let outcome = rakitra(
+        &["app", "disconnect", "web", "db"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    let seen = script.seen();
+    assert_eq!(
+        lines(&seen),
+        [
+            "get /v1/apps?name=web",
+            &format!("delete /v1/apps/{APP}/connections/db")
+        ]
+    );
+}
+
+#[test]
+fn app_connections_shows_strict_mode_and_each_target() {
+    let network = format!(
+        r#"{{"strict":true,"connections":[{{"name":"api","port":30000,"app_id":"{APP}","app_name":"web","address":null,"created_at_unix_ms":{CREATED}}},{{"name":"db","port":30001,"app_id":null,"app_name":null,"address":"127.0.0.1:5432","created_at_unix_ms":{CREATED}}}]}}"#
+    );
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", &network)]);
+
+    let outcome = rakitra(&["app", "connections", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        outcome.stdout.starts_with("strict: on\n"),
+        "{}",
+        outcome.stdout
+    );
+    assert!(
+        outcome.stdout.contains("127.0.0.1:5432"),
+        "{}",
+        outcome.stdout
+    );
+    assert!(outcome.stdout.contains("30000"), "{}", outcome.stdout);
+}
+
+#[test]
+fn app_strict_puts_the_mode() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", "{}")]);
+
+    let outcome = rakitra(&["app", "strict", "web", "on"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "Strict mode of app web is on.\n");
+    let seen = script.seen();
+    assert_eq!(
+        lines(&seen),
+        [
+            "get /v1/apps?name=web",
+            &format!("put /v1/apps/{APP}/strict")
+        ]
+    );
+}
+
+#[test]
+fn app_show_says_how_a_built_container_app_is_set_up() {
+    for (source, image) in [
+        ("true", "named by its Compose file"),
+        ("false", "built from its source"),
+    ] {
+        let info = app_info().replace(
+            r#""name":"web","#,
+            &format!(
+                r#""name":"web","runtime":"docker","container":{{"compose":{source},"port":80,"writable_root":true,"capabilities":["CHOWN","SETUID"]}},"#
+            ),
+        );
+        let script = Script::new(&[("200 OK", &listings()), ("200 OK", &info)]);
+
+        let outcome = rakitra(&["app", "show", "web"], &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        for row in [image, "writable root  yes\n", "CHOWN, SETUID\n"] {
+            assert!(outcome.stdout.contains(row), "{row}: {}", outcome.stdout);
+        }
+    }
+}
+
+#[test]
+fn app_create_of_a_container_built_from_its_source_names_no_image() {
+    for (flag, body) in [
+        ("--container", r#"{"name":"web","container":{"port":80}}"#),
+        (
+            "--compose",
+            r#"{"name":"web","container":{"compose":true,"port":80}}"#,
+        ),
+    ] {
+        let script = Script::new(&[
+            ("200 OK", &projects()),
+            ("200 OK", &environments()),
+            ("201 Created", &container_app_info()),
+        ]);
+
+        let outcome = rakitra(
+            &[
+                "app", "create", "web", "-p", "shop", "-e", "prod", flag, "--port", "80",
+            ],
+            &script.context,
+            None,
+            None,
+        );
+
+        assert_eq!(outcome.code, EXIT_OK, "{flag}: {}", outcome.stderr);
+        assert_eq!(script.seen()[2].body, body, "{flag}");
+    }
+}
+
+#[test]
+fn app_connections_says_that_strict_is_on_or_prints_json() {
+    let network = r#"{"strict":true,"connections":[]}"#;
+    for (args, shown) in [
+        (&["app", "connections", "web"][..], "strict: on\n"),
+        (&["--json", "app", "connections", "web"], network),
+    ] {
+        let script = Script::new(&[("200 OK", &listings()), ("200 OK", network)]);
+
+        let outcome = rakitra(args, &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        assert!(outcome.stdout.contains(shown), "{}", outcome.stdout);
+    }
 }

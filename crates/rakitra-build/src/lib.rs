@@ -21,6 +21,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod archive;
+mod compose;
 mod config;
 mod copy;
 mod detect;
@@ -40,8 +41,13 @@ fn fixed<T: std::str::FromStr>(text: &str) -> T {
 }
 
 pub use archive::{ArchiveError, Extract, Extracted, Symlinks, extract_tar_gz};
+pub use compose::{
+    ComposeError, ImageSource, StackPort, StackRestart, StackService, compose, stack,
+};
 pub use copy::{Copied, CopyError, CopyLimits, copy_release};
-pub use detect::{DetectError, GO_OUTPUT, Plan, Program, ProjectKind, Start, Step, detect};
+pub use detect::{
+    DetectError, GO_OUTPUT, Plan, Program, ProjectKind, Start, Step, detect, dockerfile,
+};
 pub use fetch::{CURL, Curl, FetchError};
 pub use store::{TOOLCHAINS_DIR, ToolchainError, Toolchains};
 pub use toolchain::{Arch, Artifact, Toolchain, ToolchainKind, Version};

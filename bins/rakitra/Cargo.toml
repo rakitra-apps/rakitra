@@ -18,6 +18,8 @@ rakitra-client.workspace = true
 rakitra-core.workspace = true
 rakitra-crypto.workspace = true
 rakitra-pki.workspace = true
+rakitra-tokens.workspace = true
+ratatui.workspace = true
 rustix.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
@@ -25,7 +27,7 @@ secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tar.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "process", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tokio-rustls.workspace = true
 zeroize.workspace = true
 
@@ -35,6 +37,10 @@ rakitra-build.workspace = true
 rakitra-testkit.workspace = true
 # A server with a certificate of its own, for the `https://` transport.
 rcgen.workspace = true
+# A pseudo-terminal for the tests of `rakitra tui` and `rakitra terminal`.
+rustix = { workspace = true, features = ["pty"] }
+# The server end of the WebSocket of `rakitra terminal`.
+tokio-tungstenite.workspace = true
 
 [lints]
 workspace = true

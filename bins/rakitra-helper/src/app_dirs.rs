@@ -110,6 +110,44 @@ pub(crate) async fn prepare<R>(
     blocking(move || carry_out(&plan)).await
 }
 
+/// Makes the app's data directory and, inside it, the directory `name`,
+/// both the app's user's alone.
+pub(crate) async fn prepare_private<R>(
+    system: &System<R>,
+    app: &AppName,
+    user: Ids,
+    name: &'static str,
+) -> Result<(), Failure> {
+    let data_dir = system.paths.app_data.join(app.as_str());
+    let helper_uid = system.helper_uid;
+    blocking(move || {
+        make_data_dir(user, helper_uid, &data_dir)?;
+        // The app's user owns the parent, so it may have put a link here:
+        // it is never followed.
+        make_private_dir(user, helper_uid, &data_dir.join(name))
+    })
+    .await
+}
+
+/// Makes a directory the app's user alone may use.
+fn make_private_dir(user: Ids, helper_uid: u32, path: &Path) -> Result<(), Failure> {
+    let dir = make_dir(path, PRIVATE_MODE)?;
+    check_owner(
+        path,
+        &dir,
+        Owners {
+            expected: user.uid,
+            helper: helper_uid,
+            helper_always: true,
+        },
+    )?;
+    fchown(&dir.file, Some(user.uid), Some(user.gid))
+        .map_err(Failure::io_with("changing the owner of", path))?;
+    dir.file
+        .set_permissions(Permissions::from_mode(PRIVATE_MODE))
+        .map_err(Failure::io_with("setting the mode of", path))
+}
+
 /// The work of [`prepare`].
 fn carry_out(plan: &Plan) -> Result<(), Failure> {
     // rakitrad owns the apps directory, so it may have made the app's
@@ -162,17 +200,17 @@ fn carry_out(plan: &Plan) -> Result<(), Failure> {
     )?;
 
     match &plan.data_dir {
-        Some(data_dir) => make_data_dir(plan, data_dir),
+        Some(data_dir) => make_data_dir(plan.user, plan.helper_uid, data_dir),
         None => Ok(()),
     }
 }
 
 /// Makes the app's data directory, and the root-only directory that holds
 /// every app's.
-fn make_data_dir(plan: &Plan, data_dir: &Path) -> Result<(), Failure> {
+fn make_data_dir(user: Ids, helper_uid: u32, data_dir: &Path) -> Result<(), Failure> {
     if let Some(root) = data_dir.parent() {
         let opened = make_dir(root, CACHE_ROOT_MODE)?;
-        check_cache_root(root, &opened.metadata, plan.helper_uid)?;
+        check_cache_root(root, &opened.metadata, helper_uid)?;
         // The app must be able to enter it, whatever the umask was.
         opened
             .file
@@ -181,21 +219,7 @@ fn make_data_dir(plan: &Plan, data_dir: &Path) -> Result<(), Failure> {
             ))
             .map_err(Failure::io_with("setting the mode of", root))?;
     }
-    let data = make_dir(data_dir, PRIVATE_MODE)?;
-    check_owner(
-        data_dir,
-        &data,
-        Owners {
-            expected: plan.user.uid,
-            helper: plan.helper_uid,
-            helper_always: true,
-        },
-    )?;
-    fchown(&data.file, Some(plan.user.uid), Some(plan.user.gid))
-        .map_err(Failure::io_with("changing the owner of", data_dir))?;
-    data.file
-        .set_permissions(Permissions::from_mode(PRIVATE_MODE))
-        .map_err(Failure::io_with("setting the mode of", data_dir))
+    make_private_dir(user, helper_uid, data_dir)
 }
 
 /// A directory opened without following a link.

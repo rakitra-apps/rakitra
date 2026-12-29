@@ -45,6 +45,10 @@ The `restarts` and `priority` fields in the API are `null` or 0 on OpenRC. A cli
 
 The init system is detected once, when the helper starts (`/run/systemd/system` or `/run/openrc`; without either, the helper refuses to start). The distribution is detected from `/etc/os-release`. An unrecognised distribution is rejected at setup with a clear message. Rakitra never guesses silently.
 
+## Containers
+
+Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md)): rootless Podman on every tier 1 distribution, so Podman 3.4 (Ubuntu 22.04) is the oldest supported version. Older systemd accepts fewer sandbox directives on a container unit, and Rakitra uses the strongest set each server accepts. On Alpine, `rakitra-run` has a container mode without `no_new_privs`, so the host sandbox is weaker there, and Docker is not supported ([amendment 1.7c](adr/0045-container-runtime.md#amendment-17c)). `rakitra-run --podman` is the exception to the isolation described above.
+
 ## Minimum requirements
 
 - Linux kernel 5.15 or newer (Landlock, cgroup v2, `SocketBindAllow`) and nftables.
@@ -56,4 +60,4 @@ The init system is detected once, when the helper starts (`/run/systemd/system` 
 | Binary | Platforms |
 |---|---|
 | `rakitra` (CLI and TUI) | Linux, macOS, Windows |
-| `rakitra-vpn` | Linux and macOS (Phase 3), Windows (Phase 4) |
+| `rakitra-vpn` | Linux and macOS (Phase 4), Windows (Phase 5) |

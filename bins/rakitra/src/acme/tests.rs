@@ -60,3 +60,29 @@ fn status_says_whether_certificates_are_ordered() {
         script.seen();
     }
 }
+
+#[test]
+fn status_prints_the_answer_as_sent_with_json() {
+    let script = Script::new(&[("200 OK", OFF)]);
+
+    let outcome = rakitra(&["--json", "acme", "status"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, format!("{OFF}\n"));
+    script.seen();
+}
+
+#[test]
+fn enable_says_which_ca_was_chosen_with_json() {
+    for (extra, ca) in [(None, "production"), (Some("--staging"), "staging")] {
+        let script = Script::new(&[("204 No Content", "")]);
+        let mut args = vec!["--json", "acme", "enable", "--acme-terms-agreed"];
+        args.extend(extra);
+
+        let outcome = rakitra(&args, &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        assert!(outcome.stdout.contains(ca), "{}", outcome.stdout);
+        script.seen();
+    }
+}

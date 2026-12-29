@@ -9,13 +9,23 @@
 
 use std::time::Duration;
 
+use std::collections::BTreeSet;
+
+use crate::network::Network;
 use rakitra_core::{
-    AppName, AppPort, CommandArg, CpuQuota, DeploymentId, LogCursor, LogLines, MemorySize,
-    ReleaseId, ReleasePath,
+    AppName, AppPort, Capability, CommandArg, ContainerEngine, ContainerPort, CpuQuota,
+    DeploymentId, EnvVarName, GitBranch, GitUrl, ImageDigest, ImageRef, LogCursor, LogLines,
+    ManagementLevel, MemorySize, PinnedImage, ReleaseId, ReleasePath, RequestId, ServiceName,
+    Services,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::Limits;
+use crate::{
+    ActionTarget, ContainerAction, ContainerDetail, ContainerItem, ContainerLogLine, ContainerSpec,
+    ContainerUsage, Engine, ImageSelector, InventoryItem, InventorySource, ItemData, Limits,
+    PodSpec, RegistryHost, RegistryPassword, RegistryUser, ResourceKind, ResourceName,
+    TerminalData, TerminalSize, UnitAction, UnitInfo, UnitName,
+};
 
 pub use crate::build::{
     BUILD_TIME_LIMIT, BadStepCount, BuildSpec, BuildStep, BuildSteps, FETCH_TIME_LIMIT, FetchSpec,
@@ -38,8 +48,9 @@ pub const HELPER_ANSWER_TIMEOUT: Duration = Duration::from_secs(150);
 /// How long `rakitrad` waits for the answer to [`HelperRequest::RunBuild`]:
 /// the build's own limit, plus the time of an ordinary request for the
 /// helper's work around it.
-pub const BUILD_ANSWER_TIMEOUT: Duration =
-    Duration::from_secs(BUILD_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
+pub const BUILD_ANSWER_TIMEOUT: Duration = Duration::from_secs(
+    BUILD_TIME_LIMIT.as_secs() + LOAD_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs(),
+);
 
 /// How long `rakitrad` waits for the answer to [`HelperRequest::FetchGit`]:
 /// the fetch's own limit, plus the time of an ordinary request.
@@ -123,6 +134,36 @@ pub fn fetch_answer_limits() -> Limits {
     }
 }
 
+/// How long one image pull may take.
+pub const PULL_TIME_LIMIT: Duration = Duration::from_secs(600);
+
+/// How long copying a built image into Docker may take (ADR 0047).
+pub const LOAD_TIME_LIMIT: Duration = Duration::from_secs(300);
+
+/// How long `rakitrad` waits for the answer to
+/// [`HelperRequest::PullImage`] and [`HelperRequest::RemoveImages`]: the
+/// pull's own limit, plus the time of an ordinary request.
+pub const IMAGE_ANSWER_TIMEOUT: Duration =
+    Duration::from_secs(PULL_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
+
+/// The limits for reading the answer to an image request: as
+/// [`helper_answer_limits`], with [`IMAGE_ANSWER_TIMEOUT`].
+///
+/// # Panics
+///
+/// Never: the constants above are valid limits, which a test checks.
+#[must_use]
+pub fn image_answer_limits() -> Limits {
+    match Limits::new(HELPER_MAX_FRAME_LEN, IMAGE_ANSWER_TIMEOUT) {
+        Ok(limits) => limits,
+        Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
+    }
+}
+
+/// The most images one [`HelperRequest::RemoveImages`] keeps: 256 digests
+/// of 71 bytes fit well inside [`HELPER_MAX_FRAME_LEN`].
+pub const MAX_IMAGE_KEEP: usize = 256;
+
 /// The most arguments an app's start command may have.
 pub const MAX_UNIT_ARGS: usize = 64;
 
@@ -141,6 +182,42 @@ pub const MAX_LOG_MESSAGE_LEN: usize = 4 * 1024;
 /// JSON, in bytes: the helper stops adding entries before they pass it, so
 /// the answer fits in one frame of [`HELPER_MAX_FRAME_LEN`].
 pub const MAX_LOG_ENTRIES_LEN: usize = 48 * 1024;
+
+/// The most bytes of a build log one [`HelperResponse::BuildLog`] carries.
+pub const BUILD_LOG_CHUNK: usize = 16 * 1024;
+
+/// What a host has and uses now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostUsage {
+    /// How many processors it has.
+    pub cpus: u32,
+    /// The load averages over 1, 5 and 15 minutes, in thousandths.
+    pub load_milli: [u32; 3],
+    /// Its memory, in bytes.
+    pub memory_total: u64,
+    /// The memory programs can still get, in bytes.
+    pub memory_available: u64,
+    /// The size of the file system apps are on, in bytes.
+    pub disk_total: u64,
+    /// The free space there, in bytes.
+    pub disk_free: u64,
+    /// How long it has been up, in seconds.
+    pub uptime_secs: u64,
+}
+
+/// What the instances of one app use now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppUsage {
+    /// How many instances are running.
+    pub instances: u32,
+    /// The memory they use, in bytes.
+    pub memory_bytes: u64,
+    /// The processor time they have used since they started, in
+    /// microseconds. Two readings give the share of a processor.
+    pub cpu_usec: u64,
+}
 
 /// The name of the systemd unit of one instance of an app, which the helper
 /// writes and `rakitrad` reads the status of. App names never contain `--`,
@@ -183,6 +260,62 @@ pub enum HelperRequest {
     DeleteAppUser {
         /// The app.
         app: AppName,
+    },
+    /// Gives the user `rk-<app>` of a container app 65,536 subordinate user
+    /// and group IDs, in ranges no other user holds.
+    AllocateSubIds {
+        /// The app.
+        app: AppName,
+    },
+    /// Downloads the image of a container app into the app's own storage,
+    /// as its user, and answers with its digest (ADR 0045). The answer comes
+    /// when the pull is over: read it with [`image_answer_limits`].
+    PullImage {
+        /// The app.
+        app: AppName,
+        /// What runs the app's containers.
+        engine: ContainerEngine,
+        /// The image to download.
+        image: ImageRef,
+        /// The most memory the download may use.
+        memory: MemorySize,
+    },
+    /// Builds the image of a container app from one deployment's source
+    /// with `podman build`, as the app's user (ADR 0045, amendment 1.4),
+    /// and answers with its digest. The answer comes when the build is
+    /// over: read it with [`build_answer_limits`].
+    BuildImage {
+        /// The app.
+        app: AppName,
+        /// What runs the app's containers.
+        engine: ContainerEngine,
+        /// The deployment whose source is built.
+        deployment: DeploymentId,
+        /// What to build from it.
+        build: ImageBuild,
+    },
+    /// Removes the images of a container app, except those with one of the
+    /// digests to keep. Read the answer with [`image_answer_limits`].
+    RemoveImages {
+        /// The app.
+        app: AppName,
+        /// What runs the app's containers.
+        engine: ContainerEngine,
+        /// The digests of the images to keep.
+        keep: ImageKeep,
+    },
+    /// Writes the unit of one instance of a container app and reloads
+    /// systemd (ADR 0045). The image must have been pulled. The instance is
+    /// then started, stopped and removed like any other.
+    WriteContainerUnit {
+        /// What the unit runs.
+        spec: ContainerUnitSpec,
+    },
+    /// Puts in place the connections and strict rules of the apps of this
+    /// server, replacing those of before (ADR 0049).
+    ApplyConnections {
+        /// Every app with rules.
+        network: Network,
     },
     /// Writes the systemd unit of one instance of an app and reloads systemd.
     WriteUnit {
@@ -285,6 +418,287 @@ pub enum HelperRequest {
         /// Which step.
         step: HardenStep,
     },
+    /// Answers with the server management level (ADR 0048).
+    ServerManagement,
+    /// Lowers the level. Raising it takes root on the server itself, so a
+    /// level above the current one is refused.
+    LowerServerManagement {
+        /// The level wanted.
+        level: ManagementLevel,
+    },
+    /// Lists one kind of resource of one engine (ADR 0050), from the
+    /// `view` level up.
+    Inventory {
+        /// Whose.
+        source: InventorySource,
+        /// What.
+        kind: ResourceKind,
+        /// How many entries to skip: the `next` of the answer before.
+        offset: u32,
+    },
+    /// Starts, stops, restarts or removes a container or a pod, from the
+    /// `manage` level up. Starting what reaches the host takes `full`, and
+    /// what Rakitra made for an app is refused.
+    ContainerAction {
+        /// Whose.
+        engine: Engine,
+        /// A container or a pod.
+        target: ActionTarget,
+        /// Its name or ID.
+        name: ResourceName,
+        /// What to do.
+        action: ContainerAction,
+        /// The highest level the caller's way in allows: the public panel
+        /// never acts at `full`.
+        ceiling: ManagementLevel,
+    },
+    /// Creates a container and starts it, from the `manage` level up. What
+    /// reaches the host takes `full`.
+    CreateContainer {
+        /// With which engine.
+        engine: Engine,
+        /// What to make it from.
+        spec: Box<ContainerSpec>,
+        /// The highest level the caller's way in allows.
+        ceiling: ManagementLevel,
+    },
+    /// Writes the file of a secret or config of a container, before the
+    /// container is made or before it starts again (ADR 0052), from the
+    /// `manage` level up. A container that exists takes only the files it
+    /// mounts already.
+    WriteContainerItem {
+        /// Whose container.
+        engine: Engine,
+        /// Its name.
+        container: ResourceName,
+        /// Which secret or config.
+        item: ContainerItem,
+        /// Its value.
+        data: ItemData,
+    },
+    /// Asks whether the files of a container's secrets and configs are there,
+    /// which they are not after a restart of the server. [`HelperFailure::NotFound`]
+    /// when the container is gone, and its files are removed then.
+    ContainerItems {
+        /// Whose container.
+        engine: Engine,
+        /// Its name.
+        container: ResourceName,
+        /// Which secrets and configs.
+        items: Vec<ContainerItem>,
+    },
+    /// Creates a pod of Podman, from the `manage` level up.
+    CreatePod {
+        /// What to make it from.
+        spec: Box<PodSpec>,
+        /// The highest level the caller's way in allows.
+        ceiling: ManagementLevel,
+    },
+    /// Downloads an image with an engine of the server, from `manage` up.
+    PullServerImage {
+        /// Whose.
+        engine: Engine,
+        /// The image.
+        image: ImageRef,
+    },
+    /// Gives an image another name, from `manage` up.
+    TagServerImage {
+        /// Whose.
+        engine: Engine,
+        /// The image.
+        source: ImageSelector,
+        /// Its new name.
+        target: ImageRef,
+    },
+    /// Uploads an image to its registry, from `manage` up.
+    PushServerImage {
+        /// Whose.
+        engine: Engine,
+        /// The image.
+        image: ImageRef,
+    },
+    /// Removes an image that no container uses, from `manage` up.
+    RemoveServerImage {
+        /// Whose.
+        engine: Engine,
+        /// The image.
+        image: ImageSelector,
+    },
+    /// Removes the images without a name that nothing uses, from `manage`
+    /// up.
+    PruneServerImages {
+        /// Whose.
+        engine: Engine,
+    },
+    /// Makes a volume of the local driver without options, from `manage` up.
+    CreateVolume {
+        /// Whose.
+        engine: Engine,
+        /// Its name, which is not one Rakitra keeps for its apps.
+        name: ResourceName,
+    },
+    /// Removes a volume no container uses, from `manage` up.
+    RemoveVolume {
+        /// Whose.
+        engine: Engine,
+        /// Which.
+        name: ResourceName,
+    },
+    /// Removes the volumes without a name that nothing uses, from `manage`
+    /// up.
+    PruneVolumes {
+        /// Whose.
+        engine: Engine,
+    },
+    /// Makes a bridge network, from `manage` up.
+    CreateNetwork {
+        /// Whose.
+        engine: Engine,
+        /// Its name, which is not one the engine or Rakitra keeps.
+        name: ResourceName,
+        /// Without a way out of the server.
+        internal: bool,
+    },
+    /// Removes a network no container uses, from `manage` up.
+    RemoveNetwork {
+        /// Whose.
+        engine: Engine,
+        /// Which.
+        name: ResourceName,
+    },
+    /// Removes the networks nothing uses, from `manage` up.
+    PruneNetworks {
+        /// Whose.
+        engine: Engine,
+    },
+    /// Builds an image from a Git repository or an archive over `https`,
+    /// from `manage` up. The engine fetches it itself.
+    BuildServerImage {
+        /// Whose.
+        engine: Engine,
+        /// The repository, which ends in `.git`, or the archive.
+        url: GitUrl,
+        /// The branch of a repository; its default without one.
+        branch: Option<GitBranch>,
+        /// The name of the image.
+        tag: ImageRef,
+    },
+    /// Keeps the login of a registry, from `manage` up. It is never read
+    /// back.
+    RegistryLogin {
+        /// The registry.
+        registry: RegistryHost,
+        /// Who signs in.
+        username: RegistryUser,
+        /// With what.
+        password: RegistryPassword,
+    },
+    /// Forgets the login of a registry, from `manage` up.
+    RegistryLogout {
+        /// The registry.
+        registry: RegistryHost,
+    },
+    /// Names the registries with a login, from `view` up.
+    Registries,
+    /// Answers with the chosen fields of a container, from `view` up.
+    InspectContainer {
+        /// Whose.
+        engine: Engine,
+        /// Its name or ID.
+        name: ResourceName,
+    },
+    /// Reads what the host has and uses.
+    HostUsage,
+    /// Reads what the running instances of an app use.
+    AppUsage {
+        /// The app.
+        app: AppName,
+    },
+    /// Reads what the build of a deployment printed, from `offset`.
+    ReadBuildLog {
+        /// The app.
+        app: AppName,
+        /// The deployment that was built.
+        deployment: DeploymentId,
+        /// How many bytes of the log the caller has read.
+        offset: u64,
+    },
+    /// Answers with what a container uses now, from `view` up.
+    ContainerUsage {
+        /// Whose.
+        engine: Engine,
+        /// Its name or ID.
+        name: ResourceName,
+    },
+    /// Answers with a page of the native services of the server, at `full`
+    /// (ADR 0053).
+    ListServices {
+        /// How many to skip: the `next` of the answer before.
+        offset: u32,
+        /// The most this request may use, whatever the server's level.
+        ceiling: ManagementLevel,
+    },
+    /// Starts, stops, restarts, enables or disables a native service, at
+    /// `full`. What keeps the server reachable is never stopped.
+    ControlService {
+        /// Which.
+        name: UnitName,
+        /// What to do.
+        action: UnitAction,
+        /// The most this request may use, whatever the server's level.
+        ceiling: ManagementLevel,
+    },
+    /// Answers with the last lines of a native service in the journal, at
+    /// `full`, as a [`HelperResponse::ContainerLog`].
+    ServiceLogs {
+        /// Which.
+        name: UnitName,
+        /// How many lines, at most
+        /// [`MAX_CONTAINER_LOG_LINES`](crate::MAX_CONTAINER_LOG_LINES).
+        lines: u32,
+        /// The most this request may use, whatever the server's level.
+        ceiling: ManagementLevel,
+    },
+    /// Answers with the last lines a container printed, from `manage` up.
+    ContainerLogs {
+        /// Whose.
+        engine: Engine,
+        /// Its name or ID.
+        name: ResourceName,
+        /// How many lines, at most
+        /// [`MAX_CONTAINER_LOG_LINES`](crate::MAX_CONTAINER_LOG_LINES).
+        lines: u32,
+    },
+    /// Opens a terminal inside a container, from `manage` up (ADR 0050).
+    OpenTerminal {
+        /// Whose.
+        engine: Engine,
+        /// Its name or ID.
+        name: ResourceName,
+        /// The window.
+        size: TerminalSize,
+        /// The most this request may use, whatever the server's level.
+        ceiling: ManagementLevel,
+    },
+    /// Waits briefly for what a terminal printed.
+    ReadTerminal {
+        /// Which.
+        session: RequestId,
+    },
+    /// Types into a terminal, and tells it a new size of its window.
+    WriteTerminal {
+        /// Which.
+        session: RequestId,
+        /// What was typed.
+        data: TerminalData,
+        /// The window's new size, when it changed.
+        size: Option<TerminalSize>,
+    },
+    /// Ends a terminal and what runs in it.
+    CloseTerminal {
+        /// Which.
+        session: RequestId,
+    },
 }
 
 impl HelperRequest {
@@ -292,24 +706,66 @@ impl HelperRequest {
     #[must_use]
     pub fn answer_limits(&self) -> Limits {
         match self {
-            Self::RunBuild { .. } => build_answer_limits(),
+            Self::RunBuild { .. } | Self::BuildImage { .. } | Self::BuildServerImage { .. } => {
+                build_answer_limits()
+            }
             Self::FetchGit { .. } => fetch_answer_limits(),
             Self::PublishSite { .. } => site_answer_limits(),
+            Self::PullImage { .. }
+            | Self::RemoveImages { .. }
+            | Self::CreateContainer { .. }
+            | Self::PullServerImage { .. }
+            | Self::PushServerImage { .. }
+            | Self::PruneServerImages { .. }
+            | Self::PruneVolumes { .. }
+            | Self::PruneNetworks { .. }
+            | Self::ControlService { .. } => image_answer_limits(),
             Self::Ping
+            | Self::CreateVolume { .. }
+            | Self::RemoveVolume { .. }
+            | Self::CreateNetwork { .. }
+            | Self::RemoveNetwork { .. }
             | Self::Version
             | Self::ApplyFirewall { .. }
             | Self::ConfirmFirewall
             | Self::Harden { .. }
+            | Self::ServerManagement
+            | Self::LowerServerManagement { .. }
+            | Self::Inventory { .. }
+            | Self::ContainerAction { .. }
+            | Self::CreatePod { .. }
+            | Self::WriteContainerItem { .. }
+            | Self::ContainerItems { .. }
+            | Self::TagServerImage { .. }
+            | Self::RemoveServerImage { .. }
+            | Self::RegistryLogin { .. }
+            | Self::RegistryLogout { .. }
+            | Self::Registries
+            | Self::InspectContainer { .. }
+            | Self::ContainerUsage { .. }
+            | Self::ContainerLogs { .. }
+            | Self::ListServices { .. }
+            | Self::ServiceLogs { .. }
+            | Self::OpenTerminal { .. }
+            | Self::ReadTerminal { .. }
+            | Self::WriteTerminal { .. }
+            | Self::CloseTerminal { .. }
             | Self::CreateAppUser { .. }
             | Self::DeleteAppUser { .. }
+            | Self::AllocateSubIds { .. }
             | Self::WriteUnit { .. }
             | Self::RemoveUnit { .. }
             | Self::Service { .. }
             | Self::InstallEnvFile { .. }
             | Self::RemoveAppData { .. }
             | Self::ReadLogs { .. }
+            | Self::HostUsage
+            | Self::AppUsage { .. }
+            | Self::ReadBuildLog { .. }
             | Self::RemoveSite { .. }
-            | Self::PruneSites { .. } => helper_answer_limits(),
+            | Self::WriteContainerUnit { .. }
+            | Self::PruneSites { .. }
+            | Self::ApplyConnections { .. } => helper_answer_limits(),
         }
     }
 }
@@ -412,6 +868,115 @@ pub struct UnitSpec {
     pub cpu: Option<CpuQuota>,
 }
 
+/// One image built from a deployment's source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageBuild {
+    /// The Dockerfile, a path from the top of the source.
+    pub dockerfile: ReleasePath,
+    /// The directory the build sees, or the whole source.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub context: Option<ReleasePath>,
+    /// The service of a Compose app it is for, which names the image.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub service: Option<ServiceName>,
+}
+
+/// The containers of one instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerRun {
+    /// One container of this image.
+    Image(PinnedImage),
+    /// The services of a Compose app, in one pod (ADR 0046).
+    Services(Services<PinnedImage>),
+}
+
+/// What one instance of a container app runs.
+///
+/// Everything else, such as the user, the sandbox, the mounts, the network
+/// and the address the port is published on, is fixed by the helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerUnitSpec {
+    /// The app.
+    pub app: AppName,
+    /// What runs the containers. Docker takes one image and neither of the
+    /// relaxations below (ADR 0047).
+    pub engine: ContainerEngine,
+    /// The port on the host's loopback, which also names the unit.
+    pub port: AppPort,
+    /// The release it runs.
+    pub release: ReleaseId,
+    /// What runs, by digest.
+    pub run: ContainerRun,
+    /// The port the process listens on inside the container.
+    pub container_port: ContainerPort,
+    /// The memory limit, or none of its own.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub memory: Option<MemorySize>,
+    /// The CPU limit, or none of its own.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub cpu: Option<CpuQuota>,
+    /// The variables of the app's env file the container gets. Empty for
+    /// services, which each name their own.
+    pub env: ContainerEnv,
+    /// Whether the root filesystem can be written to.
+    pub writable_root: bool,
+    /// The capabilities given back; all others are dropped.
+    pub capabilities: BTreeSet<Capability>,
+}
+
+/// The most variables a container app may have.
+pub const MAX_CONTAINER_ENV: usize = 512;
+
+/// The names of the variables a container gets: at most
+/// [`MAX_CONTAINER_ENV`], none of which steers the container engine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ContainerEnv(Vec<EnvVarName>);
+
+impl ContainerEnv {
+    /// The names.
+    #[must_use]
+    pub fn as_slice(&self) -> &[EnvVarName] {
+        &self.0
+    }
+}
+
+/// Why names cannot be the variables of a container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ContainerEnvError {
+    /// More than [`MAX_CONTAINER_ENV`].
+    #[error("a container app has at most 512 env vars")]
+    TooMany,
+    /// A name [`EnvVarName::steers_container_engine`] refuses.
+    #[error("an env var of a container app would steer the container engine")]
+    Reserved,
+}
+
+impl TryFrom<Vec<EnvVarName>> for ContainerEnv {
+    type Error = ContainerEnvError;
+
+    fn try_from(names: Vec<EnvVarName>) -> Result<Self, Self::Error> {
+        if names.len() > MAX_CONTAINER_ENV {
+            return Err(ContainerEnvError::TooMany);
+        }
+        if names.iter().any(EnvVarName::steers_container_engine) {
+            return Err(ContainerEnvError::Reserved);
+        }
+        Ok(Self(names))
+    }
+}
+
+impl<'de> Deserialize<'de> for ContainerEnv {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // The frame limit bounds the list before it is counted.
+        let names = Vec::<EnvVarName>::deserialize(deserializer)?;
+        Self::try_from(names).map_err(serde::de::Error::custom)
+    }
+}
+
 /// A one-off job of the helper that `rakitra-run --job` confines like an
 /// instance: a build step or a clone, on a host without systemd (ADR 0040).
 ///
@@ -446,6 +1011,84 @@ pub struct JobSpec {
     pub cpu_percent: u32,
     /// `pids.max`.
     pub pids: u32,
+}
+
+/// Where the runtime state of each container app lives, one directory per
+/// app.
+pub const CONTAINER_RUN_ROOT: &str = "/run/rakitra-containers";
+
+/// The named pipe in an app's runtime directory that the container logs of
+/// one instance are written to, on a host without systemd.
+#[must_use]
+pub fn log_pipe_name(port: AppPort) -> String {
+    format!("{port}.log.fifo")
+}
+
+/// Which cgroup under `rakitra/` a run of Podman belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum PodmanCgroup {
+    /// One instance of the app: `<app>--<port>`.
+    Instance(AppPort),
+    /// The app's pause process, which stays while instances run: `ctr-<app>`.
+    Keeper,
+    /// A pull, a build, or another short task: `build-<app>`.
+    Task,
+}
+
+impl PodmanCgroup {
+    /// The name of the cgroup of `app`, which is also the name of the spec
+    /// file without its `.json`.
+    #[must_use]
+    pub fn name(self, app: &AppName) -> String {
+        match self {
+            Self::Instance(port) => format!("{app}--{port}"),
+            Self::Keeper => format!("ctr-{app}"),
+            Self::Task => format!("build-{app}"),
+        }
+    }
+}
+
+/// One `podman` command of a [`PodmanSpec`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PodmanStep {
+    /// The arguments of `podman`, as they are.
+    pub args: Vec<String>,
+    /// Whether the next step runs even when this one failed.
+    pub ignore_failure: bool,
+}
+
+/// What `rakitra-run --podman` runs, on a host without systemd (ADR 0045).
+///
+/// The helper writes it, root-owned and closed to others, as
+/// `<cgroup name>.json`. The program is always `podman` and runs as
+/// `rk-<app>`, without `no_new_privs` so that rootless containers can map
+/// their users.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PodmanSpec {
+    /// The app whose user runs `podman`.
+    pub app: AppName,
+    /// The cgroup it runs in.
+    pub cgroup: PodmanCgroup,
+    /// `memory.max` of that cgroup.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub memory: Option<MemorySize>,
+    /// `cpu.max` as a percent of one CPU.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub cpu_percent: Option<u32>,
+    /// `pids.max` of that cgroup.
+    pub pids: u32,
+    /// `HOME` and working directory, an absolute path that exists.
+    pub home: String,
+    /// Whether the app's env file is read as root into the environment.
+    pub env_file: bool,
+    /// The commands that start it, run in order. The last one replaces the
+    /// launcher.
+    pub start: Vec<PodmanStep>,
+    /// The commands that stop it, for an instance.
+    pub stop: Vec<PodmanStep>,
 }
 
 /// Where the program an instance starts lives.
@@ -567,6 +1210,44 @@ impl<'de> Deserialize<'de> for SiteKeep {
     }
 }
 
+/// The images [`HelperRequest::RemoveImages`] keeps, at most
+/// [`MAX_IMAGE_KEEP`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ImageKeep(Vec<ImageDigest>);
+
+impl ImageKeep {
+    /// The digests.
+    #[must_use]
+    pub fn as_slice(&self) -> &[ImageDigest] {
+        &self.0
+    }
+}
+
+/// More than [`MAX_IMAGE_KEEP`] digests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("at most 256 images can be kept at once")]
+pub struct TooManyImages;
+
+impl TryFrom<Vec<ImageDigest>> for ImageKeep {
+    type Error = TooManyImages;
+
+    fn try_from(digests: Vec<ImageDigest>) -> Result<Self, Self::Error> {
+        if digests.len() > MAX_IMAGE_KEEP {
+            return Err(TooManyImages);
+        }
+        Ok(Self(digests))
+    }
+}
+
+impl<'de> Deserialize<'de> for ImageKeep {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // The frame limit bounds the list before it is counted.
+        let digests = Vec::<ImageDigest>::deserialize(deserializer)?;
+        Self::try_from(digests).map_err(serde::de::Error::custom)
+    }
+}
+
 /// What [`HelperRequest::Service`] does to an instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -594,6 +1275,12 @@ pub enum HelperResponse {
     },
     /// The request was carried out, or there was nothing left to do.
     Done,
+    /// The answer to [`HelperRequest::PullImage`] and
+    /// [`HelperRequest::BuildImage`].
+    Image {
+        /// The digest of the downloaded image.
+        digest: ImageDigest,
+    },
     /// The answer to [`HelperRequest::ReadLogs`].
     Logs {
         /// The entries read, oldest first.
@@ -603,6 +1290,94 @@ pub enum HelperResponse {
         /// has no log yet.
         #[serde(deserialize_with = "Option::deserialize")]
         cursor: Option<LogCursor>,
+    },
+    /// The answer to [`HelperRequest::ServerManagement`] and
+    /// [`HelperRequest::LowerServerManagement`].
+    ServerManagement {
+        /// The level now.
+        level: ManagementLevel,
+        /// When `full` ends, in seconds since the Unix epoch.
+        #[serde(deserialize_with = "Option::deserialize")]
+        full_until: Option<u64>,
+    },
+    /// The answer to [`HelperRequest::Inventory`].
+    Inventory {
+        /// At most [`MAX_INVENTORY_ITEMS`](crate::MAX_INVENTORY_ITEMS)
+        /// entries.
+        items: Vec<InventoryItem>,
+        /// Where the next page starts, when there is one.
+        #[serde(deserialize_with = "Option::deserialize")]
+        next: Option<u32>,
+    },
+    /// The answer to [`HelperRequest::ListServices`].
+    Services {
+        /// At most [`MAX_INVENTORY_ITEMS`](crate::MAX_INVENTORY_ITEMS).
+        services: Vec<UnitInfo>,
+        /// Where the next page starts, when there is one.
+        #[serde(deserialize_with = "Option::deserialize")]
+        next: Option<u32>,
+    },
+    /// The container or pod was made.
+    Created {
+        /// The ID the engine gave it.
+        id: String,
+    },
+    /// The answer to [`HelperRequest::ContainerItems`].
+    ItemsPresent {
+        /// Whether every file is there.
+        all: bool,
+    },
+    /// The terminal of an [`HelperRequest::OpenTerminal`] is open.
+    Terminal {
+        /// Names it in the requests that follow.
+        session: RequestId,
+    },
+    /// The answer to [`HelperRequest::ReadTerminal`].
+    TerminalOutput {
+        /// What it printed; nothing when it stayed quiet.
+        data: TerminalData,
+        /// Whether it has ended: there is nothing more to read.
+        closed: bool,
+    },
+    /// The answer to [`HelperRequest::InspectContainer`].
+    Inspected {
+        /// Its chosen fields.
+        container: Box<ContainerDetail>,
+    },
+    /// The answer to [`HelperRequest::Registries`].
+    Registries {
+        /// Those with a login.
+        registries: Vec<RegistryHost>,
+    },
+    /// The answer to [`HelperRequest::HostUsage`].
+    HostUsage {
+        /// What the host has and uses.
+        host: HostUsage,
+    },
+    /// The answer to [`HelperRequest::AppUsage`].
+    AppUsage {
+        /// What the app's instances use; nothing when they cannot be
+        /// measured, as for Docker containers.
+        #[serde(deserialize_with = "Option::deserialize")]
+        usage: Option<AppUsage>,
+    },
+    /// The answer to [`HelperRequest::ReadBuildLog`].
+    BuildLog {
+        /// What the build printed from the offset asked for, at most
+        /// [`BUILD_LOG_CHUNK`] bytes of it. Empty when there is nothing more.
+        text: String,
+        /// Where to go on from.
+        next: u64,
+    },
+    /// The answer to [`HelperRequest::ContainerUsage`].
+    Usage {
+        /// What it uses.
+        usage: ContainerUsage,
+    },
+    /// The answer to [`HelperRequest::ContainerLogs`].
+    ContainerLog {
+        /// The newest lines that fit one answer, oldest first.
+        lines: Vec<ContainerLogLine>,
     },
     /// The request was not carried out.
     Failed {
@@ -672,6 +1447,17 @@ pub enum HelperFailure {
     NoSshKey,
     /// A program the step needs is not installed.
     NotInstalled,
+    /// The server management level does not allow it (ADR 0048).
+    LevelTooLow,
+    /// Rakitra made it for an app, so it is read only here.
+    Protected,
+    /// It reaches the host, so starting it takes the `full` level.
+    ReachesHost,
+    /// There is no such resource, or its engine does not answer.
+    NotFound,
+    /// The disk ran short: the build grew past what one app's storage may
+    /// hold, or the filesystem was nearly full.
+    DiskFull,
 }
 
 #[cfg(test)]
@@ -703,17 +1489,17 @@ mod tests {
     }
 
     #[test]
-    fn builds_are_awaited_for_their_limit_and_150_seconds() {
+    fn builds_are_awaited_for_the_build_the_load_and_the_answer() {
         let limits = build_answer_limits();
         assert_eq!(limits.max_len(), 65_536);
-        assert_eq!(limits.timeout(), Duration::from_secs(1950));
+        assert_eq!(limits.timeout(), Duration::from_secs(2250));
         let build = HelperRequest::RunBuild {
             spec: serde_json::from_str(&format!(
                 r#"{{"app":"web","deployment":"{RELEASE}","toolchain":"go@1.27.5","steps":["npm_ci"]}}"#
             ))
             .unwrap(),
         };
-        assert_eq!(build.answer_limits().timeout(), Duration::from_secs(1950));
+        assert_eq!(build.answer_limits().timeout(), Duration::from_secs(2250));
         for other in [
             HelperRequest::Ping,
             HelperRequest::RemoveAppData { app: app() },
@@ -864,6 +1650,10 @@ mod tests {
             (
                 HelperRequest::DeleteAppUser { app: app() },
                 r#"{"delete_app_user":{"app":"web"}}"#.to_owned(),
+            ),
+            (
+                HelperRequest::AllocateSubIds { app: app() },
+                r#"{"allocate_sub_ids":{"app":"web"}}"#.to_owned(),
             ),
             (
                 HelperRequest::WriteUnit { spec: spec() },
@@ -1220,6 +2010,7 @@ b""#,
     fn failures_have_the_documented_json_form() {
         for (reason, name) in [
             (HelperFailure::NotRakitra, "not_rakitra"),
+            (HelperFailure::DiskFull, "disk_full"),
             (HelperFailure::InUse, "in_use"),
             (HelperFailure::StagingRefused, "staging_refused"),
             (HelperFailure::TooLarge, "too_large"),
@@ -1228,6 +2019,10 @@ b""#,
             (HelperFailure::Io, "io"),
             (HelperFailure::BuildFailed, "build_failed"),
             (HelperFailure::FetchFailed, "fetch_failed"),
+            (HelperFailure::LevelTooLow, "level_too_low"),
+            (HelperFailure::Protected, "protected"),
+            (HelperFailure::ReachesHost, "reaches_host"),
+            (HelperFailure::NotFound, "not_found"),
         ] {
             let response = HelperResponse::Failed { reason };
             let json = format!(r#"{{"failed":{{"reason":"{name}"}}}}"#);
@@ -1267,6 +2062,9 @@ b""#,
             r#"{"create_app_user":{"user":"root"}}"#,
             r#"{"create_app_user":{}}"#,
             r#""create_app_user""#,
+            r#"{"allocate_sub_ids":{}}"#,
+            r#"{"allocate_sub_ids":{"app":"web","start":0}}"#,
+            r#"{"allocate_sub_ids":{"app":"../web"}}"#,
             r#"{"remove_unit":{"app":"web"}}"#,
             r#"{"remove_unit":{"app":"web","port":19999}}"#,
             r#"{"service":{"app":"web","port":20001,"action":"enable"}}"#,
@@ -1335,5 +2133,156 @@ b""#,
     fn the_firewall_window_is_a_minute() {
         assert_eq!(FIREWALL_CONFIRM_WINDOW, Duration::from_secs(60));
         assert!(APP_PORT_RANGE.contains(&20_000) && APP_PORT_RANGE.contains(&29_999));
+    }
+
+    const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn image_requests_have_a_fixed_wire_form() {
+        let pull = HelperRequest::PullImage {
+            app: app(),
+            engine: ContainerEngine::Docker,
+            image: "docker.io/library/nginx:1.27".parse().unwrap(),
+            memory: "384M".parse().unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_string(&pull).unwrap(),
+            r#"{"pull_image":{"app":"web","engine":"docker","image":"docker.io/library/nginx:1.27","memory":"384M"}}"#
+        );
+        let remove = HelperRequest::RemoveImages {
+            app: app(),
+            engine: ContainerEngine::Podman,
+            keep: ImageKeep::try_from(vec![DIGEST.parse().unwrap()]).unwrap(),
+        };
+        let text = serde_json::to_string(&remove).unwrap();
+        assert_eq!(
+            text,
+            format!(r#"{{"remove_images":{{"app":"web","engine":"podman","keep":["{DIGEST}"]}}}}"#)
+        );
+        assert_eq!(
+            serde_json::from_str::<HelperRequest>(&text).unwrap(),
+            remove
+        );
+        for request in [pull, remove] {
+            assert_eq!(request.answer_limits().timeout(), Duration::from_secs(750));
+        }
+    }
+
+    #[test]
+    fn a_pulled_image_is_answered_with_its_digest() {
+        let response = HelperResponse::Image {
+            digest: DIGEST.parse().unwrap(),
+        };
+        let text = format!(r#"{{"image":{{"digest":"{DIGEST}"}}}}"#);
+        assert_eq!(serde_json::to_string(&response).unwrap(), text);
+        assert_eq!(
+            serde_json::from_str::<HelperResponse>(&text).unwrap(),
+            response
+        );
+    }
+
+    #[test]
+    fn image_requests_refuse_what_is_not_an_image_or_a_digest() {
+        for bad in [
+            r#"{"pull_image":{"app":"web","engine":"podman","image":"nginx","memory":"384M"}}"#,
+            r#"{"pull_image":{"app":"web","engine":"podman","image":"docker.io/library/nginx"}}"#,
+            r#"{"pull_image":{"app":"web","engine":"podman","image":"docker.io/library/nginx","memory":"384M","x":1}}"#,
+            r#"{"remove_images":{"app":"web","engine":"podman","keep":["latest"]}}"#,
+            r#"{"remove_images":{"app":"web","engine":"podman"}}"#,
+            r#"{"remove_images":{"app":"web","engine":"lxc","keep":[]}}"#,
+        ] {
+            assert!(serde_json::from_str::<HelperRequest>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn at_most_256_images_are_kept_at_once() {
+        let digest: ImageDigest = DIGEST.parse().unwrap();
+        let most = ImageKeep::try_from(vec![digest.clone(); MAX_IMAGE_KEEP]).unwrap();
+        assert_eq!(most.as_slice().len(), 256);
+        assert_eq!(
+            ImageKeep::try_from(vec![digest; MAX_IMAGE_KEEP + 1]),
+            Err(TooManyImages)
+        );
+    }
+
+    const CONTAINER_UNIT: &str = concat!(
+        r#"{"write_container_unit":{"spec":{"app":"web","engine":"podman","port":20001,"#,
+        r#""release":"0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d","#,
+        r#""run":{"image":"docker.io/library/nginx@sha256:"#,
+        r#"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"#,
+        r#""container_port":80,"memory":null,"cpu":null,"env":["DATABASE_URL"],"#,
+        r#""writable_root":false,"capabilities":["NET_BIND_SERVICE"]}}}"#
+    );
+
+    #[test]
+    fn a_container_unit_has_a_fixed_wire_form() {
+        let request: HelperRequest = serde_json::from_str(CONTAINER_UNIT).unwrap();
+
+        assert_eq!(serde_json::to_string(&request).unwrap(), CONTAINER_UNIT);
+    }
+
+    #[test]
+    fn a_container_unit_takes_only_what_the_helper_can_vouch_for() {
+        for (from, to) in [
+            ("@sha256:0123", ":latest@sha256:0123"),
+            (r#""container_port":80"#, r#""container_port":0"#),
+            (r#""env":["DATABASE_URL"]"#, r#""env":["LD_PRELOAD"]"#),
+            (r#""env":["DATABASE_URL"]"#, r#""env":["A=B"]"#),
+            (r#"["NET_BIND_SERVICE"]"#, r#"["SYS_ADMIN"]"#),
+            (r#""memory":null,"#, ""),
+            (
+                r#""writable_root":false"#,
+                r#""writable_root":false,"volume":"/:/h""#,
+            ),
+        ] {
+            let bad = CONTAINER_UNIT.replacen(from, to, 1);
+            assert_ne!(bad, CONTAINER_UNIT, "{from}");
+            assert!(
+                serde_json::from_str::<HelperRequest>(&bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn at_most_512_variables_reach_a_container() {
+        let name: EnvVarName = "A".parse().unwrap();
+        assert!(ContainerEnv::try_from(vec![name.clone(); MAX_CONTAINER_ENV]).is_ok());
+        assert_eq!(
+            ContainerEnv::try_from(vec![name; MAX_CONTAINER_ENV + 1]),
+            Err(ContainerEnvError::TooMany)
+        );
+    }
+
+    fn podman_json(extra: &str) -> String {
+        format!(
+            r#"{{"app":"web","cgroup":{{"instance":20001}},"memory":null,"cpu_percent":null,"pids":512,"home":"/h","env_file":true,"start":[{{"args":["ps"],"ignore_failure":false}}],"stop":[]{extra}}}"#
+        )
+    }
+
+    #[test]
+    fn a_podman_spec_round_trips_and_refuses_what_it_does_not_know() {
+        let spec: PodmanSpec = serde_json::from_str(&podman_json("")).unwrap();
+        let again: PodmanSpec =
+            serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+
+        assert_eq!(spec, again);
+        assert!(serde_json::from_str::<PodmanSpec>(&podman_json(r#","program":"sh""#)).is_err());
+        let missing = podman_json("").replace(r#""memory":null,"#, "");
+        assert!(serde_json::from_str::<PodmanSpec>(&missing).is_err());
+        let low_port = podman_json("").replace("20001", "80");
+        assert!(serde_json::from_str::<PodmanSpec>(&low_port).is_err());
+    }
+
+    #[test]
+    fn a_podman_cgroup_is_named_after_its_use() {
+        let app: AppName = "web".parse().unwrap();
+        let port = AppPort::try_from(20001).unwrap();
+
+        assert_eq!(PodmanCgroup::Instance(port).name(&app), "web--20001");
+        assert_eq!(PodmanCgroup::Keeper.name(&app), "ctr-web");
+        assert_eq!(PodmanCgroup::Task.name(&app), "build-web");
+        assert_eq!(log_pipe_name(port), "20001.log.fifo");
     }
 }

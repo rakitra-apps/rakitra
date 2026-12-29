@@ -26,12 +26,15 @@ mod app_config;
 mod bridge;
 mod call;
 pub mod config;
+mod connections;
 mod deploys;
 mod dns;
 mod domains;
+mod engines;
 pub mod framing;
 mod join;
 mod logs;
+mod management;
 mod pack;
 mod panel;
 pub mod prompt;
@@ -40,10 +43,12 @@ mod server;
 mod session;
 mod setup;
 mod table;
+mod terminal;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod testing;
 mod transport;
+mod tui;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod unlucky;
@@ -296,6 +301,7 @@ where
         Some(("remote", sub)) => session::remote(context, &options, sub),
         Some(("dns", sub)) => dns::dns(context, &options, sub, &mut io),
         Some(("server", sub)) => server::server(context, &options, sub, &mut io),
+        Some(("terminal", sub)) => terminal::terminal(context, &options, sub, &mut io),
         Some(("join", sub)) => join::join(context, &options, sub, &mut io),
         Some(("project", sub)) => workloads::project(context, &options, sub, &mut io),
         Some(("environment", sub)) => workloads::environment(context, &options, sub, &mut io),
@@ -310,7 +316,14 @@ where
         Some(("acme", sub)) => acme::acme(context, &options, sub, &mut io),
         Some(("panel", sub)) => panel::panel(context, &options, sub, &mut io),
         Some(("setup", sub)) => setup::setup(context, &options, sub, &mut io),
+        Some(("server-management", sub)) => management::server_management(&options, sub),
+        Some((
+            group @ ("container" | "pod" | "image" | "volume" | "network" | "registry" | "stack"
+            | "service" | "secret" | "config"),
+            sub,
+        )) => engines::engines(context, &options, group, sub, &mut io),
         Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
+        Some(("tui", _)) => tui::tui(context, &options, &mut io),
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
         Some(("session", sub)) => account::session(context, &options, sub, &mut io),
         Some(("audit", sub)) => account::audit(context, &options, sub, &mut io),
@@ -367,13 +380,17 @@ fn command() -> Command {
         .subcommands(app_config::commands())
         .subcommands(deploys::commands())
         .subcommand(logs::command())
+        .subcommand(tui::command())
         .subcommand(domains::command())
         .subcommand(dns::command())
         .subcommand(acme::command())
         .subcommand(panel::command())
         .subcommand(server::command())
+        .subcommand(terminal::command())
         .subcommand(join::command())
         .subcommand(setup::command())
+        .subcommand(management::command())
+        .subcommands(engines::commands())
         .subcommand(users::command())
         .subcommand(account::session_command())
         .subcommand(account::audit_command())

@@ -8,6 +8,8 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
 mod command;
+mod compose;
+mod connection;
 mod domain;
 mod env;
 pub mod failpoint;
@@ -21,10 +23,23 @@ mod name;
 mod path;
 mod port;
 mod resource;
+mod runtime;
+mod server_item;
+mod server_management;
 mod text;
 mod webhook;
 
 pub use command::{CommandArg, MAX_COMMAND_ARG_LEN, ParseCommandArgError};
+pub use compose::{
+    MAX_MOUNTS, MAX_SERVICE_ARGS, MAX_SERVICE_VARS, MAX_SERVICES, Mount, MountPath,
+    ParseMountPathError, ParsePlainValueError, ParseServiceNameError, ParseServiceVarNameError,
+    ParseVolumeNameError, PlainValue, Service, ServiceName, ServiceVar, ServiceVarName, Services,
+    ServicesError, VolumeName,
+};
+pub use connection::{
+    ConnectionAddress, ConnectionPort, MAX_CONNECTIONS_PER_APP, ParseConnectionAddressError,
+    ParseConnectionPortError,
+};
 pub use domain::{DomainHost, ParseDomainHostError};
 pub use env::{EnvVarName, ParseEnvVarNameError};
 pub use git::{
@@ -41,10 +56,23 @@ pub use id::{
     ParseIdError, ProjectId, ReleaseId, RequestId, ServerId, SessionId, UserId,
 };
 pub use log::{LogCursor, LogLines, MAX_LOG_CURSOR_LEN, ParseLogCursorError, ParseLogLinesError};
-pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username};
+pub use name::{
+    AppName, ConnectionName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username,
+};
 pub use path::{ParseReleasePathError, ReleasePath};
 pub use port::{AppPort, ParsePortError};
 pub use resource::{CpuQuota, MemorySize, ParseCpuQuotaError, ParseMemorySizeError};
+pub use runtime::{
+    AppRuntime, Capability, Container, ContainerEngine, ContainerOptions, ContainerPort,
+    ImageDigest, ImageRef, MAX_IMAGE_REF_LEN, ParseCapabilityError, ParseContainerEngineError,
+    ParseContainerPortError, ParseImageDigestError, ParseImageRefError, ParsePinnedImageError,
+    PinnedImage,
+};
+pub use server_item::{ParseServerItemError, ServerItem, ServerItemKind, ServerItemName};
+pub use server_management::{
+    DEFAULT_FULL_SECONDS, LEVEL_FILE, MAX_FULL_SECONDS, ManagementLevel, ManagementState,
+    ParseManagementLevelError,
+};
 pub use webhook::{
     MAX_WEBHOOK_DELIVERY_LEN, ParseWebhookDeliveryError, ParseWebhookProviderError,
     WebhookDelivery, WebhookProvider,

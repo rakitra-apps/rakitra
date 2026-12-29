@@ -8,18 +8,23 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use rakitra_core::AppName;
+use rakitra_core::{AppName, LEVEL_FILE};
 use rakitra_ipc::PROTOCOL_VERSION;
 use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
 use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
+use crate::connections;
 use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
-use crate::runner::{RunError, Runner};
-use crate::{build, env_file, fetch, git_auth, logs, openrc, site, unit, users};
+use crate::runner::{DOCKER, PODMAN, RunError, Runner};
+use crate::{
+    build, build_log, containers, env_file, fetch, git_auth, image_build, inventory, logs, manage,
+    openrc, site, subids, unit, usage, users,
+};
 
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,14 +35,24 @@ pub(crate) struct Paths {
     pub(crate) run_specs: PathBuf,
     /// The runlevel `OpenRC` starts instances from at boot.
     pub(crate) runlevel: PathBuf,
+    /// Every runlevel, `/etc/runlevels`.
+    pub(crate) runlevels: PathBuf,
+    /// Where `OpenRC` marks what runs, `/run/openrc`.
+    pub(crate) openrc_state: PathBuf,
     /// The parent of the cgroups `rakitra-run` makes, `/sys/fs/cgroup/rakitra`.
     pub(crate) cgroup: PathBuf,
     /// Where the logs of `OpenRC` apps are written, `/var/log/rakitra`.
     pub(crate) log_dir: PathBuf,
+    /// Where processes are listed, `/proc`.
+    pub(crate) proc: PathBuf,
     /// The file that allows a degraded `rakitra-run`.
     pub(crate) degraded_flag: PathBuf,
     /// The user database, `/etc/passwd`.
     pub(crate) passwd: PathBuf,
+    /// The subordinate user IDs of the users, `/etc/subuid`.
+    pub(crate) subuid: PathBuf,
+    /// The subordinate group IDs of the users, `/etc/subgid`.
+    pub(crate) subgid: PathBuf,
     /// Where systemd units are written, `/etc/systemd/system`.
     pub(crate) units: PathBuf,
     /// Where env files are installed, `/etc/rakitra/env`, root `0700`.
@@ -66,6 +81,20 @@ pub(crate) struct Paths {
     pub(crate) group: PathBuf,
     /// The files of the host hardening (ADR 0024).
     pub(crate) host: HostPaths,
+    /// Where the rules of connections between apps and their state are,
+    /// `/etc/rakitra`.
+    pub(crate) connections: PathBuf,
+    /// The `podman` program, looked for before a container app is set up.
+    pub(crate) podman: PathBuf,
+    /// Where the files of the secrets and configs of containers are written,
+    /// `/run/rakitra/items`, in memory.
+    pub(crate) items: PathBuf,
+    /// The `docker` program, looked for before a Docker app is set up.
+    pub(crate) docker: PathBuf,
+    /// Where the runtime state of container apps lives, made by systemd.
+    pub(crate) container_run: PathBuf,
+    /// The server management level (ADR 0048), [`LEVEL_FILE`].
+    pub(crate) level: PathBuf,
 }
 
 impl Paths {
@@ -75,10 +104,14 @@ impl Paths {
             init_d: PathBuf::from(openrc::INIT_DIR),
             run_specs: PathBuf::from(openrc::SPEC_DIR),
             runlevel: PathBuf::from(openrc::RUNLEVEL_DIR),
+            runlevels: PathBuf::from("/etc/runlevels"),
+            openrc_state: PathBuf::from("/run/openrc"),
             cgroup: PathBuf::from(openrc::CGROUP_DIR),
             log_dir: PathBuf::from(openrc::LOG_DIR),
             degraded_flag: PathBuf::from(openrc::DEGRADED_FLAG),
             passwd: PathBuf::from("/etc/passwd"),
+            subuid: PathBuf::from("/etc/subuid"),
+            subgid: PathBuf::from("/etc/subgid"),
             units: PathBuf::from("/etc/systemd/system"),
             env: PathBuf::from(unit::ENV_DIR),
             env_staging,
@@ -90,6 +123,13 @@ impl Paths {
             sites: PathBuf::from(site::SITES_DIR),
             group: PathBuf::from("/etc/group"),
             host: HostPaths::system(),
+            connections: PathBuf::from("/etc/rakitra"),
+            podman: PathBuf::from(PODMAN),
+            items: PathBuf::from("/run/rakitra/items"),
+            docker: PathBuf::from(DOCKER),
+            container_run: Path::new("/run").join(containers::RUN_DIR),
+            level: PathBuf::from(LEVEL_FILE),
+            proc: PathBuf::from("/proc"),
         }
     }
 }
@@ -106,7 +146,7 @@ pub(crate) struct System<R> {
     pub(crate) rakitrad: Ids,
     /// The helper's own uid: root, except in tests.
     pub(crate) helper_uid: u32,
-    /// Runs `useradd`, `userdel` and `systemctl`.
+    /// Runs `useradd`, `usermod`, `userdel` and `systemctl`.
     pub(crate) runner: R,
     /// Whether a build is running: one at a time on the whole server
     /// (ADR 0012), so a build never takes more than one connection slot.
@@ -115,9 +155,14 @@ pub(crate) struct System<R> {
     /// publish that `rakitrad` gave up on and asked for again never shares
     /// its copy with the retry.
     pub(crate) publishing: AtomicBool,
+    /// Whether subordinate IDs are being handed out: one at a time, so two
+    /// users never get the same range.
+    pub(crate) allocating: AtomicBool,
     /// How many reads of the journal are running: at most
     /// [`logs::MAX_LOG_READS`], so they never take every connection slot.
     pub(crate) log_reads: AtomicUsize,
+    /// The open terminals, shared with what ends them when idle.
+    pub(crate) terminals: Arc<manage::Terminals>,
 }
 
 /// Why a request was not carried out, with the detail for the helper's log.
@@ -173,49 +218,329 @@ impl<R: Runner> System<R> {
     /// Answers an allowlisted request, carrying it out if it changes the
     /// system.
     pub(crate) async fn answer(&self, request: &HelperRequest) -> HelperResponse {
-        let outcome = match request {
-            HelperRequest::Ping => return HelperResponse::Pong,
-            HelperRequest::Version => {
-                return HelperResponse::Version {
-                    version: env!("CARGO_PKG_VERSION").to_owned(),
-                    protocol: PROTOCOL_VERSION,
-                };
-            }
-            HelperRequest::CreateAppUser { app } => match users::create(self, app).await {
+        match request {
+            HelperRequest::Ping => HelperResponse::Pong,
+            HelperRequest::Version => HelperResponse::Version {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                protocol: PROTOCOL_VERSION,
+            },
+            HelperRequest::CreateAppUser { .. }
+            | HelperRequest::DeleteAppUser { .. }
+            | HelperRequest::AllocateSubIds { .. }
+            | HelperRequest::WriteContainerUnit { .. }
+            | HelperRequest::WriteUnit { .. }
+            | HelperRequest::RemoveUnit { .. }
+            | HelperRequest::Service { .. }
+            | HelperRequest::InstallEnvFile { .. }
+            | HelperRequest::RemoveAppData { .. }
+            | HelperRequest::ApplyConnections { .. }
+            | HelperRequest::ReadLogs { .. }
+            | HelperRequest::AppUsage { .. } => self.answer_apps(request).await,
+            HelperRequest::PullImage { .. }
+            | HelperRequest::BuildImage { .. }
+            | HelperRequest::RemoveImages { .. }
+            | HelperRequest::RunBuild { .. }
+            | HelperRequest::FetchGit { .. }
+            | HelperRequest::PublishSite { .. }
+            | HelperRequest::RemoveSite { .. }
+            | HelperRequest::PruneSites { .. }
+            | HelperRequest::ReadBuildLog { .. } => self.answer_releases(request).await,
+            HelperRequest::ServerManagement
+            | HelperRequest::LowerServerManagement { .. }
+            | HelperRequest::Inventory { .. }
+            | HelperRequest::HostUsage
+            | HelperRequest::ApplyFirewall { .. }
+            | HelperRequest::ConfirmFirewall
+            | HelperRequest::Harden { .. }
+            | HelperRequest::ListServices { .. }
+            | HelperRequest::ControlService { .. }
+            | HelperRequest::ServiceLogs { .. } => self.answer_host(request).await,
+            HelperRequest::ContainerAction { .. }
+            | HelperRequest::CreateContainer { .. }
+            | HelperRequest::WriteContainerItem { .. }
+            | HelperRequest::ContainerItems { .. }
+            | HelperRequest::CreatePod { .. }
+            | HelperRequest::OpenTerminal { .. }
+            | HelperRequest::ReadTerminal { .. }
+            | HelperRequest::WriteTerminal { .. }
+            | HelperRequest::CloseTerminal { .. }
+            | HelperRequest::InspectContainer { .. }
+            | HelperRequest::ContainerUsage { .. }
+            | HelperRequest::ContainerLogs { .. } => self.answer_containers(request).await,
+            HelperRequest::PullServerImage { .. }
+            | HelperRequest::TagServerImage { .. }
+            | HelperRequest::PushServerImage { .. }
+            | HelperRequest::RemoveServerImage { .. }
+            | HelperRequest::CreateVolume { .. }
+            | HelperRequest::RemoveVolume { .. }
+            | HelperRequest::PruneVolumes { .. }
+            | HelperRequest::CreateNetwork { .. }
+            | HelperRequest::RemoveNetwork { .. }
+            | HelperRequest::PruneNetworks { .. }
+            | HelperRequest::PruneServerImages { .. }
+            | HelperRequest::BuildServerImage { .. }
+            | HelperRequest::RegistryLogin { .. }
+            | HelperRequest::RegistryLogout { .. }
+            | HelperRequest::Registries => self.answer_resources(request).await,
+        }
+    }
+
+    /// Answers a request about an app's user, unit or data.
+    async fn answer_apps(&self, request: &HelperRequest) -> HelperResponse {
+        match request {
+            HelperRequest::CreateAppUser { app } => done(match users::create(self, app).await {
                 Ok(user) => app_dirs::prepare(self, app, user).await,
                 Err(failure) => Err(failure),
-            },
-            HelperRequest::DeleteAppUser { app } => users::delete(self, app).await,
-            HelperRequest::WriteUnit { spec } => self.init.write(self, spec).await,
-            HelperRequest::RemoveUnit { app, port } => self.init.remove(self, app, *port).await,
-            HelperRequest::Service { app, port, action } => {
-                self.init.service(self, app, *port, *action).await
+            }),
+            HelperRequest::DeleteAppUser { app } => done(users::delete(self, app).await),
+            HelperRequest::AllocateSubIds { app } => done(subids::allocate(self, app).await),
+            HelperRequest::WriteContainerUnit { spec } => {
+                done(containers::write_unit(self, spec).await)
             }
-            HelperRequest::InstallEnvFile { app } => env_file::install(self, app).await,
-            HelperRequest::RemoveAppData { app } => env_file::remove_app_data(self, app).await,
-            HelperRequest::RunBuild { spec } => build::run(self, spec).await,
-            HelperRequest::FetchGit { spec } => fetch::run(self, spec).await,
+            HelperRequest::WriteUnit { spec } => done(self.init.write(self, spec).await),
+            HelperRequest::RemoveUnit { app, port } => {
+                done(self.init.remove(self, app, *port).await)
+            }
+            HelperRequest::Service { app, port, action } => {
+                done({ self.init.service(self, app, *port, *action).await })
+            }
+            HelperRequest::InstallEnvFile { app } => done(env_file::install(self, app).await),
+            HelperRequest::RemoveAppData { app } => {
+                done(match build_log::remove(self, app).await {
+                    Ok(()) => env_file::remove_app_data(self, app).await,
+                    Err(failure) => Err(failure),
+                })
+            }
+            HelperRequest::ApplyConnections { network } => {
+                done(connections::apply(self, network).await)
+            }
+            HelperRequest::ReadLogs { app, after, max } => {
+                answered(logs::read(self, app, after.as_ref(), *max).await)
+            }
+            HelperRequest::AppUsage { app } => answered(usage::app(self, app).await),
+            _ => unrouted(),
+        }
+    }
+
+    /// Answers a request that fetches, builds or publishes what an app runs.
+    async fn answer_releases(&self, request: &HelperRequest) -> HelperResponse {
+        match request {
+            HelperRequest::PullImage {
+                app,
+                engine,
+                image,
+                memory,
+            } => answered(
+                containers::pull(self, app, *engine, image, *memory)
+                    .await
+                    .map(|digest| HelperResponse::Image { digest }),
+            ),
+            HelperRequest::BuildImage {
+                app,
+                engine,
+                deployment,
+                build,
+            } => answered(
+                image_build::run(self, app, *engine, *deployment, build)
+                    .await
+                    .map(|digest| HelperResponse::Image { digest }),
+            ),
+            HelperRequest::RemoveImages { app, engine, keep } => {
+                done({ containers::remove_images(self, app, *engine, keep.as_slice()).await })
+            }
+            HelperRequest::RunBuild { spec } => done(build::run(self, spec).await),
+            HelperRequest::FetchGit { spec } => done(fetch::run(self, spec).await),
             HelperRequest::PublishSite {
                 app,
                 deployment,
                 release,
                 dir,
-            } => site::publish(self, app, deployment, release, dir.as_ref()).await,
-            HelperRequest::RemoveSite { release } => site::remove(self, release).await,
-            HelperRequest::PruneSites { keep } => site::prune(self, keep).await,
-            HelperRequest::ApplyFirewall { ssh_port } => {
-                hardening::apply_firewall(self, *ssh_port).await
-            }
-            HelperRequest::ConfirmFirewall => hardening::confirm_firewall(self).await,
-            HelperRequest::Harden { step } => hardening::harden(self, *step).await,
-            HelperRequest::ReadLogs { app, after, max } => {
-                return logs::read(self, app, after.as_ref(), *max)
-                    .await
-                    .unwrap_or_else(|failure| failed(&failure));
-            }
-        };
-        outcome.map_or_else(|failure| failed(&failure), |()| HelperResponse::Done)
+            } => done(site::publish(self, app, deployment, release, dir.as_ref()).await),
+            HelperRequest::RemoveSite { release } => done(site::remove(self, release).await),
+            HelperRequest::PruneSites { keep } => done(site::prune(self, keep).await),
+            HelperRequest::ReadBuildLog {
+                app,
+                deployment,
+                offset,
+            } => answered(build_log::read(self, app, *deployment, *offset).await),
+            _ => unrouted(),
+        }
     }
+
+    /// Answers a request about the server itself and its services.
+    async fn answer_host(&self, request: &HelperRequest) -> HelperResponse {
+        match request {
+            HelperRequest::ServerManagement => inventory::level(self).await,
+            HelperRequest::LowerServerManagement { level } => {
+                answered(inventory::lower(self, *level).await)
+            }
+            HelperRequest::Inventory {
+                source,
+                kind,
+                offset,
+            } => answered(inventory::list(self, source, *kind, *offset).await),
+            HelperRequest::HostUsage => answered(usage::host(self).await),
+            HelperRequest::ApplyFirewall { ssh_port } => {
+                done({ hardening::apply_firewall(self, *ssh_port).await })
+            }
+            HelperRequest::ConfirmFirewall => done(hardening::confirm_firewall(self).await),
+            HelperRequest::Harden { step } => done(hardening::harden(self, *step).await),
+            HelperRequest::ListServices { offset, ceiling } => {
+                answered(manage::list_services(self, *offset, *ceiling).await)
+            }
+            HelperRequest::ControlService {
+                name,
+                action,
+                ceiling,
+            } => done(manage::control_service(self, name, *action, *ceiling).await),
+            HelperRequest::ServiceLogs {
+                name,
+                lines,
+                ceiling,
+            } => answered(manage::service_logs(self, name, *lines, *ceiling).await),
+            _ => unrouted(),
+        }
+    }
+
+    /// Answers a request about the server's containers and pods.
+    async fn answer_containers(&self, request: &HelperRequest) -> HelperResponse {
+        match request {
+            HelperRequest::ContainerAction {
+                engine,
+                target,
+                name,
+                action,
+                ceiling,
+            } => done(manage::act(self, *engine, *target, name, *action, *ceiling).await),
+            HelperRequest::CreateContainer {
+                engine,
+                spec,
+                ceiling,
+            } => answered(manage::create_container(self, *engine, spec, *ceiling).await),
+            HelperRequest::WriteContainerItem {
+                engine,
+                container,
+                item,
+                data,
+            } => done(manage::write_item(self, *engine, container, item, data).await),
+            HelperRequest::ContainerItems {
+                engine,
+                container,
+                items,
+            } => answered(manage::items_present(self, *engine, container, items).await),
+            HelperRequest::CreatePod { spec, ceiling } => {
+                answered(manage::create_pod(self, spec, *ceiling).await)
+            }
+            HelperRequest::OpenTerminal {
+                engine,
+                name,
+                size,
+                ceiling,
+            } => answered(manage::open_terminal(self, *engine, name, *size, *ceiling).await),
+            HelperRequest::ReadTerminal { session } => {
+                answered(manage::read_terminal(self, *session).await)
+            }
+            HelperRequest::WriteTerminal {
+                session,
+                data,
+                size,
+            } => done(manage::write_terminal(self, *session, data, *size).await),
+            HelperRequest::CloseTerminal { session } => {
+                manage::close_terminal(self, *session).await;
+                HelperResponse::Done
+            }
+            HelperRequest::InspectContainer { engine, name } => {
+                answered(manage::inspect(self, *engine, name).await)
+            }
+            HelperRequest::ContainerUsage { engine, name } => {
+                answered(manage::usage(self, *engine, name).await)
+            }
+            HelperRequest::ContainerLogs {
+                engine,
+                name,
+                lines,
+            } => answered(manage::logs(self, *engine, name, *lines).await),
+            _ => unrouted(),
+        }
+    }
+
+    /// Answers a request about images, volumes, networks and registries.
+    async fn answer_resources(&self, request: &HelperRequest) -> HelperResponse {
+        match request {
+            HelperRequest::PullServerImage { engine, image } => {
+                answered(manage::pull_image(self, *engine, image).await)
+            }
+            HelperRequest::TagServerImage {
+                engine,
+                source,
+                target,
+            } => answered(manage::tag_image(self, *engine, source, target).await),
+            HelperRequest::PushServerImage { engine, image } => {
+                answered(manage::push_image(self, *engine, image).await)
+            }
+            HelperRequest::RemoveServerImage { engine, image } => {
+                answered(manage::remove_image(self, *engine, image).await)
+            }
+            HelperRequest::CreateVolume { engine, name } => {
+                answered(manage::create_volume(self, *engine, name).await)
+            }
+            HelperRequest::RemoveVolume { engine, name } => {
+                answered(manage::remove_volume(self, *engine, name).await)
+            }
+            HelperRequest::PruneVolumes { engine } => {
+                answered(manage::prune_volumes(self, *engine).await)
+            }
+            HelperRequest::CreateNetwork {
+                engine,
+                name,
+                internal,
+            } => answered(manage::create_network(self, *engine, name, *internal).await),
+            HelperRequest::RemoveNetwork { engine, name } => {
+                answered(manage::remove_network(self, *engine, name).await)
+            }
+            HelperRequest::PruneNetworks { engine } => {
+                answered(manage::prune_networks(self, *engine).await)
+            }
+            HelperRequest::PruneServerImages { engine } => {
+                answered(manage::prune_images(self, *engine).await)
+            }
+            HelperRequest::BuildServerImage {
+                engine,
+                url,
+                branch,
+                tag,
+            } => answered(manage::build_image(self, *engine, url, branch.as_ref(), tag).await),
+            HelperRequest::RegistryLogin {
+                registry,
+                username,
+                password,
+            } => answered(manage::registry_login(self, registry, username, password).await),
+            HelperRequest::RegistryLogout { registry } => {
+                answered(manage::registry_logout(self, registry).await)
+            }
+            HelperRequest::Registries => answered(manage::registries(self).await),
+            _ => unrouted(),
+        }
+    }
+}
+
+/// The answer of a request that changes something and returns nothing.
+fn done(outcome: Result<(), Failure>) -> HelperResponse {
+    answered(outcome.map(|()| HelperResponse::Done))
+}
+
+/// The answer of a request, carried out or not.
+fn answered(outcome: Result<HelperResponse, Failure>) -> HelperResponse {
+    outcome.unwrap_or_else(|failure| failed(&failure))
+}
+
+/// [`System::answer`] sends each request to the function that handles it, so
+/// this answer is never given.
+fn unrouted() -> HelperResponse {
+    failed(&Failure::new(
+        HelperFailure::CommandFailed,
+        "the request has no handler",
+    ))
 }
 
 /// The answer to a request that was not carried out.
@@ -346,6 +671,10 @@ impl<R> System<R> {
             let credentials = git_auth::remove_left(&git_auth, uid);
             remove_temporaries(&units, "rakitra-")?;
             remove_temporaries(&env, "")?;
+            let copies = env.join(env_file::DOCKER_DIR);
+            if copies.is_dir() {
+                remove_temporaries(&copies, "")?;
+            }
             credentials
         })
         .await
@@ -395,6 +724,36 @@ pub(crate) mod tests {
         }
     }
 
+    /// Asks `request` once for each command it runs, with that command failing,
+    /// and tells after which of those failures the answer was still not a
+    /// refusal.
+    pub(crate) async fn tolerated(
+        prepare: impl Fn() -> Fixture,
+        request: impl Fn() -> HelperRequest,
+    ) -> Vec<String> {
+        let mut tolerated = Vec::new();
+        for after in 0..60 {
+            let fixture = prepare();
+            fixture.system.runner.fail_nth(after, Some(1));
+            let answer = fixture.ask(request()).await;
+            let lines = fixture.system.runner.lines();
+            let Some(failed) = lines.get(after) else {
+                assert!(after > 0, "nothing ran: {answer:?}");
+                return tolerated;
+            };
+            if !matches!(answer, HelperResponse::Failed { .. }) {
+                let words: Vec<&str> = failed
+                    .split_whitespace()
+                    .skip(1)
+                    .filter(|word| !word.starts_with('-'))
+                    .take(2)
+                    .collect();
+                tolerated.push(words.join(" "));
+            }
+        }
+        panic!("the request never stops running commands");
+    }
+
     /// A helper whose places are in a temporary directory and whose system
     /// programs are faked.
     pub(crate) struct Fixture {
@@ -410,10 +769,14 @@ pub(crate) mod tests {
                 init_d: root.join("init.d"),
                 run_specs: root.join("etc-rakitra/run"),
                 runlevel: root.join("runlevels-default"),
+                runlevels: root.join("runlevels"),
+                openrc_state: root.join("openrc-state"),
                 cgroup: root.join("cgroup/rakitra"),
                 log_dir: root.join("var-log-rakitra"),
                 degraded_flag: root.join("etc-rakitra/run.allow-degraded"),
                 passwd: root.join("passwd"),
+                subuid: root.join("subuid"),
+                subgid: root.join("subgid"),
                 units: root.join("units"),
                 env: root.join("etc-rakitra-env"),
                 env_staging: root.join("staging"),
@@ -424,6 +787,13 @@ pub(crate) mod tests {
                 git_auth: root.join("run-helper/git"),
                 sites: root.join("sites"),
                 group: root.join("group"),
+                connections: root.join("etc-rakitra"),
+                podman: root.join("podman"),
+                items: root.join("run-items"),
+                docker: root.join("docker"),
+                proc: root.join("proc"),
+                container_run: root.join("run-containers"),
+                level: root.join("etc/server-management"),
                 host: HostPaths {
                     firewall: root.join("etc-rakitra/firewall.nft"),
                     sysctl: root.join("sysctl.d/90-rakitra.conf"),
@@ -462,7 +832,9 @@ pub(crate) mod tests {
                 runner: FakeRunner::default(),
                 building: AtomicBool::new(false),
                 publishing: AtomicBool::new(false),
+                allocating: AtomicBool::new(false),
                 log_reads: AtomicUsize::new(0),
+                terminals: Arc::default(),
             };
             Self { dir, system }
         }
@@ -551,10 +923,14 @@ pub(crate) mod tests {
                 init_d: PathBuf::from("/etc/init.d"),
                 run_specs: PathBuf::from("/etc/rakitra/run"),
                 runlevel: PathBuf::from("/etc/runlevels/default"),
+                runlevels: PathBuf::from("/etc/runlevels"),
+                openrc_state: PathBuf::from("/run/openrc"),
                 cgroup: PathBuf::from("/sys/fs/cgroup/rakitra"),
                 log_dir: PathBuf::from("/var/log/rakitra"),
                 degraded_flag: PathBuf::from("/etc/rakitra/run.allow-degraded"),
                 passwd: PathBuf::from("/etc/passwd"),
+                subuid: PathBuf::from("/etc/subuid"),
+                subgid: PathBuf::from("/etc/subgid"),
                 units: PathBuf::from("/etc/systemd/system"),
                 env: PathBuf::from("/etc/rakitra/env"),
                 env_staging: PathBuf::from("/var/lib/rakitra/env-staging"),
@@ -565,7 +941,14 @@ pub(crate) mod tests {
                 git_auth: PathBuf::from("/run/rakitra-helper/git"),
                 sites: PathBuf::from("/srv/rakitra/sites"),
                 group: PathBuf::from("/etc/group"),
+                items: PathBuf::from("/run/rakitra/items"),
+                podman: PathBuf::from("/usr/bin/podman"),
+                docker: PathBuf::from("/usr/bin/docker"),
+                proc: PathBuf::from("/proc"),
+                container_run: PathBuf::from("/run/rakitra-containers"),
+                level: PathBuf::from("/etc/rakitra/server-management"),
                 host: HostPaths::system(),
+                connections: PathBuf::from("/etc/rakitra"),
             }
         );
     }
@@ -726,11 +1109,17 @@ pub(crate) mod tests {
         for name in [".web.env.2.tmp", "web.env"] {
             std::fs::write(env.join(name), "").unwrap();
         }
+        let copies = env.join(env_file::DOCKER_DIR);
+        std::fs::create_dir(&copies).unwrap();
+        for name in [".web.env.3.tmp", "web.env"] {
+            std::fs::write(copies.join(name), "").unwrap();
+        }
 
         fixture.system.tidy().await.unwrap();
 
         assert_eq!(names(units), [".other.tmp", "rakitra-web--20001.service"]);
-        assert_eq!(names(env), ["web.env"]);
+        assert_eq!(names(env), [env_file::DOCKER_DIR, "web.env"]);
+        assert_eq!(names(&copies), ["web.env"]);
     }
 
     #[tokio::test]

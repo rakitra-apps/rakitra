@@ -72,7 +72,7 @@ Marker files are read only if they are regular files (symlinks are rejected, not
 
 Builds run as `rk-<app>` through the helper request `run_build`:
 
-- Each step is a temporary unit `rakitra-build-<app>` (`systemd-run --wait`) with the same sandbox as the app unit, `MemoryMax=1G`, a `CPUQuota` equal to the server's core count, and what is left of 30 minutes for the whole build.
+- Each step is a temporary unit `rakitra--build-<app>` (`systemd-run --wait`) with the same sandbox as the app unit, `MemoryMax=1G`, a `CPUQuota` equal to the server's core count, and what is left of 30 minutes for the whole build.
 - Only one build runs at a time on a server. The helper stops any leftover build unit and removes the previous `work/`, then the first step copies the source there as the app user, so root never copies source contents.
 - Deleting an app also deletes its build directory, and is refused while a build is running.
 - A build can write only to its cache directory and its private `/tmp`. The network stays open for `npm ci` and `go mod download`.
@@ -86,9 +86,13 @@ A static site needs no process at all. The files are served directly by `rakitra
 
 ## Containers (optional)
 
-- **Rootless Podman** is recommended: no daemon and no root socket.
-- **Docker** is supported through its API (the `bollard` crate, compatible with the Podman API). Because access to the Docker socket is equivalent to root, `rakitrad` is **not** added to the `docker` group. Access goes through the helper with a filtered API (only the endpoints that are needed).
-- Supported: Dockerfile, images from a registry and Docker Compose.
+Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md), [work plan](roadmap/fase-2.md)). A container app runs on the main server or on a worker.
+
+- **Rootless Podman** is recommended: no daemon and no root socket. Every instance is a systemd unit of its own that runs as the app's user, with ports published on `127.0.0.1` only. Networking uses `slirp4netns` where it exists and `pasta` otherwise. The server needs the packages `podman`, `uidmap`, `slirp4netns` and `catatonit`. On Alpine there is no unit: an OpenRC script runs `rakitra-run --podman`, Podman restarts the container itself, and the network is `pasta` ([amendment 1.7c](adr/0045-container-runtime.md#amendment-17c)).
+- **Docker** is supported through the `docker` command, which the helper runs with fixed arguments from a typed spec. Because access to the Docker socket is equivalent to root, `rakitrad` is **not** added to the `docker` group. A Docker instance is a systemd unit too, and its container runs as the user IDs of `rk-<app>` with no capabilities, a read-only root and a network of its app ([ADR 0047](adr/0047-docker.md)). Rakitra neither installs nor configures Docker. While the Docker daemon does not answer, the connection rules of Docker apps are kept as last made, so that changes for other apps still apply.
+- Supported: images from a registry, Dockerfile and a safe subset of Docker Compose (`image`, `build`, `command`, `environment`, named volumes, `depends_on`, one public port; other keys are refused). Images are always built with rootless Podman, also on a server that runs apps with Docker.
+- A container app without an image is built from its Dockerfile as `rk-<app>`, with 1 GiB of memory, 30 minutes and at most 5 GiB of container storage ([amendment 1.4](adr/0045-container-runtime.md#amendment-14)).
+- A Compose app runs all its services in one pod that systemd runs as one unit. Services reach each other by name over the pod's loopback, named volumes are kept until the app is deleted, and an app with a volume is stopped before its next version starts ([ADR 0046](adr/0046-compose.md)).
 
 ## Hybrid
 
@@ -106,7 +110,7 @@ Every step must be safe if interrupted (crash or power loss). When `rakitrad` st
 
 Since step 3.3 ([ADR 0011](adr/0011-deployments-and-releases.md)), a deploy engine in `rakitrad` runs deployments, one per app, in queue order. A deployment from source (upload or Git) starts with a build stage ([amendment 3.4c](adr/0012-builds-and-toolchains.md#amendment-34c)):
 
-0. Detect the project type in `sources/<deployment-id>`, make sure its toolchain is installed (download it if not), then ask the helper to run the build. The result, `/var/cache/rakitra-build/<app>/work`, is copied to a new `releases/<id>` (at most 2 GiB and 200,000 entries), and the release and its start command are recorded in the database. The source is deleted after this stage, whether it succeeded or not. A failed step here means `build_failed`, unless the helper could not run the request (`helper_failed`). Build logs are in the journal of unit `rakitra-build-<app>`.
+0. Detect the project type in `sources/<deployment-id>`, make sure its toolchain is installed (download it if not), then ask the helper to run the build. The result, `/var/cache/rakitra-build/<app>/work`, is copied to a new `releases/<id>` (at most 2 GiB and 200,000 entries), and the release and its start command are recorded in the database. The source is deleted after this stage, whether it succeeded or not. A failed step here means `build_failed`, unless the helper could not run the request (`helper_failed`). What the build prints is kept in `/var/cache/rakitra-build/.logs/<app>/<deployment>.log`, readable by root and through `GET /v1/deployments/{id}/build-log` ([ADR 0055](adr/0055-panel-observability-api.md)).
 1. Prepare the `rk-<app>` user, install the env file with the app's current variables (also for rollbacks; [ADR 0015](adr/0015-env-file-and-app-logs.md#env-file)), and open a `next` instance on the lowest free port. An env var that cannot be opened means `start_failed`.
 2. Write and start its unit through the helper. A leftover unit of the same app on that port is removed first. The instance must be `active` according to `systemctl show`, then stay `active` without a restart for 3 seconds, all within 30 seconds, and pass a health check: a TCP connection to its port, or `GET <path>` answered with 2xx or 3xx if the release has `[healthcheck] path`. Each attempt takes at most 5 seconds. A `Type=simple` service is already `active` as soon as its process is created, even if it crashes right away. `failed`, `inactive`, a unit that cannot be loaded, repeated restarts or a timeout mean `start_failed`.
 3. One database transaction moves the app: the `next` instance becomes `live`, the old instance row is deleted and the deployment enters the `switching` state.
@@ -138,10 +142,10 @@ Units and directories of apps that the database does not know are never touched,
 
 | Component | RAM (target) | Binary size |
 |---|---|---|
-| `rakitrad` | ≤ 30 MB | ≤ 15 MB |
+| `rakitrad` | ≤ 30 MB | ≤ 20 MB |
 | `rakitra-proxy` | ≤ 15 MB | ≤ 6 MB |
-| `rakitra-helper` | ≤ 3 MB | ≤ 2 MB |
-| `rakitra` (CLI; RAM figure is for `rakitra bridge`) | ≤ 4 MB | ≤ 8 MB |
+| `rakitra-helper` | ≤ 3 MB | ≤ 2.5 MB |
+| `rakitra` (CLI; RAM figure is for `rakitra bridge`) | ≤ 4 MB | ≤ 10 MB |
 | **Total Rakitra** (without the bridge) | **≤ about 50 MB** | |
 
 `rakitra bridge` runs only while a remote CLI session is open (one process per connection), so it is not part of the fixed total. On a 512 MB VPS, about 400 MB or more stays available to applications. These numbers are measured in CI and are a gate ([dev/testing](dev/testing.md#test-layers)): a pull request that exceeds a budget fails.

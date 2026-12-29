@@ -37,10 +37,16 @@ fn schema() -> Schema {
          INSERT INTO environments VALUES
              ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e01', 'e', 0);
          INSERT INTO servers VALUES ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 's', 'main', 0);
-         INSERT INTO apps VALUES ('{APP}', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02',
-             '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 'web', NULL, NULL, 0);
-         INSERT INTO apps VALUES ('{OTHER_APP}', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02',
-             '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 'api', NULL, NULL, 0);"
+         INSERT INTO apps
+             (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at,
+              runtime, image, container_port)
+             VALUES ('{APP}', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02',
+             '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 'web', NULL, NULL, 0, 'native', NULL, NULL);
+         INSERT INTO apps
+             (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at,
+              runtime, image, container_port)
+             VALUES ('{OTHER_APP}', '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e02',
+             '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e03', 'api', NULL, NULL, 0, 'native', NULL, NULL);"
     ))
     .unwrap();
     Schema { _dir: dir, conn }
@@ -463,6 +469,7 @@ async fn fixture() -> Fixture {
         name: "web".parse().unwrap(),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     let app = db.create_app(&actor, &new).await.unwrap();
     Fixture { parent, db, app }
@@ -923,6 +930,7 @@ async fn the_limit_is_per_app() {
                 name: "api".parse().unwrap(),
                 memory: None,
                 cpu: None,
+                runtime: rakitra_core::AppRuntime::Native,
             },
         )
         .await
@@ -1534,4 +1542,47 @@ fn errors_name_the_problem_never_the_value() {
         source,
         "the sealed value does not match its app and name, or was changed"
     );
+}
+
+#[tokio::test]
+async fn a_missing_table_fails_every_use_of_env_vars() {
+    for sql in ["DROP TABLE env_vars", "DROP TABLE audit_log"] {
+        let f = fixture().await;
+        let keyring = std::sync::Arc::new(ring(&[1]));
+        let (actor, app, token) = (owner(), f.app.id, name("TOKEN"));
+        f.db.set_env_var(&actor, &keyring, app, &token, &secret("v"))
+            .await
+            .unwrap();
+        f.db.write(move |conn| Ok(conn.execute_batch(sql)?))
+            .await
+            .unwrap();
+
+        let set =
+            f.db.set_env_var(&actor, &keyring, app, &name("OTHER"), &secret("v"))
+                .await;
+        let deleted = f.db.delete_env_var(&actor, app, &token).await;
+        let revealed = f.db.reveal_env_var(&actor, &keyring, app, &token).await;
+        assert!(
+            set.is_err() && deleted.is_err() && revealed.is_err(),
+            "{sql}"
+        );
+
+        let kept = f.db.env_values(&keyring, app).await;
+        if sql == "DROP TABLE audit_log" {
+            // Nothing is changed without its audit event.
+            assert_eq!(kept.unwrap().len(), 1);
+            continue;
+        }
+        assert!(kept.is_err());
+        assert!(f.db.env_var(&keyring, app, &token).await.is_err());
+        assert!(f.db.env_vars(app).await.is_err());
+        assert!(
+            f.db.server_env_values(&keyring, f.app.server_id)
+                .await
+                .is_err()
+        );
+        assert!(f.db.env_key_counts().await.is_err());
+        assert!(f.db.env_keys_that_fail(&keyring).await.is_err());
+        assert!(f.db.rekey_env(&keyring).await.is_err());
+    }
 }

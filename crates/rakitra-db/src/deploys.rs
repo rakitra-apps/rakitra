@@ -13,7 +13,8 @@
 //! are not.
 
 use rakitra_core::{
-    AppId, AppPort, CommandArg, DeploymentId, HealthPath, ReleaseId, ReleasePath, ServerId,
+    AppId, AppPort, CommandArg, DeploymentId, HealthPath, ImageRef, PinnedImage, ReleaseId,
+    ReleasePath, ServerId, Services,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -54,6 +55,19 @@ pub struct StartCommand {
     pub args: Vec<CommandArg>,
 }
 
+/// What a release is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReleaseRun {
+    /// Files on disk and the command that starts them; a static site has
+    /// its `index.html` here.
+    Program(StartCommand),
+    /// A container image by digest (ADR 0045), so that a rollback runs
+    /// exactly what ran before.
+    Image(PinnedImage),
+    /// The services of a Compose app (ADR 0046), every image by digest.
+    Services(Services<PinnedImage>),
+}
+
 /// A deleted app that still has something on the server it ran on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -73,7 +87,7 @@ pub struct Release {
     /// The app it belongs to.
     pub app_id: AppId,
     /// What it runs.
-    pub start: StartCommand,
+    pub run: ReleaseRun,
     /// When it was added, in Unix milliseconds.
     pub created_at_unix_ms: i64,
     /// When it last went live, if it ever did.
@@ -89,6 +103,8 @@ pub enum DeploymentKind {
     Upload,
     /// A Git checkout is built (step 3.5).
     Git,
+    /// A container image is pulled from its registry (ADR 0045).
+    Image,
 }
 
 /// Where a deployment is (ADR 0011).
@@ -133,6 +149,8 @@ pub struct Deployment {
     pub release_id: Option<ReleaseId>,
     /// How it gets its release.
     pub kind: DeploymentKind,
+    /// The image it asked for, for an image deployment only.
+    pub image: Option<ImageRef>,
     /// Where it is.
     pub state: DeploymentState,
     /// Why it failed, when it did.
@@ -220,6 +238,7 @@ impl DeploymentKind {
             Self::Rollback => "rollback",
             Self::Upload => "upload",
             Self::Git => "git",
+            Self::Image => "image",
         }
     }
 }
@@ -272,6 +291,7 @@ type DeploymentRow = (
     String,
     i64,
     Option<i64>,
+    Option<String>,
 );
 
 type InstanceRow = (i64, String, String, String, i64);
@@ -326,6 +346,18 @@ fn corrupt(what: &'static str) -> DbError {
 /// Reads a release with its arguments.
 fn release(conn: &Connection, row: ReleaseRow) -> Result<Release, DbError> {
     let (id, app_id, kind, program, created, live) = row;
+    let image = one(conn, sql::IMAGE_RELEASE, [&id], |(image,): (String,)| {
+        parse::<PinnedImage>(&image, "release image")
+    })?;
+    let services = one(
+        conn,
+        sql::COMPOSE_RELEASE,
+        [&id],
+        |(services,): (String,)| {
+            serde_json::from_str::<Services<PinnedImage>>(&services)
+                .map_err(|_| corrupt("release services"))
+        },
+    )?;
     let path: ReleasePath = parse(&program, "release program")?;
     let program = match kind.as_str() {
         "release" => StartProgram::Release(path),
@@ -348,18 +380,24 @@ fn release(conn: &Connection, row: ReleaseRow) -> Result<Release, DbError> {
     Ok(Release {
         id: parse(&id, "release id")?,
         app_id: parse(&app_id, "release app id")?,
-        start: StartCommand { program, args },
+        run: match (image, services) {
+            (None, None) => ReleaseRun::Program(StartCommand { program, args }),
+            (Some(image), None) => ReleaseRun::Image(image),
+            (None, Some(services)) => ReleaseRun::Services(services),
+            (Some(_), Some(_)) => return Err(corrupt("release kind")),
+        },
         created_at_unix_ms: created,
         live_at_unix_ms: live,
     })
 }
 
 pub(crate) fn deployment(row: DeploymentRow) -> Result<Deployment, DbError> {
-    let (id, app_id, release_id, kind, state, failure, actor, created, finished) = row;
+    let (id, app_id, release_id, kind, state, failure, actor, created, finished, image) = row;
     let kind = match kind.as_str() {
         "rollback" => DeploymentKind::Rollback,
         "upload" => DeploymentKind::Upload,
         "git" => DeploymentKind::Git,
+        "image" => DeploymentKind::Image,
         _ => return Err(corrupt("deployment kind")),
     };
     let state = match state.as_str() {
@@ -386,6 +424,9 @@ pub(crate) fn deployment(row: DeploymentRow) -> Result<Deployment, DbError> {
             .map(|id| parse(&id, "deployment release id"))
             .transpose()?,
         kind,
+        image: image
+            .map(|image| parse(&image, "deployment image"))
+            .transpose()?,
         state,
         failure,
         actor,
@@ -402,7 +443,9 @@ fn instance_port(port: i64) -> Result<AppPort, DbError> {
         .ok_or(corrupt("instance port"))
 }
 
-fn instance((port, app_id, release_id, role, created): InstanceRow) -> Result<Instance, DbError> {
+pub(crate) fn instance(
+    (port, app_id, release_id, role, created): InstanceRow,
+) -> Result<Instance, DbError> {
     let port = instance_port(port)?;
     let role = match role.as_str() {
         "live" => InstanceRole::Live,
@@ -506,11 +549,15 @@ fn insert_release(
     Ok(Release {
         id,
         app_id,
-        start,
+        run: ReleaseRun::Program(start),
         created_at_unix_ms: now,
         live_at_unix_ms: None,
     })
 }
+
+/// The program an image release has in `releases`, which needs one: there
+/// is no such file, and `image_releases` says what really runs.
+const IMAGE_PROGRAM: &str = "image";
 
 /// Removes the releases of an app that retention lets go, and names them.
 fn prune_releases(conn: &Connection, app_id: AppId) -> Result<Vec<ReleaseId>, DbError> {
@@ -692,7 +739,26 @@ impl Database {
         kind: DeploymentKind,
         release_id: Option<ReleaseId>,
     ) -> Result<Deployment, DbError> {
-        self.queue(actor, app_id, kind, release_id, false).await
+        self.queue(actor, app_id, kind, release_id, None, false)
+            .await
+    }
+
+    /// Asks for a deployment of a container app from its registry: of
+    /// `image`, which the app keeps from now on, or of the image it has.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown app, [`DbError::Invalid`] for an
+    /// app that is not a container app, [`DbError::Full`] when 10
+    /// deployments already wait, and the errors of writing.
+    pub async fn queue_image_deployment(
+        &self,
+        actor: &Actor,
+        app_id: AppId,
+        image: Option<ImageRef>,
+    ) -> Result<Deployment, DbError> {
+        self.queue(actor, app_id, DeploymentKind::Image, None, image, false)
+            .await
     }
 
     /// [`Database::queue_deployment`], and, when `receiving`, the
@@ -704,6 +770,7 @@ impl Database {
         app_id: AppId,
         kind: DeploymentKind,
         release_id: Option<ReleaseId>,
+        image: Option<ImageRef>,
         receiving: bool,
     ) -> Result<Deployment, DbError> {
         if (kind == DeploymentKind::Rollback) != release_id.is_some() {
@@ -712,11 +779,12 @@ impl Database {
                 rule: "a rollback names its release, and only a rollback does",
             });
         }
-        let queued = Deployment {
+        let mut queued = Deployment {
             id: DeploymentId::generate(),
             app_id,
             release_id,
             kind,
+            image: None,
             state: DeploymentState::Queued,
             failure: None,
             actor: actor.name.clone(),
@@ -729,6 +797,32 @@ impl Database {
             change(conn, &actor, "deployment.create", now, |tx| {
                 let app = app_id.to_string();
                 let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                match (owner.runtime.container(), kind) {
+                    (Some(container), DeploymentKind::Upload | DeploymentKind::Git) => {
+                        if container.image.is_some() {
+                            return Err(DbError::ContainerApp);
+                        }
+                    }
+                    (Some(container), DeploymentKind::Image) => {
+                        // An app built from its source stays that way: its
+                        // Git pushes would be refused once it had an image.
+                        let Some(current) = &container.image else {
+                            return Err(DbError::BuiltFromSource);
+                        };
+                        if let Some(image) = &image {
+                            let row = params![app, image.as_str()];
+                            tx.execute(sql::SET_APP_IMAGE, row)?;
+                        }
+                        queued.image = Some(image.unwrap_or_else(|| current.clone()));
+                    }
+                    (None, DeploymentKind::Image) => {
+                        return Err(DbError::Invalid {
+                            what: "deployment",
+                            rule: "only a container app is deployed from an image",
+                        });
+                    }
+                    (_, DeploymentKind::Rollback) | (None, _) => {}
+                }
                 if kind == DeploymentKind::Git && find_git_source(tx, &app)?.is_none() {
                     return Err(DbError::NotFound { what: "git source" });
                 }
@@ -754,7 +848,8 @@ impl Database {
                 }
                 let id = queued.id.to_string();
                 let release = release_id.map(|id| id.to_string());
-                let row = params![id, app, release, kind.as_str(), queued.actor, now];
+                let image = queued.image.as_ref().map(ImageRef::as_str);
+                let row = params![id, app, release, kind.as_str(), queued.actor, now, image];
                 tx.execute(sql::INSERT_DEPLOYMENT, row)?;
                 if receiving {
                     tx.execute(sql::INSERT_RECEIVING_UPLOAD, [&id])?;
@@ -832,7 +927,9 @@ impl Database {
             };
             next.state = match next.kind {
                 DeploymentKind::Rollback => DeploymentState::Starting,
-                DeploymentKind::Upload | DeploymentKind::Git => DeploymentState::Building,
+                DeploymentKind::Upload | DeploymentKind::Git | DeploymentKind::Image => {
+                    DeploymentState::Building
+                }
             };
             let row = params![next.id.to_string(), next.state.as_str()];
             tx.execute(sql::SET_DEPLOYMENT_STATE, row)?;
@@ -866,7 +963,7 @@ impl Database {
         self.write(move |conn| {
             change(conn, &actor, "release.add", now, |tx| {
                 let mut found = find_deployment(tx, id)?;
-                if found.state != DeploymentState::Building {
+                if found.state != DeploymentState::Building || found.kind == DeploymentKind::Image {
                     return Err(DbError::Invalid {
                         what: "deployment",
                         rule: "only a building deployment gets a built release",
@@ -883,6 +980,99 @@ impl Database {
                     sql::RELEASE_BUILT,
                     params![id.to_string(), release_id.to_string()],
                 )?;
+                found.release_id = Some(release_id);
+                found.state = DeploymentState::Starting;
+                let target = format!("{}, release {release_id}", deployment_target(tx, &found)?);
+                Ok(((found, added), target))
+            })
+        })
+        .await
+    }
+
+    /// Stores the release of an image, pulled or built, and moves its
+    /// deployment on to starting, in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown deployment, [`DbError::Invalid`]
+    /// for one that is not a building deployment of a container app of one
+    /// image, [`DbError::Duplicate`] for a taken release id, and the errors
+    /// of writing.
+    pub async fn release_image_built(
+        &self,
+        actor: &Actor,
+        id: DeploymentId,
+        release_id: ReleaseId,
+        image: &PinnedImage,
+    ) -> Result<(Deployment, Release), DbError> {
+        let run = ReleaseRun::Image(image.clone());
+        let stored = image.as_str().to_owned();
+        self.release_container_built(actor, id, release_id, run, stored)
+            .await
+    }
+
+    /// [`Database::release_image_built`] for the services of a Compose app.
+    ///
+    /// # Errors
+    ///
+    /// As there, for a deployment of a Compose app.
+    pub async fn release_services_built(
+        &self,
+        actor: &Actor,
+        id: DeploymentId,
+        release_id: ReleaseId,
+        services: &Services<PinnedImage>,
+    ) -> Result<(Deployment, Release), DbError> {
+        let stored = serde_json::to_string(services).map_err(|_| DbError::Invalid {
+            what: "release",
+            rule: "its services cannot be written",
+        })?;
+        let run = ReleaseRun::Services(services.clone());
+        self.release_container_built(actor, id, release_id, run, stored)
+            .await
+    }
+
+    /// Stores the release of a container app: `run`, written as `stored`.
+    async fn release_container_built(
+        &self,
+        actor: &Actor,
+        id: DeploymentId,
+        release_id: ReleaseId,
+        run: ReleaseRun,
+        stored: String,
+    ) -> Result<(Deployment, Release), DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "release.add", now, |tx| {
+                let mut found = find_deployment(tx, id)?;
+                // An image is pulled for an image deployment, or built from
+                // the source of an upload or Git one (ADR 0045).
+                let app = found.app_id.to_string();
+                let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                if found.state != DeploymentState::Building
+                    || found.kind == DeploymentKind::Rollback
+                    || owner.runtime.container().is_none_or(|container| {
+                        container.compose != matches!(run, ReleaseRun::Services(_))
+                    })
+                {
+                    return Err(DbError::Invalid {
+                        what: "deployment",
+                        rule: "only a building deployment of a container app gets its images",
+                    });
+                }
+                let start = StartCommand {
+                    program: StartProgram::Release(parse(IMAGE_PROGRAM, "image program")?),
+                    args: Vec::new(),
+                };
+                let mut added = insert_release(tx, release_id, found.app_id, start, now)?;
+                let key = release_id.to_string();
+                let insert = match run {
+                    ReleaseRun::Services(_) => sql::INSERT_COMPOSE_RELEASE,
+                    _ => sql::INSERT_IMAGE_RELEASE,
+                };
+                tx.execute(insert, params![key, stored])?;
+                added.run = run;
+                tx.execute(sql::RELEASE_BUILT, params![id.to_string(), key])?;
                 found.release_id = Some(release_id);
                 found.state = DeploymentState::Starting;
                 let target = format!("{}, release {release_id}", deployment_target(tx, &found)?);

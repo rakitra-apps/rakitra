@@ -216,7 +216,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_is_answered_like_one_on_the_socket() {
-        let answer = ask(b"GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n").await;
+        let answer = ask(b"GET /v1/health HTTP/1.1\r\nHost: rakitra\r\n\r\n").await;
 
         assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
         assert!(answer.contains("cache-control: no-store\r\n"), "{answer}");
@@ -225,12 +225,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_api_limits_apply() {
-        let body = ask(b"GET /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\nx").await;
+        let body =
+            ask(b"GET /v1/health HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 1\r\n\r\nx").await;
         assert!(body.starts_with("HTTP/1.1 413 "), "{body}");
 
         // One request per connection: the second is never answered.
         let two = ask(
-            b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\nGET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n",
+            b"GET /v1/version HTTP/1.1\r\nHost: rakitra\r\n\r\nGET /v1/health HTTP/1.1\r\nHost: rakitra\r\n\r\n",
         )
         .await;
         assert_eq!(two.matches("HTTP/1.1 ").count(), 1, "{two}");
@@ -239,7 +240,7 @@ mod tests {
     #[tokio::test]
     async fn an_http_1_0_request_is_answered_in_http_1_0() {
         // Found by the api_request fuzz target, whose check expected 1.1.
-        let answer = ask(b"GET /v1/health HTTP/1.0\r\nHost: x\r\n\r\n").await;
+        let answer = ask(b"GET /v1/health HTTP/1.0\r\nHost: rakitra\r\n\r\n").await;
 
         assert!(answer.starts_with("HTTP/1.0 200 OK\r\n"), "{answer}");
         assert!(answer.ends_with(r#"{"status":"ok"}"#), "{answer}");
@@ -259,7 +260,7 @@ mod tests {
     #[tokio::test]
     async fn an_oversized_head_is_cut_off() {
         let request = format!(
-            "GET /v1/health HTTP/1.1\r\nHost: x\r\nX-Long: {}\r\n\r\n",
+            "GET /v1/health HTTP/1.1\r\nHost: rakitra\r\nX-Long: {}\r\n\r\n",
             "a".repeat(64 * 1024)
         );
 

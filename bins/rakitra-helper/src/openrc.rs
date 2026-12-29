@@ -16,7 +16,7 @@ use rakitra_ipc::helper::{HelperFailure, ServiceAction, UnitSpec, instance_name,
 use tracing::{info, warn};
 
 use crate::manager::ServiceManager;
-use crate::runner::{RC_SERVICE, RC_UPDATE, Runner, SystemCommand};
+use crate::runner::{NFT, RC_SERVICE, RC_UPDATE, Runner, SystemCommand};
 use crate::system::{Failure, System, blocking, remove_if_present, write_atomic};
 
 /// Where `OpenRC` keeps its scripts.
@@ -55,6 +55,23 @@ pub(crate) fn spec_name(app: &AppName, port: AppPort) -> String {
     format!("{app}--{}.json", port.get())
 }
 
+/// Where the helper marks the apps that may only start with their
+/// connection rules loaded, each file naming the chain to look for.
+const CONNECTION_MARKS: &str = "/etc/rakitra/connections.d";
+
+/// The `start_pre` of an instance script: a marked app does not start while
+/// its rules are not loaded (ADR 0049).
+pub(crate) fn connection_guard(app: &AppName) -> String {
+    format!(
+        "
+start_pre() {{
+\t[ ! -f {CONNECTION_MARKS}/{app} ] ||
+\t\t{NFT} list chain inet rakitra_apps \"$(cat {CONNECTION_MARKS}/{app})\" >/dev/null
+}}
+"
+    )
+}
+
 /// The text of the script for `spec`. `degraded` adds `--allow-degraded`.
 pub(crate) fn render_script(spec: &UnitSpec, degraded: bool) -> String {
     let app = &spec.app;
@@ -75,8 +92,10 @@ error_log=\"{LOG_DIR}/{app}.log\"
 
 depend() {{
 \tneed net
+\tafter rakitra-connections
 }}
-",
+{guard}",
+        guard = connection_guard(app),
         spec = spec_name(app, spec.port),
     )
 }
@@ -361,7 +380,8 @@ mod tests {
         assert!(script.contains("output_log=\"/var/log/rakitra/web.log\"\n"));
         assert!(script.contains("error_log=\"/var/log/rakitra/web.log\"\n"));
         assert!(script.contains("respawn_max=0\n"));
-        assert!(script.contains("depend() {\n\tneed net\n}\n"));
+        assert!(script.contains("depend() {\n\tneed net\n\tafter rakitra-connections\n}\n"));
+        assert!(script.contains("[ ! -f /etc/rakitra/connections.d/web ] ||"));
         // Nothing of the app's own: no program, argument, release or limit.
         for absent in ["server.js", "node@22", RELEASE, "256", "allow-degraded"] {
             assert!(!script.contains(absent), "{absent} is in the script");

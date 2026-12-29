@@ -68,3 +68,16 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0042](0042-dns-01.md) | DNS-01: the `DnsProvider` trait, propagation check against authoritative name servers, and provider credentials | Accepted |
 | [0043](0043-app-cleanup-server.md) | Cleanup of deleted apps follows the server they ran on | Accepted |
 | [0044](0044-acme-consent-from-cli.md) | Turning ACME on from the CLI: the agreement is kept in the database | Accepted |
+| [0045](0045-container-runtime.md) | Container runtime: rootless Podman, Dockerfile, Compose and Docker | Accepted |
+| [0046](0046-compose.md) | Compose apps: one pod per instance | Accepted |
+| [0047](0047-docker.md) | Docker apps: the helper runs the `docker` command | Accepted |
+| [0048](0048-server-management-security.md) | Security of Docker, Podman and server management | Accepted |
+| [0049](0049-app-connections.md) | Connections between apps and strict rules | Accepted |
+| [0050](0050-server-management-operations.md) | Server management: operations, scope and transport | Accepted |
+| [0051](0051-server-management-owner-changes.md) | Server management: no Swarm, own secrets, configs and logs | Accepted |
+| [0052](0052-server-secrets-and-configs.md) | Server secrets and configs: storage and delivery | Proposed |
+| [0053](0053-native-services.md) | Native services of a server | Proposed |
+| [0054](0054-web-ui-delivery.md) | Web UI: embedding, serving and private access | Proposed |
+| [0055](0055-panel-observability-api.md) | Usage and build logs for the panel | Proposed |
+| [0056](0056-browser-terminal.md) | The terminal in the browser | Proposed |
+| [0057](0057-terminal-ui.md) | The terminal UI | Proposed |

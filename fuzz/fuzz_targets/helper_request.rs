@@ -22,6 +22,11 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::Version
         | HelperRequest::CreateAppUser { .. }
         | HelperRequest::DeleteAppUser { .. }
+        | HelperRequest::AllocateSubIds { .. }
+        | HelperRequest::PullImage { .. }
+        | HelperRequest::BuildImage { .. }
+        | HelperRequest::RemoveImages { .. }
+        | HelperRequest::WriteContainerUnit { .. }
         | HelperRequest::WriteUnit { .. }
         | HelperRequest::RemoveUnit { .. }
         | HelperRequest::Service { .. }
@@ -29,12 +34,51 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::RemoveAppData { .. }
         | HelperRequest::RunBuild { .. }
         | HelperRequest::ReadLogs { .. }
+        | HelperRequest::HostUsage
+        | HelperRequest::AppUsage { .. }
+        | HelperRequest::ReadBuildLog { .. }
         | HelperRequest::PublishSite { .. }
         | HelperRequest::RemoveSite { .. }
         | HelperRequest::PruneSites { .. }
+        | HelperRequest::ApplyConnections { .. }
         | HelperRequest::ApplyFirewall { .. }
         | HelperRequest::ConfirmFirewall
-        | HelperRequest::Harden { .. } => {}
+        | HelperRequest::Harden { .. }
+        | HelperRequest::ServerManagement
+        | HelperRequest::LowerServerManagement { .. }
+        | HelperRequest::Inventory { .. }
+        | HelperRequest::ContainerAction { .. }
+        | HelperRequest::InspectContainer { .. }
+        | HelperRequest::ContainerUsage { .. }
+        | HelperRequest::ContainerLogs { .. }
+        | HelperRequest::ListServices { .. }
+        | HelperRequest::ControlService { .. }
+        | HelperRequest::ServiceLogs { .. }
+        | HelperRequest::CreateContainer { .. }
+        | HelperRequest::CreatePod { .. }
+        | HelperRequest::WriteContainerItem { .. }
+        | HelperRequest::ContainerItems { .. }
+        | HelperRequest::OpenTerminal { .. }
+        | HelperRequest::ReadTerminal { .. }
+        | HelperRequest::WriteTerminal { .. }
+        | HelperRequest::CloseTerminal { .. }
+        | HelperRequest::PullServerImage { .. }
+        | HelperRequest::TagServerImage { .. }
+        | HelperRequest::PushServerImage { .. }
+        | HelperRequest::RemoveServerImage { .. }
+        | HelperRequest::PruneServerImages { .. }
+        | HelperRequest::CreateVolume { .. }
+        | HelperRequest::RemoveVolume { .. }
+        | HelperRequest::PruneVolumes { .. }
+        | HelperRequest::CreateNetwork { .. }
+        | HelperRequest::RemoveNetwork { .. }
+        | HelperRequest::PruneNetworks { .. }
+        | HelperRequest::BuildServerImage { .. }
+        | HelperRequest::RegistryLogout { .. }
+        | HelperRequest::Registries => {}
+        HelperRequest::RegistryLogin { password, .. } => {
+            assert_eq!(format!("{password:?}"), "RegistryPassword(..)");
+        }
         HelperRequest::FetchGit { spec } => {
             if let Some(auth) = &spec.auth {
                 // The token is in the JSON, never in what may be logged:

@@ -123,7 +123,9 @@ Only for logged-in users. Root without a session gets `401`, because these are n
 
 - `GET` and `POST /v1/projects`, `GET` and `DELETE /v1/projects/{id}`, `GET` and `POST /v1/projects/{id}/environments`, `GET` and `DELETE /v1/environments/{id}`, `GET` and `POST /v1/environments/{id}/apps`, `GET /v1/apps` (all apps with their project and environment, `?name=` for one app), `GET` and `DELETE /v1/apps/{id}`, and `GET /v1/servers`.
 - Names and limits are parsed once into `rakitra-core` types ([name and value rules](06-interfaces.md#name-and-value-rules)). A name that breaks the rules gets `422 name_invalid`, a memory limit `memory_invalid` and a CPU limit `cpu_invalid`. A taken name gets `409 name_taken`.
+- Connections between apps and strict mode ([ADR 0049](adr/0049-app-connections.md)): declaring and removing a connection and turning strict mode on need an ordinary session. A connection to an address and turning strict mode off need sudo mode, checked again when the change is written. Every change is written to the audit log (`app.connect`, `app.disconnect`, `app.strict`).
 - Deleting something that still has contents (a project with environments, an environment with apps, an app with domains or env vars) gets `409 in_use`. Nothing is deleted in a cascade.
+- Relaxing the defaults of a container app (`PUT /v1/apps/{id}/container`: a writable root filesystem, added capabilities) needs sudo mode, checked again when the change is written, and is recorded as `app.container_options` with the new set ([ADR 0045](adr/0045-container-runtime.md#amendment-13)).
 - Deleting a project needs sudo mode, checked again when the deletion is written. Creating and deleting environments and apps needs only an ordinary session (the `Change` operation).
 - An app runs on the main server unless `server_id` names another. A server that does not exist, including an unreadable id, gets `404 not_found`.
 
@@ -152,11 +154,11 @@ Only for logged-in users. Root without a session gets `401`, because these are n
 ### Other authentication features
 
 - **API tokens:** scoped (per project, read or write), with an expiry, stored as hashes.
-- **Re-authentication** (sudo mode) for sensitive actions: changing panel mode, viewing secrets, deleting projects, managing users, managing servers.
+- **Re-authentication** (sudo mode) for sensitive actions: changing panel mode, viewing secrets, deleting projects, relaxing container defaults, managing users, managing servers.
 
 ## Authorization
 
-Roles: `owner`, `admin`, `developer`, `viewer`, scoped per project or environment. The MVP has only `owner`, who may do everything; full RBAC arrives in Phase 2 through the same check points.
+Roles: `owner`, `admin`, `developer`, `viewer`, scoped per project or environment. The MVP has only `owner`, who may do everything; full RBAC arrives in Phase 3 through the same check points.
 
 Authorization happens in the service layer (`rakitrad::access`), not only in HTTP handlers, so the local command line over the socket follows the same rules ([ADR 0009](adr/0009-api-authentication.md)). The module exists since 2.4, and endpoints that use it arrived step by step from 2.5a.
 
@@ -166,6 +168,10 @@ Authorization happens in the service layer (`rakitrad::access`), not only in HTT
 - Root without a session may use only the emergency path: create the first owner (only while no user exists, checked in the same transaction), list users, reset a password, reset TOTP and recovery codes, revoke all sessions of a user, and change the panel mode. Every other operation answers "log in first". Password and second factor resets revoke all that user's sessions in the same transaction. Everything is audited with actor `root` and source `socket:uid=0`. This path is never reachable through the proxy, because the uid exists only on the socket.
 - Sensitive operations need sudo mode: deleting a project, viewing secrets, managing servers, managing users, changing own credentials, resetting another user's password or second factor, revoking a user's sessions and changing the panel mode. Without it the answer is "re-authenticate first". Permissions for these operations act through the caller's session (`Actor::in_sudo`): every change they write is checked again inside the transaction with a clock read there. A request that waited until sudo mode ended, or whose session was revoked meanwhile, gets `403 reauth_required` and changes nothing.
 - A role this build does not know may do nothing. Every state-changing action is recorded in the **audit log** (who, what, when, from where: IP, VPN, SSH or local socket). The database refuses changes and overwrites of audit entries. It also refuses to delete entries younger than 90 days or entries that are not the oldest, so history can only be cut from the start. Deletion is done by `rakitrad` retention, which records each deletion as an `audit.purge` entry ([ADR 0007](adr/0007-audit-retention.md), [08-data](08-data.md#audit-log-retention-migration-0003)).
+
+## Server management
+
+Being built in Phase 2 ([ADR 0048](adr/0048-server-management-security.md)); the levels and the inventory exist, the operations that change something do not yet. Managing Docker, Podman and native services is off by default. Each server has a level that only root on that server can raise and that the helper enforces. At the `full` level, a stolen owner session or code execution in `rakitrad` is root on that server. The operations and the resources they act on are in [ADR 0050](adr/0050-server-management-operations.md): every operation is a typed request of the helper, and what Rakitra made for its apps is read only.
 
 ## Secrets
 
@@ -217,6 +223,36 @@ Rules checked at every start:
 
 Keep a copy of every key (not the `.cred` file, which opens only on that server) separate from database backups. If the raw copy has been deleted, `systemd-creds decrypt` on the same server can still extract it. Without the key, env vars, TOTP secrets, Git tokens, webhook secrets and certificate keys cannot be recovered. While any env var is sealed with a missing key, `rakitrad` refuses to start (for TOTP secrets, Git tokens, webhook secrets and certificate keys, see the exceptions above). There is no way yet to drop such env vars without the key.
 
+## Container apps
+
+Planned for Phase 2 ([ADR 0045](adr/0045-container-runtime.md)). **A container app has a weaker host sandbox than a native app.** Its unit cannot set `NoNewPrivileges`, so a process that escapes the container runs as `rk-<app>` and can still run set-user-ID programs on the host. What protects the host is the user namespace, the dropped capabilities and seccomp filter inside the container, and the unprivileged user.
+
+**On Alpine (OpenRC) the host sandbox is weaker still.** Rootless Podman cannot start under `no_new_privs`, and OpenRC has no unit sandbox, so no Landlock or seccomp rule of Rakitra surrounds a container app there. The user namespace, the confinement inside the container, the unprivileged user and the cgroup limits remain ([amendment 1.7c](adr/0045-container-runtime.md#amendment-17c)).
+
+An image built from a Dockerfile runs the `RUN` steps of the app's own source as `rk-<app>`, in the same sandbox, with the internet and without the host's loopback. The app's environment variables are never passed to the build.
+
+A Compose file is read by Rakitra, never by a Compose tool, and only a small subset is accepted: no host paths, no published ports, no privileges ([ADR 0046](adr/0046-compose.md)). The services of an app share a network. A value written in the file ends up in a unit file that local users can read, so secrets belong in the app's env vars.
+
+By default a container has no capabilities and a read-only root filesystem. A Podman app may turn the read-only root off or ask for a capability from a fixed list, and both are recorded in the audit log.
+
+**A Docker app depends on the root Docker daemon** ([ADR 0047](adr/0047-docker.md)). The helper calls `docker` with fixed arguments, and the container runs as the IDs of `rk-<app>`, but the unit's `docker` client runs as root and there is no user namespace of the app's own. Docker older than 28.0 also lets machines on the same network segment reach ports published on `127.0.0.1`, so update Docker or filter forwarded traffic with a firewall.
+
+## Connections between apps
+
+Rules for which app may reach which ([ADR 0049](adr/0049-app-connections.md)), for native, Podman and Docker apps. Strict mode is **off by default**: without it, an app reaches every port on the server's loopback that is not a strict app's.
+
+A strict app reaches the internet, DNS, its declared connections and its own instance ports, and nothing else on the server or on a private, link local, shared or multicast network. Its instance ports accept only the proxy, the Rakitra daemons, root, the app itself and apps with a connection to it. It does not start without its rules.
+
+What the rules do **not** cover:
+
+- **A flushed ruleset.** A tool that flushes all of `nftables` (`flush ruleset`, for example in `/etc/nftables.conf`) removes the rules. Until `rakitrad` restarts or a connection changes, apps that already run are not restricted.
+- **Unix sockets.** File permissions separate them.
+- **DNS and the internet.** A compromised app can still send data out.
+- **The services of one Compose app**, which share a pod and reach each other.
+- **Other servers.** A connection stays on one server.
+
+A rootless Podman app pulls its images as its own user, so its rules apply to the pull too, once it is strict or has any connection. Public registries are not affected. A registry that listens on the server or on a private network has to be declared as a connection of the app to its address, or the next deployment fails while pulling. A declared address is therefore open to the app under its own `ip:port` as well as through the connection's port.
+
 ## Supply chain
 
 - Releases are signed and have SHA-256 checksums. The `release.yml` workflow builds static musl binaries from a tag on `main`, writes `SHA256SUMS`, then signs it with keyless cosign: the certificate names the workflow and tag that made it, so there is no private key to protect. To verify release `vX.Y.Z` (cosign 2.4 or newer):
@@ -261,7 +297,7 @@ Also available in the terminal UI and web UI (Settings, Panel access).
 
 Details are in [ADR 0022](adr/0022-panel-mode.md). In private mode, webhooks from the internet do not arrive, because the whole panel domain does not answer.
 
-**Availability by phase:** in the MVP, private mode uses an SSH tunnel. Access through WireGuard (`rakitra-vpn`) is added in Phase 3.
+**Availability by phase:** in the MVP, private mode uses an SSH tunnel. Access through WireGuard (`rakitra-vpn`) is added in Phase 4.
 
 ## Vulnerability reporting
 

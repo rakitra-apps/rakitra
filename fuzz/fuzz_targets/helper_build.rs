@@ -16,7 +16,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let commands = build_commands(&spec);
     assert_eq!(commands.len(), spec.steps.as_slice().len() + 1);
-    let unit = format!("--unit=rakitra-build-{}", spec.app);
+    let unit = format!("--unit=rakitra--build-{}", spec.app);
     let user = format!("--property=User=rk-{}", spec.app);
     let toolchain_bin = format!("/srv/rakitra/toolchains/{}/bin/", spec.toolchain);
     for line in &commands {

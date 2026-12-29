@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-axum.workspace = true
+axum = { workspace = true, features = ["ws"] }
 clap.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
@@ -27,6 +27,7 @@ rakitra-link.workspace = true
 rakitra-pki.workspace = true
 rakitra-runtime.workspace = true
 rcgen.workspace = true
+rust-embed.workspace = true
 rustls.workspace = true
 rustls-webpki.workspace = true
 secrecy.workspace = true

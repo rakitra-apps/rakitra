@@ -2,7 +2,7 @@ import socket,struct,json,subprocess,sys,os,uuid
 sock_path=sys.argv[1]
 def call(body):
     s=socket.socket(socket.AF_UNIX); s.connect(sock_path)
-    p=json.dumps({"v":13,"id":str(uuid.uuid7() if hasattr(uuid,'uuid7') else "01890a5d-ac96-774b-bcce-b302099a8057"),"body":body}).encode()
+    p=json.dumps({"v":21,"id":str(uuid.uuid7() if hasattr(uuid,'uuid7') else "01890a5d-ac96-774b-bcce-b302099a8057"),"body":body}).encode()
     s.sendall(struct.pack(">I",len(p))+p)
     n=struct.unpack(">I",s.recv(4))[0]; d=b""
     while len(d)<n: d+=s.recv(n-len(d))

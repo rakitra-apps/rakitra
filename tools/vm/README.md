@@ -14,7 +14,7 @@ Programs are looked up only in `/usr/local/bin`, `/usr/bin`, and `/bin`, not thr
 ## Usage
 
 ```sh
-just system debian-12        # build musl x86_64, then run smoke, deploy, and acme on Debian 12
+just system debian-12        # build musl x86_64, then run the scenarios on Debian 12
 just system-all              # every tier 1 image, stopping at the first failure
 
 cargo run -p rakitra-vm -- list            # the pinned images
@@ -28,7 +28,7 @@ All files live in `target/vm/`:
 | Path | Contents |
 |---|---|
 | `images/` | Verified images. Their SHA-512 is checked again on every use, and a mismatch is deleted |
-| `runs/<image>XXXX/` | The private directory (`0700`) of one run: SSH keys, cloud-init seed, overlay disk. Removed after the run |
+| `runs/<image>XXXX/` | The private directory (`0700`) of one run: SSH keys, cloud-init seed, overlay disk (8 GiB, filled as it is written). Removed after the run |
 | `logs/<image>/` | Logs of the last run: `console.log` (the VM serial console), `qemu.log`, and `session.log` (every command run in the VM with its exit code and output) |
 
 ## The `smoke` scenario
@@ -93,6 +93,30 @@ The `rakitra-vm-app` test app ([`src/app.rs`](src/app.rs)) uses only the standar
 - `watch ADDR HOST FROM TO -- COMMAND...` is used by step 7. `-` means a version without a name. It gives up after 3 minutes.
 
 If a daemon does not create its socket, or the app never answers, the unit journal and `rakitra deployment list` are written to `session.log`.
+
+## The `containers` scenario
+
+Runs after `panel` in the same VM, on systemd images only. It covers container apps ([ADR 0045](../../docs/adr/0045-container-runtime.md)).
+
+1. Install `podman`, `uidmap`, `slirp4netns` and `catatonit`. The VM has no network, so the host downloads the distribution's signed indexes into `<work>/apt/`, `apt` in the VM works out which packages it needs, and the host fetches exactly those (`src/apt.rs`). `apt` in the VM checks the signatures and hashes.
+2. Build the images `v1` and `v2` from `rakitra-vm-app` with `podman import`, save them as OCI layouts, and serve them with `rakitra-vm-app registry` on `127.0.0.1:5000`. A file in `/etc/containers/registries.conf.d/` allows plain HTTP for that registry.
+3. Create the app `box` with `--image` and `--port 8000`, add `box.test`, deploy, redeploy with `v2` and roll back, with requests going on without pause.
+4. Read its log; check that its port listens on `127.0.0.1` only, and that the container can reach itself (`/reach/127.0.0.1:8000`) but not the host's loopback (`/reach/10.0.2.2:8080`); restart its instance.
+5. Deploy `box2` and `box3`, report the memory of every instance, keeper unit and daemon, then delete `box2` and check that its units and data are gone.
+
+On failure, the journals of the daemons and of the container units, and `df`, are written to `session.log`.
+
+## The `connections` scenario
+
+Runs after `containers` in the same VM. It covers connections between apps and strict mode ([ADR 0049](../../docs/adr/0049-app-connections.md)) for a native, a Podman and a Docker app.
+
+1. Install `nftables` and Docker from the mirror, and `rakitra-connections.service` from `packaging/`. Start a service on `0.0.0.0:9000` that stands for a service of the server.
+2. Create the Docker app `dock`. Before any rule, `web` reaches the service and the port of `box3`, and `dock` reaches the service on its bridge's gateway.
+3. Give `web`, `box` and `dock` one connection each, make them strict and deploy them again. Each must reach its connection (`/reach/RAKITRA_CONNECT_PEER`) and neither the service nor, where it could before, `box3`.
+4. Another local user cannot reach the port of the strict `web`; the proxy can.
+5. Delete the table `inet rakitra_apps`: the instance of `web` must not start. Load the table again: it starts.
+
+On failure, the ruleset and the journals of the apps, the forwarders and Docker are written to `session.log`.
 
 ## The `acme` scenario
 

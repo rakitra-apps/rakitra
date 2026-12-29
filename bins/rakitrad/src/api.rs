@@ -60,6 +60,7 @@ mod hooks;
 mod logs;
 #[cfg(feature = "fuzzing")]
 pub(crate) use logs::read_request as read_log_request;
+pub(crate) use server_management::kept::keep_containers;
 mod host;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -67,8 +68,10 @@ mod matrix;
 mod panel;
 mod panel_mode;
 mod places;
+mod server_management;
 mod servers;
 mod session;
+mod usage;
 mod users;
 mod workloads;
 
@@ -85,17 +88,28 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use rakitra_api::{
-    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, AGENT_JOIN_PATH, API_VERSION,
-    APP_DEPLOYMENTS_PATH, APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH,
-    APP_GIT_TOKEN_PATH, APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH,
-    APP_RELEASES_PATH, APPS_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DNS_PROVIDER_PATH,
-    DNS_PROVIDERS_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH,
-    ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, HOST_ACME_PATH,
+    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, AGENT_JOIN_PATH, API_VERSION, APP_CONNECTION_PATH,
+    APP_CONNECTIONS_PATH, APP_CONTAINER_PATH, APP_DEPLOYMENTS_PATH, APP_DOMAINS_PATH, APP_ENV_PATH,
+    APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH, APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH,
+    APP_LOGS_PATH, APP_PATH, APP_RELEASES_PATH, APP_STRICT_PATH, APP_USAGE_PATH, APPS_PATH,
+    AUDIT_PATH, DEPLOYMENT_BUILD_LOG_PATH, DEPLOYMENT_PATH, DNS_PROVIDER_PATH, DNS_PROVIDERS_PATH,
+    DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody, ErrorCode,
+    GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, HOST_ACME_PATH,
     HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH, Health, JSON,
     MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH,
     PANEL_PATH, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH,
-    RECOVERY_CODES_PATH, SERVER_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH,
-    USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
+    RECOVERY_CODES_PATH, SERVER_CONFIG_PATH, SERVER_CONFIGS_PATH, SERVER_CONTAINER_ACTIONS_PATH,
+    SERVER_CONTAINER_LOGS_PATH, SERVER_CONTAINER_PATH, SERVER_CONTAINER_TERMINAL_PATH,
+    SERVER_CONTAINER_USAGE_PATH, SERVER_CONTAINERS_PATH, SERVER_IMAGE_BUILD_PATH,
+    SERVER_IMAGE_PRUNE_PATH, SERVER_IMAGE_PULL_PATH, SERVER_IMAGE_PUSH_PATH,
+    SERVER_IMAGE_REMOVE_PATH, SERVER_IMAGE_TAG_PATH, SERVER_INVENTORY_PATH, SERVER_MANAGEMENT_PATH,
+    SERVER_NETWORK_CREATE_PATH, SERVER_NETWORK_PRUNE_PATH, SERVER_NETWORK_REMOVE_PATH, SERVER_PATH,
+    SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH, SERVER_PODS_PATH, SERVER_REGISTRIES_PATH,
+    SERVER_REGISTRY_PATH, SERVER_SECRET_PATH, SERVER_SECRETS_PATH, SERVER_SERVICE_ACTIONS_PATH,
+    SERVER_SERVICE_LOGS_PATH, SERVER_SERVICES_PATH, SERVER_STACKS_PATH, SERVER_USAGE_PATH,
+    SERVER_VOLUME_CREATE_PATH, SERVER_VOLUME_PRUNE_PATH, SERVER_VOLUME_REMOVE_PATH, SERVERS_PATH,
+    SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH,
+    USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -265,6 +279,7 @@ impl App {
 pub(crate) fn router(app: App, timeout: Duration) -> Router {
     routes()
         .with_state(app)
+        .layer(middleware::from_fn(local_only))
         .layer(middleware::from_fn_with_state(timeout, guard))
 }
 
@@ -287,9 +302,10 @@ pub(crate) fn panel_router(app: App, timeout: Duration) -> Router {
 fn routes() -> Router<App> {
     account_routes()
         .merge(workload_routes())
+        .merge(server_routes())
         .merge(app_routes())
         .merge(host_routes())
-        .fallback(not_found)
+        .fallback(page_or_not_found)
         .method_not_allowed_fallback(method_not_allowed)
 }
 
@@ -322,7 +338,7 @@ fn account_routes() -> Router<App> {
         .route(USER_SESSIONS_PATH, delete(users::revoke_sessions))
 }
 
-/// Projects, environments, apps, servers and DNS providers.
+/// Projects, environments and apps.
 fn workload_routes() -> Router<App> {
     Router::new()
         .route(
@@ -347,17 +363,144 @@ fn workload_routes() -> Router<App> {
         )
         .route(APPS_PATH, get(workloads::app_listings))
         .route(APP_PATH, get(workloads::app).delete(workloads::delete_app))
+        .route(APP_CONTAINER_PATH, put(workloads::set_container_options))
+        .route(
+            APP_CONNECTIONS_PATH,
+            get(workloads::app_connections).post(workloads::add_connection),
+        )
+        .route(APP_CONNECTION_PATH, delete(workloads::delete_connection))
+        .route(APP_STRICT_PATH, put(workloads::set_strict))
+}
+
+/// Servers, what runs on them outside apps, and DNS providers.
+fn server_routes() -> Router<App> {
+    Router::new()
         .route(
             SERVERS_PATH,
             get(workloads::servers).post(workloads::add_server),
         )
         .route(SERVER_PATH, delete(workloads::remove_server))
         .route(
+            SERVER_MANAGEMENT_PATH,
+            get(server_management::level).put(server_management::lower),
+        )
+        .route(SERVER_INVENTORY_PATH, get(server_management::inventory))
+        .route(
+            SERVER_CONTAINERS_PATH,
+            post(server_management::create_container),
+        )
+        .route(SERVER_PODS_PATH, post(server_management::create_pod))
+        .route(
+            SERVER_SERVICES_PATH,
+            get(server_management::services::list_services),
+        )
+        .route(
+            SERVER_SERVICE_ACTIONS_PATH,
+            post(server_management::services::act_on_service),
+        )
+        .route(
+            SERVER_SERVICE_LOGS_PATH,
+            get(server_management::services::service_logs),
+        )
+        .route(
+            SERVER_STACKS_PATH,
+            post(server_management::stacks::create_stack),
+        )
+        .merge(resource_routes())
+        .route(
+            SERVER_CONTAINER_PATH,
+            get(server_management::container).delete(server_management::remove_container),
+        )
+        .route(
+            SERVER_CONTAINER_ACTIONS_PATH,
+            post(server_management::act_on_container),
+        )
+        .route(SERVER_CONTAINER_USAGE_PATH, get(server_management::usage))
+        .route(SERVER_CONTAINER_LOGS_PATH, get(server_management::logs))
+        .route(
+            SERVER_CONTAINER_TERMINAL_PATH,
+            get(server_management::terminal::terminal),
+        )
+        .route(SERVER_POD_PATH, delete(server_management::remove_pod))
+        .route(SERVER_POD_ACTIONS_PATH, post(server_management::act_on_pod))
+        .route(
             DNS_PROVIDERS_PATH,
             get(dns_providers::list).post(dns_providers::add),
         )
         .route(DNS_PROVIDER_PATH, delete(dns_providers::remove))
         .route(AGENT_JOIN_PATH, post(servers::join))
+}
+
+/// The volumes, networks, images, registries, secrets and configs of a
+/// server.
+fn resource_routes() -> Router<App> {
+    Router::new()
+        .route(
+            SERVER_VOLUME_CREATE_PATH,
+            post(server_management::resources::create_volume),
+        )
+        .route(
+            SERVER_VOLUME_REMOVE_PATH,
+            post(server_management::resources::remove_volume),
+        )
+        .route(
+            SERVER_VOLUME_PRUNE_PATH,
+            post(server_management::resources::prune_volumes),
+        )
+        .route(
+            SERVER_NETWORK_CREATE_PATH,
+            post(server_management::resources::create_network),
+        )
+        .route(
+            SERVER_NETWORK_REMOVE_PATH,
+            post(server_management::resources::remove_network),
+        )
+        .route(
+            SERVER_NETWORK_PRUNE_PATH,
+            post(server_management::resources::prune_networks),
+        )
+        .route(
+            SERVER_IMAGE_PULL_PATH,
+            post(server_management::images::pull),
+        )
+        .route(SERVER_IMAGE_TAG_PATH, post(server_management::images::tag))
+        .route(
+            SERVER_IMAGE_PUSH_PATH,
+            post(server_management::images::push),
+        )
+        .route(
+            SERVER_IMAGE_REMOVE_PATH,
+            post(server_management::images::remove),
+        )
+        .route(
+            SERVER_IMAGE_PRUNE_PATH,
+            post(server_management::images::prune),
+        )
+        .route(
+            SERVER_IMAGE_BUILD_PATH,
+            post(server_management::images::build),
+        )
+        .route(
+            SERVER_REGISTRIES_PATH,
+            get(server_management::images::registries),
+        )
+        .route(
+            SERVER_REGISTRY_PATH,
+            put(server_management::images::log_in).delete(server_management::images::log_out),
+        )
+        .route(SERVER_SECRETS_PATH, get(server_management::items::secrets))
+        .route(
+            SERVER_SECRET_PATH,
+            put(server_management::items::set_secret)
+                .delete(server_management::items::remove_secret),
+        )
+        .route(SERVER_CONFIGS_PATH, get(server_management::items::configs))
+        .route(
+            SERVER_CONFIG_PATH,
+            get(server_management::items::config)
+                .put(server_management::items::set_config)
+                .delete(server_management::items::remove_config),
+        )
 }
 
 /// What belongs to one app: domains, variables, deployments, source, logs
@@ -381,6 +524,9 @@ fn app_routes() -> Router<App> {
         )
         .route(DEPLOYMENT_PATH, get(deployments::deployment))
         .route(APP_RELEASES_PATH, get(deployments::releases))
+        .route(APP_USAGE_PATH, get(usage::app))
+        .route(DEPLOYMENT_BUILD_LOG_PATH, get(usage::build_log))
+        .route(SERVER_USAGE_PATH, get(usage::server))
         .route(
             APP_ENV_VAR_PATH,
             get(app_config::reveal_env_var)
@@ -423,6 +569,20 @@ fn host_routes() -> Router<App> {
         )
 }
 
+tokio::task_local! {
+    /// The deadlines of the request being answered, so that a handler can
+    /// push them back once it starts something slow.
+    static LEASES: Leases;
+}
+
+/// Gives the request being answered at least `lasting` from now. Call it only
+/// once the caller is known to be allowed: a request nobody allowed must not
+/// hold its connection open.
+fn allow(lasting: Duration) {
+    // Outside a request there is no deadline to move.
+    let _ = LEASES.try_with(|leases| leases.extend(lasting));
+}
+
 /// Refuses bodies a request may not carry, limits the time a request may
 /// take, and adds the headers every answer carries.
 async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next) -> Response {
@@ -432,12 +592,13 @@ async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next
         let started = tokio::time::Instant::now();
         let lease = Lease::new(timeout);
         let connection = request.extensions().get::<Lease>().cloned();
-        request.extensions_mut().insert(Leases {
+        let leases = Leases {
             connection,
             request: lease.clone(),
-        });
+        };
+        request.extensions_mut().insert(leases.clone());
         tokio::select! {
-            response = next.run(request) => response,
+            response = LEASES.scope(leases, next.run(request)) => response,
             () = lease.expired() => {
                 // The handler may have moved the deadline: say how long it was.
                 warn!(lasted_ms = started.elapsed().as_millis(), "a request took too long");
@@ -445,8 +606,14 @@ async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next
             }
         }
     };
+    let cacheable = response
+        .extensions()
+        .get::<crate::web::Cacheable>()
+        .is_some();
     let headers = response.headers_mut();
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if !cacheable {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     headers.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
@@ -557,8 +724,62 @@ async fn version() -> Response {
     )
 }
 
-async fn not_found() -> Response {
+/// A path that is no route: a page of the web UI (ADR 0054), or, under
+/// `/v1` and for anything but a read, not found.
+async fn page_or_not_found(method: Method, uri: axum::http::Uri, headers: HeaderMap) -> Response {
+    let path = uri.path();
+    let api = path == "/v1" || path.starts_with("/v1/");
+    if !api
+        && [Method::GET, Method::HEAD].contains(&method)
+        && let Some(page) = crate::web::serve(path, &headers)
+    {
+        return page;
+    }
     failure(ErrorCode::NotFound)
+}
+
+/// Refuses on `api.sock` what only a web page sends (ADR 0054). Through an
+/// SSH tunnel a browser reaches this socket, and a request without a session
+/// may be root's: a name that resolves to this machine (DNS rebinding) or
+/// another site's page must not get an answer.
+async fn local_only(request: Request, next: Next) -> Response {
+    if local_request(request.headers()) {
+        next.run(request).await
+    } else {
+        failure(ErrorCode::Forbidden)
+    }
+}
+
+/// The names `api.sock` answers to: the CLI's, and those of a tunnel's end.
+const LOCAL_NAMES: [&str; 4] = ["rakitra", "localhost", "127.0.0.1", "[::1]"];
+
+/// Whether `Host`, when sent, is a local name, and `Origin`, when sent, is
+/// that same place over HTTP.
+fn local_request(headers: &HeaderMap) -> bool {
+    let text = |name| match headers.get(name) {
+        None => Some(None),
+        Some(value) => value.to_str().ok().map(Some),
+    };
+    let (Some(host), Some(origin)) = (
+        text(axum::http::header::HOST),
+        text(axum::http::header::ORIGIN),
+    ) else {
+        return false;
+    };
+    let local = host.is_none_or(|host| LOCAL_NAMES.contains(&without_port(host)));
+    let same = origin.is_none_or(|origin| {
+        let named = origin.strip_prefix("http://");
+        named.is_some() && named == host
+    });
+    local && same
+}
+
+/// `host` without a `:port` at its end.
+fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    }
 }
 
 async fn method_not_allowed() -> Response {
@@ -698,6 +919,23 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_handler_can_ask_for_more_time() {
+        let lease = crate::server::Lease::new(TIMEOUT);
+        let leases = Leases {
+            connection: None,
+            request: lease.clone(),
+        };
+
+        // Outside a request there is nothing to move.
+        allow(TIMEOUT * 9);
+        LEASES.scope(leases, async { allow(TIMEOUT * 6) }).await;
+
+        let early = tokio::time::timeout(TIMEOUT * 3, lease.expired()).await;
+        assert!(early.is_err());
+        lease.expired().await;
+    }
+
     #[tokio::test]
     async fn the_routes_given_are_the_ones_told() {
         let dir = tempfile::tempdir().unwrap();
@@ -757,8 +995,8 @@ mod tests {
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
-                "ipc": 13,
-                "schema": 24,
+                "ipc": 21,
+                "schema": 31,
             })
         );
         assert_hardened(&answer);
@@ -775,12 +1013,12 @@ mod tests {
             for method in item.as_object().unwrap().keys() {
                 let method = method.to_ascii_uppercase();
                 let request = format!(
-                    "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+                    "{method} {path} HTTP/1.1\r\nHost: rakitra\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
                 );
                 let request = if method == "POST" {
                     request
                 } else {
-                    format!("{method} {path} HTTP/1.1\r\nHost: x\r\n\r\n")
+                    format!("{method} {path} HTTP/1.1\r\nHost: rakitra\r\n\r\n")
                 };
                 let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
                 assert!(
@@ -790,7 +1028,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 74);
+        assert_eq!(seen, 121);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }
@@ -802,17 +1040,21 @@ mod tests {
         let running = start(settings(), TIMEOUT);
 
         for path in [
-            "/",
             "/v1",
             "/v1/",
             "/v1/health/",
-            "/V1/HEALTH",
-            "/v2/health",
             "/v1/health/../version",
             "/v1/%68ealth",
             "/v1//health",
         ] {
             assert_error(&get(&running.path, path).await, ErrorCode::NotFound);
+        }
+        // Outside `/v1` a read is a page of the web UI (ADR 0054).
+        for path in ["/", "/V1/HEALTH", "/v2/health"] {
+            let post =
+                format!("POST {path} HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 0\r\n\r\n");
+            let answer = exchange(&running.path, post.as_bytes()).await.unwrap();
+            assert_error(&answer, ErrorCode::NotFound);
         }
         running.stop().await;
     }
@@ -822,7 +1064,7 @@ mod tests {
         let running = start(settings(), TIMEOUT);
 
         for path in [HEALTH_PATH, VERSION_PATH] {
-            let request = format!("HEAD {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+            let request = format!("HEAD {path} HTTP/1.1\r\nHost: rakitra\r\n\r\n");
             let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
             assert_eq!(answer.status, 200, "{path}");
             assert_eq!(answer.body, "", "{path}");
@@ -856,7 +1098,7 @@ mod tests {
             ("GET", REAUTH_PATH),
             ("DELETE", REAUTH_PATH),
         ] {
-            let request = format!("{method} {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+            let request = format!("{method} {path} HTTP/1.1\r\nHost: rakitra\r\n\r\n");
             let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
             assert_error(&answer, ErrorCode::MethodNotAllowed);
         }
@@ -868,17 +1110,17 @@ mod tests {
         let running = start(settings(), TIMEOUT);
 
         for request in [
-            "GET /v1/version HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
-            "DELETE /v1/session HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
-            "HEAD /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
-            "GET /nowhere HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-            "POST /v1/session HTTP/1.1\r\nHost: x\r\nContent-Length: 65537\r\n\r\n",
+            "GET /v1/version HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 2\r\n\r\n{}",
+            "DELETE /v1/session HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 2\r\n\r\n{}",
+            "HEAD /v1/health HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 2\r\n\r\n{}",
+            "GET /nowhere HTTP/1.1\r\nHost: rakitra\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "POST /v1/session HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 65537\r\n\r\n",
         ] {
             let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
             assert_eq!(answer.status, 413, "{request}: {answer:?}");
         }
         // A method that takes a body goes on to its route.
-        let post = "POST /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello";
+        let post = "POST /v1/health HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 5\r\n\r\nhello";
         let answer = exchange(&running.path, post.as_bytes()).await.unwrap();
         assert_error(&answer, ErrorCode::MethodNotAllowed);
         running.stop().await;
@@ -892,7 +1134,7 @@ mod tests {
         for request in [
             &b"NOT HTTP\r\n\r\n"[..],
             b"GET /v1/health HTTP/9.9\r\n\r\n",
-            b"GET /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
+            b"GET /v1/health HTTP/1.1\r\nHost: rakitra\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n",
             b"\x00\xff\r\n\r\n",
         ] {
             let answer = exchange(&running.path, request).await;
@@ -1187,5 +1429,102 @@ mod tests {
             ("content-length", "0"),
             ("content-length", "5")
         ])));
+    }
+
+    #[test]
+    fn api_sock_answers_to_local_names_only() {
+        use axum::http::header::{HOST, ORIGIN};
+        let with = |host: &str, origin: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(HOST, HeaderValue::from_str(host).unwrap());
+            if let Some(origin) = origin {
+                headers.insert(ORIGIN, HeaderValue::from_str(origin).unwrap());
+            }
+            local_request(&headers)
+        };
+        assert!(local_request(&HeaderMap::new()));
+        for host in [
+            "rakitra",
+            "localhost:8080",
+            "127.0.0.1:1",
+            "[::1]:8080",
+            "[::1]",
+        ] {
+            assert!(with(host, None), "{host}");
+        }
+        for host in [
+            "evil.example",
+            "localhost.evil.example",
+            "localhost:x",
+            "",
+            "127.0.0.2",
+        ] {
+            assert!(!with(host, None), "{host}");
+        }
+        assert!(with("localhost:8080", Some("http://localhost:8080")));
+        for origin in [
+            "http://evil.example",
+            "http://localhost:9",
+            "https://localhost:8080",
+            "null",
+        ] {
+            assert!(!with("localhost:8080", Some(origin)), "{origin}");
+        }
+    }
+
+    /// The status `api.sock` answers to `request_line` with `headers`.
+    async fn status_of(
+        f: &super::session::tests::Fixture,
+        request_line: &str,
+        headers: &str,
+    ) -> u16 {
+        let raw = format!("{request_line} HTTP/1.1\r\n{headers}\r\n");
+        f.raw(raw.as_bytes()).await.status
+    }
+
+    #[tokio::test]
+    async fn only_a_local_name_and_its_own_origin_are_answered() {
+        let f = super::session::tests::fixture().await;
+
+        for headers in [
+            "",
+            "Host: rakitra\r\n",
+            "Host: localhost:8443\r\n",
+            "Host: [::1]:80\r\nOrigin: http://[::1]:80\r\n",
+        ] {
+            let status = status_of(&f, "GET /v1/version", headers).await;
+            assert_eq!(status, 200, "{headers:?}");
+        }
+        for headers in [
+            "Host: example.com\r\n",
+            "Host: localhost:web\r\n",
+            "Host: localhost:\r\n",
+            "Host: rakitra\r\nOrigin: http://example.com\r\n",
+            "Host: rakitra\r\nOrigin: https://rakitra\r\n",
+            "Origin: http://rakitra\r\n",
+            "Host: caf\u{e9}\r\n",
+            "Host: rakitra\r\nOrigin: http://caf\u{e9}\r\n",
+        ] {
+            let status = status_of(&f, "GET /v1/version", headers).await;
+            assert_eq!(status, 403, "{headers:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_path_that_is_no_route_is_a_page_only_to_a_read_outside_the_api() {
+        let f = super::session::tests::fixture().await;
+
+        for line in [
+            "GET /v1",
+            "GET /v1/nothing",
+            "POST /projects",
+            "GET /_app/gone.js",
+            "HEAD /_app/gone.js",
+        ] {
+            assert_eq!(status_of(&f, line, "").await, 404, "{line}");
+        }
+        // The index of the web UI, or nothing in a build without one.
+        let status = status_of(&f, "GET /projects", "").await;
+        assert!([200, 404].contains(&status), "{status}");
     }
 }

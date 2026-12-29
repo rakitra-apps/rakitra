@@ -19,7 +19,7 @@
 </p>
 
 > [!IMPORTANT]
-> Rakitra is in active development. `v0.2.0`, the first release with the features below, **has not been published yet**, and there has been no third-party security audit. Try it on a test server, not on one you depend on.
+> Rakitra is in active development. `v0.2.0` is the first release with the features below, and there has been no third-party security audit. Try it on a test server, not on one you depend on.
 
 ## Why Rakitra
 
@@ -105,6 +105,8 @@ To install on a server, follow the [installation guide](docs/guides/installation
 |---|---|
 | Install Rakitra | [Installation](docs/guides/installation.md) |
 | Ship your first app | [First deploy](docs/guides/first-deploy.md) |
+| Run containers | [Containers](docs/guides/containers.md) |
+| Manage Docker, Podman and services | [Server management](docs/guides/server-management.md) |
 | Fix a problem | [Troubleshooting](docs/guides/troubleshooting.md) |
 | Understand the design and the decisions behind it | [Documentation index](docs/README.md) |
 | See what changed | [Changelog](CHANGELOG.md) |

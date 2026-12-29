@@ -56,6 +56,8 @@ pub enum DeploymentKind {
     Upload,
     /// A Git checkout is built.
     Git,
+    /// A container image is pulled from its registry.
+    Image,
     /// A kind this build does not know, sent by a later server.
     /// Never sent: serializing it fails.
     #[serde(other, skip_serializing)]
@@ -143,6 +145,8 @@ pub enum ProgramPlace {
     Release,
     /// Inside the toolchains directory.
     Toolchain,
+    /// Not a file: the program is a container image by digest.
+    Image,
     /// A place this build does not know, sent by a later server.
     /// Never sent: serializing it fails.
     #[serde(other, skip_serializing)]
@@ -191,13 +195,22 @@ pub enum NewDeploymentRequest {
     /// Fetches the app's Git source when the deployment's turn comes, and
     /// builds it (step 3.5c).
     Git {},
+    /// Pulls a container app's image when the deployment's turn comes, and
+    /// runs exactly what was pulled (ADR 0045).
+    Image {
+        /// The image to run from now on, such as
+        /// `docker.io/library/nginx:1.27`; the one the app names when
+        /// absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+    },
 }
 
 /// The description of an app's id in a path.
 const APP_ID: &str = "The app's id";
 
 /// `POST` on an app's deployments: a JSON body asks for a rollback or a
-/// deployment from Git, a gzip body is an upload.
+/// deployment from Git or of an image, a gzip body is an upload.
 fn create_operation() -> Operation {
     let mut create = with_id(
         with_body(
@@ -220,8 +233,8 @@ fn create_operation() -> Operation {
                     .response(
                         "409",
                         error(
-                            "deploy_queue_full, no_git_source, or conflict for a release \
-                             that was never live",
+                            "deploy_queue_full, no_git_source, container_app, or conflict \
+                             for a release that was never live",
                         ),
                     )
                     .response(
@@ -456,7 +469,7 @@ mod tests {
         assert_eq!(read::<DeploymentKind>("bundle"), DeploymentKind::Unknown);
         assert_eq!(read::<DeploymentState>("paused"), DeploymentState::Unknown);
         assert_eq!(read::<DeploymentFailure>("oom"), DeploymentFailure::Unknown);
-        assert_eq!(read::<ProgramPlace>("image"), ProgramPlace::Unknown);
+        assert_eq!(read::<ProgramPlace>("oci"), ProgramPlace::Unknown);
         assert!(serde_json::to_value(DeploymentKind::Unknown).is_err());
     }
 

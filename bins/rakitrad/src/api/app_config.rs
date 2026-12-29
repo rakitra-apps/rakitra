@@ -467,6 +467,7 @@ fn refused(error: &ConfigError) -> Response {
         ConfigError::GitSourceInvalid => ErrorCode::GitSourceInvalid,
         ConfigError::GitTokenInvalid => ErrorCode::GitTokenInvalid,
         ConfigError::NotFound => ErrorCode::NotFound,
+        ConfigError::ContainerApp => ErrorCode::ContainerApp,
         ConfigError::NoGitSource => ErrorCode::NoGitSource,
         ConfigError::GitSourceChanged => ErrorCode::GitSourceChanged,
         ConfigError::DomainTaken => ErrorCode::DomainTaken,
@@ -617,6 +618,7 @@ mod tests {
                 name: name.parse().unwrap(),
                 memory: None,
                 cpu: None,
+                runtime: rakitra_core::AppRuntime::Native,
             };
             ids.push(db.create_app(&actor, &new).await.unwrap().id.to_string());
         }

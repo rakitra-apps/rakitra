@@ -14,6 +14,7 @@ flate2.workspace = true
 # in the graph through tokio and tar.
 libc.workspace = true
 rakitra-core.workspace = true
+saphyr-parser.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

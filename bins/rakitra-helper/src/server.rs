@@ -11,7 +11,7 @@ use rakitra_ipc::{Envelope, Rejection, receive, require_peer_uid, send, send_rej
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::runner::Runner;
 use crate::system::System;
@@ -108,7 +108,15 @@ async fn handle<R: Runner>(mut stream: UnixStream, system: &System<R>) {
     match receive::<_, HelperRequest>(&mut stream, limits).await {
         Ok(request) => {
             let response = system.answer(request.body()).await;
-            info!(request_id = %request.id(), request = ?request.body(), "handled a request");
+            // A terminal is asked several times a second.
+            if matches!(
+                request.body(),
+                HelperRequest::ReadTerminal { .. } | HelperRequest::WriteTerminal { .. }
+            ) {
+                debug!(request_id = %request.id(), "handled a terminal request");
+            } else {
+                info!(request_id = %request.id(), request = ?request.body(), "handled a request");
+            }
             if let Err(error) =
                 send(&mut stream, &Envelope::new(request.id(), response), limits).await
             {
@@ -259,7 +267,7 @@ mod tests {
             answer.into_body(),
             HelperResponse::Version {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
-                protocol: 13
+                protocol: 21
             }
         );
     }
@@ -294,7 +302,7 @@ mod tests {
 
         let result = send_raw(
             &helper.path,
-            format!(r#"{{"v":13,"id":"{id}","body":"reboot"}}"#).as_bytes(),
+            format!(r#"{{"v":21,"id":"{id}","body":"reboot"}}"#).as_bytes(),
         )
         .await;
 
@@ -378,7 +386,7 @@ mod tests {
     async fn frames_at_the_helper_limit_are_read() {
         let helper = start(own_uid(), 4);
         let id = RequestId::generate();
-        let message = format!(r#"{{"v":13,"id":"{id}","body":"ping"}}"#);
+        let message = format!(r#"{{"v":21,"id":"{id}","body":"ping"}}"#);
         let mut payload = message.into_bytes();
         payload.resize(64 * 1024, b' ');
 
@@ -477,7 +485,7 @@ mod tests {
         let id = RequestId::generate();
         write_frame(
             &mut stream,
-            format!(r#"{{"v":13,"id":"{id}","body":"reboot"}}"#).as_bytes(),
+            format!(r#"{{"v":21,"id":"{id}","body":"reboot"}}"#).as_bytes(),
             helper_limits(),
         )
         .await

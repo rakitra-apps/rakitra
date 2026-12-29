@@ -343,6 +343,7 @@ fn git_item() -> PathItem {
                 .response("401", error(NO_SESSION))
                 .response("403", error(CHANGE_FORBIDDEN))
                 .response("404", error("No such app"))
+                .response("409", error("container_app"))
                 .response("422", error("git_source_invalid")),
         ),
         "GitSourceRequest",
@@ -897,7 +898,7 @@ mod tests {
         );
         assert_eq!(
             responses(APP_GIT_PATH, "put"),
-            ["200", "400", "401", "403", "404", "422", "default"]
+            ["200", "400", "401", "403", "404", "409", "422", "default"]
         );
         assert_eq!(
             description(APP_GIT_PATH, "put", "422"),

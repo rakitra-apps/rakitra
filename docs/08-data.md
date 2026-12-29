@@ -69,7 +69,7 @@ All tables are `STRICT`, and length limits are also checked by `CHECK` constrain
 | `servers` | `id`, `name`, `role`, `created_at` | `name` unique. `role` is `main` or `worker`, with at most one `main` (partial unique index). |
 | `projects` | `id`, `name`, `created_at` | `name` unique across the installation. |
 | `environments` | `id`, `project_id`, `name`, `created_at` | `name` unique per project. |
-| `apps` | `id`, `environment_id`, `server_id`, `name`, `memory_bytes`, `cpu_percent`, `created_at` | `name` unique across the installation, because the app runs as Linux user `rk-<app>` on any server. Memory and CPU limits may be `NULL` (no limit of its own). |
+| `apps` | `id`, `environment_id`, `server_id`, `name`, `memory_bytes`, `cpu_percent`, `created_at`, `runtime`, `image`, `container_port` | `name` unique across the installation, because the app runs as Linux user `rk-<app>` on any server. Memory and CPU limits may be `NULL` (no limit of its own). `runtime` is `native`, `podman` or `docker` and never changes; `image` and `container_port` are set for a container app and `NULL` for a native one (migration `0025`, [amendment 1.2](adr/0045-container-runtime.md#amendment-12)). |
 | `domains` | `id`, `app_id` (NULL for the panel domain, [ADR 0023](adr/0023-panel-domain-row.md)), `host`, `wildcard`, `created_at`, `redirect_to` | `host` is the canonical hostname. For a wildcard, `host` is the hostname under `*.` and `wildcard` is 1. The pair `(host, wildcard)` is unique, so one host belongs to only one app. An exact hostname and a wildcard above it may both exist; the exact one wins in routing. `redirect_to` is the target domain id, or NULL ([domain redirect](#domain-redirect-migration-0015)). |
 
 - Every `CHECK` states the same rule as the types in `rakitra-core` ([name and value rules](06-interfaces.md#name-and-value-rules)): canonical UUIDv7 ids, names, hostnames, memory and CPU limits. So the database still rejects wrong values even if the Rust code has a bug. Tests try the same values against both, including with property tests, and confirm the answers match. They run on the hardened writer connection, proving the `CHECK`s run with `trusted_schema=OFF`.
@@ -122,7 +122,7 @@ Env var values are sealed by `rakitra-crypto` ([ADR 0008](adr/0008-secret-encryp
 | Table | Columns | Rules |
 |---|---|---|
 | `users` | `id`, `username` | UUIDv7. Username follows the name rules, 1 to 32 characters, unique. |
-| `users` | `role` | Only `owner` in the MVP. Other roles arrive in Phase 2. |
+| `users` | `role` | Only `owner` in the MVP. Other roles arrive in Phase 3. |
 | `credentials` | `user_id`, `kind`, `slot` | Primary key. `kind` is `password`, `totp` or `recovery`. Slot 0 for password and TOTP, 0 to 9 for recovery codes. |
 | `credentials` | `value` | Password: version 1 hash, exactly 49 bytes. TOTP: sealed secret format version 1, exactly 65 bytes. Recovery: SHA-256, 32 bytes. |
 | `credentials` | `key_id` | TOTP only, equal to the key id in the sealed header, as for `env_vars`. |
@@ -237,6 +237,16 @@ The design is in [ADR 0011](adr/0011-deployments-and-releases.md).
 - `dns_providers` (`id`, `name`, `kind`, `config`, `sealed`, `key_id`, `created_at`) holds DNS-01 providers ([ADR 0042](adr/0042-dns-01.md)). `name` is unique (slug ≤ 63), `kind` a slug ≤ 32, `config` a JSON object ≤ 2,048 bytes without secrets. At most 32 providers.
 - Credentials are stored only sealed ([ADR 0008, amendment 9.1](adr/0008-secret-encryption.md#amendment-91-dns-provider-credentials)); a CHECK holds the shape (46 to 4,141 bytes, `key_id` equal to the header).
 - Operations: `add_dns_provider` (audit `dns_provider.add`; a duplicate name gives `Duplicate`, a full table `Full`), `dns_providers` (without credentials), `open_dns_providers`, `remove_dns_provider` (audit `dns_provider.remove`) and rotation (`dns_provider.rekey`).
+
+### Server secrets and configs (migration 0030)
+
+- `server_items` (`id`, `server_id`, `kind`, `name`, `sealed`, `key_id`, `updated_at`) holds Rakitra's own secrets and configs ([ADR 0052](adr/0052-server-secrets-and-configs.md)). `id` is `<server>/<kind>/<name>` and is in the AAD of the sealed value, so a value moved to another row does not open. At most 128 of each kind per server; removing the server removes them.
+- Operations: `set_server_item` (audit `server.secret.set` or `server.config.set`), `server_items` (without values), `server_item`, `remove_server_item` (audit `.remove`) and rotation (`server_item.rekey`).
+
+### Containers that use them (migration 0031)
+
+- `server_container_items` (`server_id`, `engine`, `container`, `container_id`, `pod`, `kind`, `name`, `restarts`, `stopped`) records which container reads which secrets and configs, with names only. The files are in memory, so this is what puts them back after a reboot. Removing the server removes the rows.
+- Operations: `record_container_items` (replaces the rows of one container), `container_items`, `forget_container_items` and `set_container_stopped`. They are bookkeeping and not audited. `remove_server_item` answers `InUse` while a row names the item.
 
 ### Certificates (migration 0014)
 

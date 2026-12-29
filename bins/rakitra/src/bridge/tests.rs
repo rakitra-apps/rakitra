@@ -525,3 +525,52 @@ fn each_read_from_rakitrad_asks_for_16_kib() {
     assert!(!pump(&mut asks, &mut Vec::new()).unwrap());
     assert_eq!(asks.0, [16 * 1024]);
 }
+
+const UPGRADE: &[u8] = b"GET /t HTTP/1.1\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n";
+
+#[test]
+fn after_a_switch_the_bytes_go_both_ways_until_rakitrad_closes() {
+    let daemon = server(1, |mut stream| {
+        let request = read_request(&stream);
+        stream
+            .write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\nhello")
+            .unwrap();
+        let mut typed = [0; 4];
+        stream.read_exact(&mut typed).unwrap();
+        stream.write_all(&typed).unwrap();
+        request
+    });
+    let input = [UPGRADE, b"ping"].concat();
+
+    let (result, output) = bridged(daemon.path(), Cursor::new(input), Vec::new());
+
+    result.unwrap();
+    assert_eq!(output, b"HTTP/1.1 101 Switching Protocols\r\n\r\nhelloping");
+    assert_eq!(daemon.join(), [UPGRADE.to_vec()]);
+}
+
+#[test]
+fn a_refused_switch_leaves_the_bridge_taking_requests() {
+    let daemon = server(2, answer_with(b"HTTP/1.1 403 Forbidden\r\n\r\n"));
+    let input = [UPGRADE, UPGRADE].concat();
+
+    let (result, output) = bridged(daemon.path(), Cursor::new(input), Vec::new());
+
+    result.unwrap();
+    assert_eq!(
+        output,
+        b"HTTP/1.1 403 Forbidden\r\n\r\nHTTP/1.1 403 Forbidden\r\n\r\n"
+    );
+    assert_eq!(daemon.join().len(), 2);
+}
+
+#[test]
+fn a_switch_rakitrad_does_not_answer_is_an_error() {
+    let daemon = server(1, |stream| read_request(&stream));
+
+    let (result, output) = bridged(daemon.path(), Cursor::new(UPGRADE), Vec::new());
+
+    assert!(matches!(result, Err(BridgeError::Unanswered)));
+    assert_eq!(output.len(), 0);
+    daemon.join();
+}

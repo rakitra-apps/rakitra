@@ -257,3 +257,61 @@ async fn a_token_no_key_here_opens_fails_the_build_before_the_helper() {
     assert_eq!(f.driver().calls(), Vec::<String>::new());
     assert_eq!(f.releases(), []);
 }
+
+/// A container app of `compose` or of one image, built from its Git source.
+async fn a_git_container(compose: bool, files: &[(&str, &str)]) -> (Fixture, Deployment) {
+    let f = fixture().await;
+    let new = NewApp {
+        environment_id: f.app.environment_id,
+        server_id: f.app.server_id,
+        name: "box".parse().unwrap(),
+        memory: None,
+        cpu: None,
+        runtime: rakitra_core::AppRuntime::Container(rakitra_core::Container {
+            engine: rakitra_core::ContainerEngine::Podman,
+            image: None,
+            compose,
+            port: "80".parse().unwrap(),
+            options: rakitra_core::ContainerOptions::default(),
+        }),
+    };
+    let app = f.db().create_app(&owner(), &new).await.unwrap();
+    f.db()
+        .set_git_source(
+            &owner(),
+            app.id,
+            &URL.parse().unwrap(),
+            &"main".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    let deployment = f
+        .db()
+        .queue_deployment(&owner(), app.id, DeploymentKind::Git, None)
+        .await
+        .unwrap();
+    // The helper makes the app's folder; the fake one does not.
+    fs::create_dir_all(f.deployer.layout.apps.join("box")).unwrap();
+    write_files(&f.dir.path().join("cache/box/fetch"), files);
+    (f, deployment)
+}
+
+#[tokio::test]
+async fn a_container_app_is_built_from_what_was_fetched() {
+    rakitra_testkit::log::init();
+    let dockerfile = ("Dockerfile", "FROM docker.io/library/busybox\n");
+    let compose = ("compose.yaml", "services:\n  web:\n    build: .\n");
+    for (is_compose, files) in [(false, vec![dockerfile]), (true, vec![dockerfile, compose])] {
+        let (f, deployment) = a_git_container(is_compose, &files).await;
+
+        f.deployer.drain().await;
+
+        assert_eq!(f.fetches().len(), 1, "{is_compose}");
+        let calls = f.driver().calls();
+        assert!(
+            calls.iter().any(|call| call.starts_with("build")),
+            "{is_compose}: {calls:?}"
+        );
+        assert!(!f.source_dir(&deployment).exists());
+    }
+}

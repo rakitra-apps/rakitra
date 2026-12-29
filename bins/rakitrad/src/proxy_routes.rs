@@ -956,6 +956,7 @@ mod tests {
             name: "web".parse().unwrap(),
             memory: None,
             cpu: None,
+            runtime: rakitra_core::AppRuntime::Native,
         };
         let app = database.create_app(&actor, &new).await.unwrap().id;
         Fixture {
@@ -1605,6 +1606,7 @@ mod tests {
             name: "far".parse().unwrap(),
             memory: None,
             cpu: None,
+            runtime: rakitra_core::AppRuntime::Native,
         };
         let far = f.database.create_app(&actor, &new).await.unwrap();
         let host: DomainHost = "far.test".parse().unwrap();
@@ -1651,6 +1653,7 @@ mod tests {
             name: "far".parse().unwrap(),
             memory: None,
             cpu: None,
+            runtime: rakitra_core::AppRuntime::Native,
         };
         let far = f.database.create_app(&actor, &new).await.unwrap();
         let host: DomainHost = "far.test".parse().unwrap();
@@ -1786,6 +1789,7 @@ mod tests {
             name: "near".parse().unwrap(),
             memory: None,
             cpu: None,
+            runtime: rakitra_core::AppRuntime::Native,
         };
         let app = f.database.create_app(&actor, &placed).await.unwrap();
         let host: DomainHost = "again.test".parse().unwrap();

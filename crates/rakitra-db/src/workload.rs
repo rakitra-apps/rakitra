@@ -6,11 +6,13 @@
 //! `rakitra_core` types parse with. Such a row is reported as
 //! [`DbError::Corrupt`], never passed on.
 
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use rakitra_core::{
-    AppId, AppName, CpuQuota, DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname,
-    MemorySize, ProjectId, ProjectName, ServerId, ServerName, WildcardHost,
+    AppId, AppName, AppRuntime, Capability, Container, ContainerOptions, ContainerPort, CpuQuota,
+    DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname, MemorySize, ProjectId,
+    ProjectName, ServerId, ServerName, WildcardHost,
 };
 
 use crate::DbError;
@@ -90,6 +92,8 @@ pub struct NewApp {
     pub memory: Option<MemorySize>,
     /// Its CPU limit; `None` for no limit of its own.
     pub cpu: Option<CpuQuota>,
+    /// How it runs; it never changes.
+    pub runtime: AppRuntime,
 }
 
 /// An app.
@@ -108,6 +112,8 @@ pub struct App {
     pub memory: Option<MemorySize>,
     /// Its CPU limit; `None` for no limit of its own.
     pub cpu: Option<CpuQuota>,
+    /// How it runs, as chosen when it was created.
+    pub runtime: AppRuntime,
     /// When it was created, in Unix milliseconds.
     pub created_at_unix_ms: i64,
 }
@@ -154,7 +160,8 @@ pub(crate) type ProjectRow = (String, String, i64);
 pub(crate) type EnvironmentRow = (String, String, String, i64);
 
 /// The columns of `SELECT id, environment_id, server_id, name,
-/// memory_bytes, cpu_percent, created_at FROM apps`.
+/// memory_bytes, cpu_percent, created_at, runtime, image, container_port,
+/// writable_root, capabilities, compose FROM apps`.
 pub(crate) type AppRow = (
     String,
     String,
@@ -163,6 +170,12 @@ pub(crate) type AppRow = (
     Option<i64>,
     Option<i64>,
     i64,
+    String,
+    Option<String>,
+    Option<i64>,
+    bool,
+    String,
+    bool,
 );
 
 /// The columns of an [`AppRow`] followed by the project's id and name and
@@ -175,6 +188,12 @@ pub(crate) type AppListingRow = (
     Option<i64>,
     Option<i64>,
     i64,
+    String,
+    Option<String>,
+    Option<i64>,
+    bool,
+    String,
+    bool,
     String,
     String,
     String,
@@ -232,7 +251,21 @@ pub(crate) fn environment(
 
 /// Decodes a stored app.
 pub(crate) fn app(
-    (id, environment_id, server_id, name, memory, cpu, created): AppRow,
+    (
+        id,
+        environment_id,
+        server_id,
+        name,
+        memory,
+        cpu,
+        created,
+        runtime,
+        image,
+        container_port,
+        writable_root,
+        capabilities,
+        compose,
+    ): AppRow,
 ) -> Result<App, DbError> {
     let memory = memory
         .map(|bytes| {
@@ -257,8 +290,87 @@ pub(crate) fn app(
         name: parse(&name, "app name")?,
         memory,
         cpu,
+        runtime: app_runtime(
+            &runtime,
+            image,
+            container_port,
+            writable_root,
+            &capabilities,
+            compose,
+        )?,
         created_at_unix_ms: created,
     })
+}
+
+/// Decodes how a stored app runs.
+fn app_runtime(
+    runtime: &str,
+    image: Option<String>,
+    port: Option<i64>,
+    writable_root: bool,
+    capabilities: &str,
+    compose: bool,
+) -> Result<AppRuntime, DbError> {
+    let corrupt = || DbError::Corrupt {
+        what: "app runtime",
+    };
+    if runtime == "native" {
+        return match (image, port, writable_root, capabilities, compose) {
+            (None, None, false, "", false) => Ok(AppRuntime::Native),
+            _ => Err(corrupt()),
+        };
+    }
+    let Some(port) = port else {
+        return Err(corrupt());
+    };
+    if compose && image.is_some() {
+        return Err(corrupt());
+    }
+    Ok(AppRuntime::Container(Container {
+        compose,
+        engine: parse(runtime, "app runtime")?,
+        image: image
+            .as_deref()
+            .map(|image| parse(image, "app image"))
+            .transpose()?,
+        port: u16::try_from(port)
+            .ok()
+            .and_then(|port| ContainerPort::try_from(port).ok())
+            .ok_or(DbError::Corrupt {
+                what: "app container port",
+            })?,
+        options: ContainerOptions {
+            writable_root,
+            capabilities: capability_set(capabilities)?,
+        },
+    }))
+}
+
+/// The capabilities as they are stored: their names separated by commas,
+/// each once and in order.
+fn capability_set(stored: &str) -> Result<BTreeSet<Capability>, DbError> {
+    let corrupt = || DbError::Corrupt {
+        what: "app capabilities",
+    };
+    if stored.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let set = stored
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<BTreeSet<Capability>, _>>()
+        .map_err(|_| corrupt())?;
+    if capability_list(&set) == stored {
+        Ok(set)
+    } else {
+        Err(corrupt())
+    }
+}
+
+/// [`capability_set`] the other way.
+pub(crate) fn capability_list(set: &BTreeSet<Capability>) -> String {
+    let names: Vec<&str> = set.iter().map(|capability| capability.as_str()).collect();
+    names.join(",")
 }
 
 /// Decodes an app and the names of where it lives.
@@ -271,13 +383,33 @@ pub(crate) fn app_listing(
         memory,
         cpu,
         created,
+        runtime,
+        image,
+        container_port,
+        writable_root,
+        capabilities,
+        compose,
         project_id,
         project_name,
         environment_name,
     ): AppListingRow,
 ) -> Result<AppListing, DbError> {
     Ok(AppListing {
-        app: app((id, environment_id, server_id, name, memory, cpu, created))?,
+        app: app((
+            id,
+            environment_id,
+            server_id,
+            name,
+            memory,
+            cpu,
+            created,
+            runtime,
+            image,
+            container_port,
+            writable_root,
+            capabilities,
+            compose,
+        ))?,
         project_id: parse(&project_id, "project id")?,
         project_name: parse(&project_name, "project name")?,
         environment_name: parse(&environment_name, "environment name")?,

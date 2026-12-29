@@ -75,6 +75,7 @@ async fn web(f: &Fixture) -> AppId {
         name: "web".parse().unwrap(),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     db.create_app(&actor, &new).await.unwrap().id
 }
@@ -157,7 +158,7 @@ fn dechunk(body: &str) -> String {
 /// Opens a stream and reads its head; the connection stays open.
 async fn open(f: &Fixture, target: &str, headers: &[(&str, String)]) -> (UnixStream, String) {
     let mut stream = UnixStream::connect(&f.running.path).await.unwrap();
-    let mut raw = format!("GET {target} HTTP/1.1\r\nHost: rakitrad\r\n");
+    let mut raw = format!("GET {target} HTTP/1.1\r\nHost: rakitra\r\n");
     for (name, value) in headers {
         write!(raw, "{name}: {value}\r\n").unwrap();
     }

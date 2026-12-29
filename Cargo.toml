@@ -3,7 +3,7 @@ resolver = "3"
 members = ["bins/*", "crates/*", "tools/budget", "tools/vm", "xtask"]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -51,6 +51,7 @@ rakitra-ipc = { path = "crates/rakitra-ipc" }
 rakitra-proxy = { path = "bins/rakitra-proxy" }
 rakitra-runtime = { path = "crates/rakitra-runtime" }
 rakitra-testkit = { path = "crates/rakitra-testkit" }
+rakitra-tokens = { path = "crates/rakitra-tokens" }
 rakitrad = { path = "bins/rakitrad" }
 # SQLite with the library bundled, so its version is pinned by Cargo.lock
 # (ADR 0003). No statement cache: fewer dependencies.
@@ -67,6 +68,10 @@ aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sy
 # used directly to read the names and dates of a certificate.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
+# The terminal of server management (ADR 0050). Both already in the graph
+# through axum.
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # The names of a TLS-ALPN-01 challenge certificate in rakitra-proxy (RFC 8737 makes its
 # acmeIdentifier extension critical, which rustls-webpki refuses). Approved by the owner
@@ -88,7 +93,13 @@ instant-acme = { version = "0.8.6", default-features = false, features = ["aws-l
 # approved by the owner 2026-12-16). Already in the graph through axum.
 http-body-util = { version = "0.1.5", default-features = false }
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
+# The web UI, embedded in rakitrad (ADR 0054). `debug-embed`: a debug build
+# serves what was built into it too.
+rust-embed = { version = "8.14", default-features = false, features = ["debug-embed"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# The YAML tokenizer of the Compose reader in rakitra-build (ADR 0046, approved by the owner
+# 2026-12-27): events only, so anchors, aliases and tags are seen and refused.
+saphyr-parser = { version = "0.0.11", default-features = false }
 # syn 2 and syn 3 must not both be in the graph (deny.toml bans duplicate
 # versions), and serde_derive still needs syn 2. Until it moves to syn 3,
 # thiserror is held at 2.0.18 here and tokio-macros at 2.7.1 in Cargo.lock;
@@ -130,6 +141,10 @@ landlock = { version = "0.4.8", default-features = false }
 # seccomp-bpf for rakitra-run (ADR 0039, approved by the owner 2026-12-23):
 # compiles the filter in Rust and installs it; `unsafe` stays in the crate.
 seccompiler = { version = "0.5", default-features = false }
+
+# The terminal UI of `rakitra tui` (ADR 0057): widgets and the crossterm
+# backend, nothing else.
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
 # Dev-only
 proptest = { version = "1.12", default-features = false, features = ["std"] }

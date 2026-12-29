@@ -13,7 +13,8 @@ use rakitra_api::{
 };
 use rakitra_core::{AppId, DeploymentId};
 use rakitra_db::{
-    Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Release, StartProgram,
+    Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Release, ReleaseRun,
+    StartProgram,
 };
 use serde::Serialize;
 use tracing::error;
@@ -106,6 +107,9 @@ pub(super) async fn create(
             deployments::rollback(&app.database, permit, id, &release_id).await
         }
         NewDeploymentRequest::Git {} => deployments::queue_git(&app.database, permit, id).await,
+        NewDeploymentRequest::Image { image } => {
+            deployments::queue_image(&app.database, permit, id, image.as_deref()).await
+        }
     };
     if queued.is_ok() {
         app.deploys.wake();
@@ -207,6 +211,10 @@ fn respond<T: Serialize>(status: StatusCode, body: Result<T, DeployError>) -> Re
             DeployError::NeverLive => ErrorCode::Conflict,
             DeployError::QueueFull => ErrorCode::DeployQueueFull,
             DeployError::NoGitSource => ErrorCode::NoGitSource,
+            DeployError::ContainerApp => ErrorCode::ContainerApp,
+            DeployError::NotContainerApp => ErrorCode::NotContainerApp,
+            DeployError::BuiltFromSource => ErrorCode::BuiltFromSource,
+            DeployError::ImageInvalid => ErrorCode::ContainerImageInvalid,
             DeployError::Internal(cause) => {
                 error!(
                     error = format!("{cause:#}"),
@@ -228,6 +236,7 @@ fn deployment_info(deployment: &Deployment) -> DeploymentInfo {
             DeploymentKind::Rollback => ApiKind::Rollback,
             DeploymentKind::Upload => ApiKind::Upload,
             DeploymentKind::Git => ApiKind::Git,
+            DeploymentKind::Image => ApiKind::Image,
         },
         state: match deployment.state {
             DeploymentState::Queued => ApiState::Queued,
@@ -251,16 +260,31 @@ fn deployment_info(deployment: &Deployment) -> DeploymentInfo {
 
 /// A release, as the API shows it.
 fn release_info(release: &Release, live: bool) -> ReleaseInfo {
-    let (program_place, program) = match &release.start.program {
-        StartProgram::Release(path) => (ProgramPlace::Release, path.to_string()),
-        StartProgram::Toolchain(path) => (ProgramPlace::Toolchain, path.to_string()),
+    let (program_place, program, args) = match &release.run {
+        ReleaseRun::Program(start) => {
+            let args = start.args.iter().map(ToString::to_string).collect();
+            match &start.program {
+                StartProgram::Release(path) => (ProgramPlace::Release, path.to_string(), args),
+                StartProgram::Toolchain(path) => (ProgramPlace::Toolchain, path.to_string(), args),
+            }
+        }
+        ReleaseRun::Image(image) => (ProgramPlace::Image, image.to_string(), Vec::new()),
+        // A Compose app: one "name=image" for each service.
+        ReleaseRun::Services(services) => {
+            let images = services
+                .as_slice()
+                .iter()
+                .map(|service| format!("{}={}", service.name.as_str(), service.image))
+                .collect();
+            (ProgramPlace::Image, "compose".to_owned(), images)
+        }
     };
     ReleaseInfo {
         id: release.id.to_string(),
         app_id: release.app_id.to_string(),
         program_place,
         program,
-        args: release.start.args.iter().map(ToString::to_string).collect(),
+        args,
         live,
         created_at_unix_ms: release.created_at_unix_ms,
         live_at_unix_ms: release.live_at_unix_ms,
@@ -308,6 +332,7 @@ mod tests {
             name: "web".parse().unwrap(),
             memory: None,
             cpu: None,
+            runtime: rakitra_core::AppRuntime::Native,
         };
         db.create_app(&owner(), &new).await.unwrap().id
     }
@@ -374,7 +399,7 @@ mod tests {
         archive: &[u8],
     ) -> crate::server::tests::Answer {
         let mut raw = format!(
-            "POST {} HTTP/1.1\r\nHost: rakitrad\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\n",
+            "POST {} HTTP/1.1\r\nHost: rakitra\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\n",
             at(APP_DEPLOYMENTS_PATH, app),
             archive.len()
         );

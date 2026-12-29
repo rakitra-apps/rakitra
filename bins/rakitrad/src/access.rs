@@ -63,10 +63,17 @@ pub enum Operation {
     Change,
     /// Delete a project.
     DeleteProject,
+    /// Relax the defaults of a container app (ADR 0045).
+    RelaxContainer,
+    /// Connect an app to an address, or turn its strict mode off (ADR 0049).
+    RelaxNetwork,
     /// Read an env var's value.
     ViewSecret,
     /// Add, change or remove servers and DNS providers.
     ManageServers,
+    /// Create or remove the containers and other resources of a server, or
+    /// open a terminal in one (ADR 0048).
+    ManageResources,
     /// Create or delete users, or change their role.
     ManageUsers,
     /// Change one's own password, TOTP or recovery codes.
@@ -98,8 +105,11 @@ impl Operation {
         matches!(
             self,
             Self::DeleteProject
+                | Self::RelaxContainer
+                | Self::RelaxNetwork
                 | Self::ViewSecret
                 | Self::ManageServers
+                | Self::ManageResources
                 | Self::ManageUsers
                 | Self::ChangeOwnCredentials
                 | Self::ResetPassword
@@ -170,8 +180,11 @@ ops!(
     Read,
     Change,
     DeleteProject,
+    RelaxContainer,
+    RelaxNetwork,
     ViewSecret,
     ManageServers,
+    ManageResources,
     ManageUsers,
     ChangeOwnCredentials,
     ListUsers,
@@ -397,12 +410,15 @@ mod tests {
     use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
     const NOW: i64 = 1_796_947_200_000;
-    const ALL: [Operation; 16] = [
+    const ALL: [Operation; 19] = [
         Operation::Read,
         Operation::Change,
         Operation::DeleteProject,
+        Operation::RelaxContainer,
+        Operation::RelaxNetwork,
         Operation::ViewSecret,
         Operation::ManageServers,
+        Operation::ManageResources,
         Operation::ManageUsers,
         Operation::ChangeOwnCredentials,
         Operation::ListUsers,
@@ -617,8 +633,11 @@ mod tests {
             ops::Read::OPERATION,
             ops::Change::OPERATION,
             ops::DeleteProject::OPERATION,
+            ops::RelaxContainer::OPERATION,
+            ops::RelaxNetwork::OPERATION,
             ops::ViewSecret::OPERATION,
             ops::ManageServers::OPERATION,
+            ops::ManageResources::OPERATION,
             ops::ManageUsers::OPERATION,
             ops::ChangeOwnCredentials::OPERATION,
             ops::ListUsers::OPERATION,
@@ -643,8 +662,11 @@ mod tests {
             sudo,
             [
                 Operation::DeleteProject,
+                Operation::RelaxContainer,
+                Operation::RelaxNetwork,
                 Operation::ViewSecret,
                 Operation::ManageServers,
+                Operation::ManageResources,
                 Operation::ManageUsers,
                 Operation::ChangeOwnCredentials,
                 Operation::ResetPassword,

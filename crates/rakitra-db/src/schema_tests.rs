@@ -39,7 +39,10 @@ fn fixture() -> Fixture {
         "INSERT INTO projects VALUES ('{PROJECT}', 'fixture', 0);
          INSERT INTO environments VALUES ('{ENVIRONMENT}', '{PROJECT}', 'fixture', 0);
          INSERT INTO servers VALUES ('{SERVER}', 'fixture', 'main', 0);
-         INSERT INTO apps VALUES ('{APP}', '{ENVIRONMENT}', '{SERVER}', 'fixture', NULL, NULL, 0);"
+         INSERT INTO apps
+             (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at,
+              runtime, image, container_port)
+             VALUES ('{APP}', '{ENVIRONMENT}', '{SERVER}', 'fixture', NULL, NULL, 0, 'native', NULL, NULL);"
     ))
     .unwrap();
     Fixture { _dir: dir, conn }
@@ -131,7 +134,10 @@ fn server_name(conn: &Connection, name: &str) -> Answer {
 fn app_name(conn: &Connection, name: &str) -> Answer {
     probe(
         conn,
-        "INSERT INTO apps VALUES (?1, ?2, ?3, ?4, NULL, NULL, 0)",
+        "INSERT INTO apps
+             (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at,
+              runtime, image, container_port)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL, 0, 'native', NULL, NULL)",
         params![PROBE, ENVIRONMENT, SERVER, name],
     )
 }
@@ -155,9 +161,46 @@ fn domain(conn: &Connection, host: &str, wildcard: bool) -> Answer {
 fn limits(conn: &Connection, memory: Option<i64>, cpu: Option<i64>) -> Answer {
     probe(
         conn,
-        "INSERT INTO apps VALUES (?1, ?2, ?3, 'probe', ?4, ?5, 0)",
+        "INSERT INTO apps
+             (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at,
+              runtime, image, container_port)
+             VALUES (?1, ?2, ?3, 'probe', ?4, ?5, 0, 'native', NULL, NULL)",
         params![PROBE, ENVIRONMENT, SERVER, memory, cpu],
     )
+}
+
+#[test]
+fn only_a_container_app_has_an_image_and_a_port() {
+    let longest = "a".repeat(255);
+    let too_long = "a".repeat(256);
+    let cases: &[(&str, Option<&str>, Option<i64>, Answer)] = &[
+        ("native", None, None, Answer::Written),
+        ("podman", Some("a.io/app"), Some(1), Answer::Written),
+        ("docker", Some(&longest), Some(65535), Answer::Written),
+        ("lxc", Some("a.io/app"), Some(80), Answer::Refused),
+        ("native", Some("a.io/app"), None, Answer::Refused),
+        ("native", None, Some(80), Answer::Refused),
+        // Built from its source, so it has no image to pull (0027).
+        ("podman", None, Some(80), Answer::Written),
+        ("podman", Some("a.io/app"), None, Answer::Refused),
+        ("podman", Some(""), Some(80), Answer::Refused),
+        ("podman", Some(&too_long), Some(80), Answer::Refused),
+        ("podman", Some("a.io/app"), Some(0), Answer::Refused),
+        ("podman", Some("a.io/app"), Some(65536), Answer::Refused),
+    ];
+    for &(runtime, image, port, ref expected) in cases {
+        let answer = with_fixture(|conn| {
+            probe(
+                conn,
+                "INSERT INTO apps
+             (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at,
+              runtime, image, container_port)
+             VALUES (?1, ?2, ?3, 'probe', NULL, NULL, 0, ?4, ?5, ?6)",
+                params![PROBE, ENVIRONMENT, SERVER, runtime, image, port],
+            )
+        });
+        assert_eq!(&answer, expected, "{runtime} {image:?} {port:?}");
+    }
 }
 
 /// Asserts the database and Rust agree on every name column for `text`.
@@ -456,7 +499,10 @@ fn references_must_exist() {
                 PROBE,
             ),
             (
-                "INSERT INTO apps VALUES (?1, ?2, ?3, 'probe', NULL, NULL, 0)",
+                "INSERT INTO apps
+             (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at,
+              runtime, image, container_port)
+             VALUES (?1, ?2, ?3, 'probe', NULL, NULL, 0, 'native', NULL, NULL)",
                 PROBE,
             ),
             (
@@ -473,7 +519,10 @@ fn references_must_exist() {
         }
         let no_server = probe(
             conn,
-            "INSERT INTO apps VALUES (?1, ?2, ?3, 'probe', NULL, NULL, 0)",
+            "INSERT INTO apps
+             (id, environment_id, server_id, name, memory_bytes, cpu_percent, created_at,
+              runtime, image, container_port)
+             VALUES (?1, ?2, ?3, 'probe', NULL, NULL, 0, 'native', NULL, NULL)",
             params![PROBE, ENVIRONMENT, PROBE],
         );
         assert_eq!(no_server, Answer::InUse);
@@ -676,8 +725,8 @@ fn a_version_14_database_keeps_its_domains_through_migration_15() {
 
 #[test]
 fn app_ports_are_not_stored_yet() {
-    // Ports belong to running instances, which come with deployments
-    // (step 3.x); 0002 has no column for them. This keeps that visible.
+    // The port on the host belongs to a running instance, not to the app.
+    // The only port an app has is the one inside its container (0025).
     with_fixture(|conn| {
         let columns: Vec<String> = conn
             .prepare("SELECT name FROM pragma_table_info('apps')")
@@ -686,10 +735,8 @@ fn app_ports_are_not_stored_yet() {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert!(
-            !columns.iter().any(|column| column.contains("port")),
-            "{columns:?}"
-        );
+        let ports: Vec<&String> = columns.iter().filter(|c| c.contains("port")).collect();
+        assert_eq!(ports, ["container_port"], "{columns:?}");
         assert!(AppPort::MIN < AppPort::MAX);
     });
 }

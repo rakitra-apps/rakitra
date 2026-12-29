@@ -16,10 +16,10 @@ Each phase has completion criteria. The next phase starts only after the criteri
 
 ## Phase 1: MVP (end-to-end native deployment, multi-server)
 
-**Status:** closed by the owner on 2026-12-26 with open debts. `v0.2.0` is not released yet. Details are in the [work plan](roadmap/fase-1.md).
+**Status:** complete, with no open debt (owner decision, 2026-12-27). `v0.2.0` was released on 2026-12-26. Details are in the [work plan](roadmap/fase-1.md).
 
 - One-line installer (`get.rakitra.app`) and `rakitra setup` (`strict` and `standard` profiles, nftables)
-- Tier 1 distributions: Debian, Ubuntu and Alpine, with `ServiceManager` for systemd **and** OpenRC plus `rakitra-run`, and a CI test matrix per distribution (a release requirement in [gitflow](dev/gitflow.md#release))
+- Tier 1 distributions: Debian, Ubuntu and Alpine, with `ServiceManager` for systemd **and** OpenRC plus `rakitra-run`, and system tests per distribution before a release ([gitflow](dev/gitflow.md#release))
 - `rakitra-proxy`: routing, ACME HTTP-01 and **DNS-01 (all MVP providers, RFC 2136 and acme-dns)**, redirects, static files
 - Native deployment: static, Node, Go and prebuilt binaries. Deploy from Git (GitHub and GitLab webhooks) and by upload
 - **Multi-server:** main and agent roles, join tokens, mTLS, desired state cached on workers
@@ -35,30 +35,38 @@ Order of work inside the phase: single server on Debian and Ubuntu, then proxy a
 
 Steps and progress: [roadmap/fase-1.md](roadmap/fase-1.md).
 
-## Phase 2: Containers, databases, full authentication, basic web UI
+## Phase 2: Containers, server management, basic web UI
 
-- Basic web UI (SvelteKit `adapter-static` in `web/`, assets embedded in `rakitrad` with a strict CSP, TypeScript client from OpenAPI, web lint gate and axe): login with TOTP, server overview, apps, deployments (live build logs), domains and TLS, env and secrets, servers, DNS, audit log, settings (panel access), active sessions, and a "Source" link (AGPL section 13)
+**Status:** in progress. Containers come first (owner decision, 2026-12-27). Steps and progress: [roadmap/fase-2.md](roadmap/fase-2.md).
+
 - Podman and Docker drivers, Dockerfile, Compose
-- Phase 1 debts: Node apps on Alpine, and static sites on workers
-- Managed databases with S3 backups
-- Passkeys, API tokens, RBAC
+- Connections between apps: declared app to app connections for native, Podman and Docker apps, with strict rules per app (optional, off by default)
+- Management of Docker and Podman resources and of the native services of a server, with Rakitra's own encrypted secrets and configs and its own logs; Docker Swarm is left out
+- Basic web UI (SvelteKit `adapter-static` in `web/`, assets embedded in `rakitrad` with a strict CSP, TypeScript client from OpenAPI, web lint gate and axe): login with TOTP, server overview, apps, deployments (live build logs), domains and TLS, env and secrets, servers, DNS, Docker and Podman resources, audit log, settings (panel access), active sessions, and a "Source" link (AGPL section 13)
 - Terminal UI
 
-## Phase 3: Remote access and SSO
+## Phase 3: Full authentication and databases
+
+Moved out of Phase 2 on 2026-12-27. Steps: [roadmap/fase-3.md](roadmap/fase-3.md). ADRs written before that date use the older phase numbers (their Phase 3 and later are now one higher).
+
+- Passkeys, API tokens, RBAC
+- Managed databases with S3 backups
+
+## Phase 4: Remote access and SSO
 
 - WireGuard server and `rakitra-vpn` (Linux and macOS)
 - OIDC and GitHub SSO, device flow for the command line
 - Forward auth in the proxy, scanner guard
 - Tier 2 distributions (RHEL family, Fedora)
 
-## Phase 4: Scale and ecosystem
+## Phase 5: Scale and ecosystem
 
 - WireGuard mesh between servers, moving apps between servers
 - One-click app templates, preview deployments per pull request
 - Notifications (email, Telegram, Discord, webhook), monitoring and alerts
 - Windows VPN client
 
-## Phase 5: Landing page and documentation site
+## Phase 6: Landing page and documentation site
 
 A public site at **rakitra.app**, built with the same stack (SvelteKit `adapter-static`) in `site/`, and deployed with Rakitra itself as a static site.
 

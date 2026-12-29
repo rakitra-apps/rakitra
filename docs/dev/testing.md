@@ -39,6 +39,8 @@ When the tests are run (once per phase, not per pull request) is described in [o
 | Visual | Playwright screenshots | `web/tests/visual/` | Every PR touching the UI |
 | Installer | `shellcheck` and runs in VMs of every distribution | `installer/tests/` | Every PR touching the installer |
 
+The web tests need Node and pnpm (the version `web/package.json` names, through `corepack enable`) and, for the browser tests, `pnpm exec playwright install chromium` in `web/`. `just web` runs the web gates; `just web-build` builds the pages `rakitrad` embeds. The Rust tests need neither.
+
 ### Coverage
 
 - Rust has two gates, both at least 95% per crate and total:
@@ -85,6 +87,7 @@ The fuzz targets are in `fuzz/`, a separate workspace with a dated nightly in `f
 | `helper_fetch` | any bytes as a Git fetch spec: the `systemd-run` line the helper composes runs `git clone` as the app user in that app's build unit, without `$` or `%`, with an `https` URL and a branch never read as an option ([ADR 0011](../adr/0011-deployments-and-releases.md#amendment-35b)) |
 | `helper_logs` | any bytes as `journalctl` output, cut at any point: the helper's answer fits in one frame, every message and the entry count stay within limits, and the cut point does not change the result ([ADR 0015](../adr/0015-env-file-and-app-logs.md)) |
 | `run_inputs` | any bytes as env file, `mountinfo` and `/etc/passwd`: no panic, variable names not empty and without `=`, mount points always absolute, accounts never uid or gid 0 ([ADR 0039](../adr/0039-rakitra-run.md)) |
+| `helper_container_unit` | any bytes as a container unit spec: the unit publishes on the host's loopback only, drops every capability not asked back, and contains only the helper's own lines ([ADR 0045](../adr/0045-container-runtime.md)) |
 | `helper_unit` | any bytes as a unit spec: the unit the helper writes contains only its own lines, and `ExecStart=` reads back word for word as the requested program and arguments ([ADR 0010](../adr/0010-native-runtime-systemd.md)) |
 | `core_id` | all domain IDs (`RequestId`, `AuditEventId`, `ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`, `UserId`, `SessionId`, `ReleaseId`) |
 | `core_domain` | domain values: names, hostnames, wildcards, app domains, ports, paths inside a release, start command arguments, env var names, memory, CPU, Git repository URL and branch names ([rules](../06-interfaces.md#name-and-value-rules)) |
@@ -127,6 +130,9 @@ Code that needs a real system (init system, nftables, cgroups, Linux users, root
 - The main scenarios:
   - `smoke`: the platform minimum (kernel 5.15 or newer, init system, cgroup v2) and that the release binaries run;
   - `deploy` (systemd images): the daemons are installed as the installer does, an app is deployed through the CLI and then reached through `rakitra-proxy` on its domain;
+  - `containers` (systemd images): Podman is installed from a local apt mirror, then a container app is deployed from a registry inside the VM, redeployed and rolled back without a failed request, checked against the host's loopback, and the memory of each unit is reported;
+  - `connections` (systemd images): a strict native, Podman and Docker app each reach their declared connection and nothing else of the server;
+  - `managed` (systemd images): the levels of server management are kept, and for Docker and Podman a container with a volume, a network, a secret and a config, and a stack, are created, used and removed. The value of the secret must be nowhere but in the container. The services of the system are controlled at `full`;
   - `acme` (systemd images): `rakitrad` orders a certificate from Pebble (HTTP-01 and TLS-ALPN-01), the proxy redirects HTTP to HTTPS, and an early renewal is refused. The host downloads Pebble with a pinned hash and sends it into the VM, which stays without network.
   - `units` (systemd images, last): the real installer runs, then the helper, proxy and rakitrad must serve under the shipped units without ever being restarted;
   - `alpine` (OpenRC image): the host prepares a local apk mirror in the VM (index and packages from the Alpine release, signatures checked by `apk` in the VM), so the installer's `apk add` runs without network.
@@ -163,7 +169,7 @@ For code in other crates that uses the database, `Database::fail_call(n)` (featu
 Its rows come from OpenAPI: every operation and every kind of caller, with the expected result. The table of expected results is in [docs/api/authorization.md](../api/authorization.md), committed and reviewed. The `api::matrix` test in `rakitrad` sends every cell and compares the answer with the table. A new operation without a row, or a row for an operation that no longer exists, fails CI. The failure message contains the rows as actually answered, so a new row is copied and then checked before committing.
 
 - Current columns: no session, expired session, revoked session, root without a session, bearer in and outside sudo mode, and cookie with and without CSRF token.
-- Columns for `viewer`, `developer`, `admin` and other projects arrive with RBAC in Phase 2.
+- Columns for `viewer`, `developer`, `admin` and other projects arrive with RBAC in Phase 3.
 - A cell is `ok` when the caller passes the session and permission check, whatever the answer after that (usually `404` or `400`, because the id is new). Otherwise the cell holds the 401 or 403 error code.
 
 ### Web UI

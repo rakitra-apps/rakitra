@@ -25,6 +25,9 @@ pub(crate) const TOOLCHAINS_DIR: &str = "/srv/rakitra/toolchains";
 /// Where env files are installed: `<ENV_DIR>/<app>.env`.
 pub(crate) const ENV_DIR: &str = "/etc/rakitra/env";
 
+/// Where the variables of each app\'s connections are (ADR 0049).
+pub(crate) const CONNECT_DIR: &str = "/etc/rakitra/connect";
+
 /// The app's data directory under `/var/lib`, made by systemd.
 pub(crate) const STATE_DIR: &str = "rakitra-apps";
 
@@ -150,6 +153,7 @@ ExecStart={exec}
 WorkingDirectory={release}
 Environment=PORT={port}
 {path}EnvironmentFile={ENV_DIR}/{app}.env
+EnvironmentFile=-{CONNECT_DIR}/{app}.env
 StateDirectory={STATE_DIR}/{app}
 StateDirectoryMode=0700
 UMask=0077
@@ -175,7 +179,7 @@ WantedBy=multi-user.target
 }
 
 /// `systemctl` with the options every call gets.
-fn systemctl<'a>(args: impl IntoIterator<Item = &'a str>) -> SystemCommand {
+pub(crate) fn systemctl<'a>(args: impl IntoIterator<Item = &'a str>) -> SystemCommand {
     SystemCommand::new(
         SYSTEMCTL,
         ["--no-ask-password", "--quiet"].into_iter().chain(args),
@@ -183,7 +187,7 @@ fn systemctl<'a>(args: impl IntoIterator<Item = &'a str>) -> SystemCommand {
 }
 
 /// Makes systemd read the units again.
-async fn reload<R: Runner>(system: &System<R>) -> Result<(), Failure> {
+pub(crate) async fn reload<R: Runner>(system: &System<R>) -> Result<(), Failure> {
     system
         .runner
         .run(&systemctl(["daemon-reload"]))
@@ -393,6 +397,7 @@ WorkingDirectory=/srv/rakitra/apps/web/releases/{RELEASE}
 Environment=PORT=20001
 Environment=PATH=/srv/rakitra/toolchains/node@22.0.0/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=/etc/rakitra/env/web.env
+EnvironmentFile=-/etc/rakitra/connect/web.env
 StateDirectory=rakitra-apps/web
 StateDirectoryMode=0700
 UMask=0077

@@ -10,9 +10,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Mutex;
 
-use rakitra_core::{AppId, LogCursor, LogLines, ReleaseId};
+use rakitra_core::{AppId, ContainerEngine, LogCursor, LogLines, ReleaseId};
 use rakitra_db::{Actor, App, Database, DeploymentKind, NewApp, Release, ServerRole, StartCommand};
-use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, SiteKeep};
+use rakitra_ipc::helper::{BuildSpec, ContainerRun, FetchSpec, HelperFailure, SiteKeep};
 use rakitra_runtime::{AppLog, InstanceStatus, RuntimeError, StatusError};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use super::*;
 use crate::proxy_routes::RoutesChanged;
 use rakitra_build::Curl;
+use rakitra_ipc::network::Network;
 
 /// What health checks find and what they were asked.
 #[derive(Debug, Default)]
@@ -38,6 +39,8 @@ pub(crate) struct FakeDriver {
     calls: Mutex<Vec<String>>,
     /// Calls (by name) that fail the next time they are made.
     failing: Mutex<Vec<&'static str>>,
+    /// Why a failing call is refused; a failed command while `None`.
+    refusal: Mutex<Option<HelperFailure>>,
     /// What status says, in turn, with the restart count; `None` is an
     /// error. Active without restarts once empty.
     statuses: Mutex<VecDeque<Option<(InstanceState, u32)>>>,
@@ -48,10 +51,15 @@ pub(crate) struct FakeDriver {
     env_staging: std::path::PathBuf,
     /// The env files installed, in turn.
     installed_env: Mutex<Vec<String>>,
+    /// The connection rules applied, in turn: apart from `calls`, which
+    /// they would otherwise run through.
+    networks: Mutex<Vec<Network>>,
     /// What reads of the log find, in turn: a failure is the helper's.
     /// Nothing new after the read's cursor once empty.
     logs: Mutex<VecDeque<Result<AppLog, HelperFailure>>>,
     health: Health,
+    /// The digit the digests of the next pulls repeat; `a` while `None`.
+    pulled: Mutex<Option<char>>,
 }
 
 impl FakeDriver {
@@ -60,7 +68,12 @@ impl FakeDriver {
         let mut failing = self.failing.lock().unwrap();
         if let Some(index) = failing.iter().position(|name| *name == call) {
             failing.remove(index);
-            return ready(Err(RuntimeError::Refused(HelperFailure::CommandFailed)));
+            let reason = self
+                .refusal
+                .lock()
+                .unwrap()
+                .unwrap_or(HelperFailure::CommandFailed);
+            return ready(Err(RuntimeError::Refused(reason)));
         }
         ready(Ok(()))
     }
@@ -69,8 +82,17 @@ impl FakeDriver {
         self.calls.lock().unwrap().clone()
     }
 
-    pub(super) fn check(&self, port: AppPort, path: Option<&HealthPath>) -> Result<(), String> {
-        let path = path.map_or("-", HealthPath::as_str);
+    pub(super) fn check(
+        &self,
+        port: AppPort,
+        path: Option<&HealthPath>,
+        published: bool,
+    ) -> Result<(), String> {
+        let path = match path {
+            Some(path) => path.as_str(),
+            None if published => "published",
+            None => "-",
+        };
         self.health
             .checked
             .lock()
@@ -103,7 +125,106 @@ impl FakeDriver {
     }
 }
 
+/// The digest whose hex digits are all `digit`.
+fn digest_of(digit: char) -> ImageDigest {
+    format!("sha256:{}", digit.to_string().repeat(64))
+        .parse()
+        .unwrap()
+}
+
+/// How the fake's record names an engine other than the usual one.
+fn of_engine(engine: ContainerEngine) -> &'static str {
+    match engine {
+        ContainerEngine::Podman => "",
+        ContainerEngine::Docker => " docker",
+    }
+}
+
 impl RuntimeDriver for FakeDriver {
+    fn apply_connections(
+        &self,
+        network: Network,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        let mut failing = self.failing.lock().unwrap();
+        let failed = failing.iter().position(|call| *call == "apply_connections");
+        ready(if let Some(at) = failed {
+            failing.remove(at);
+            Err(RuntimeError::UnexpectedAnswer)
+        } else {
+            self.networks.lock().unwrap().push(network);
+            Ok(())
+        })
+    }
+
+    fn pull_image(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        image: &ImageRef,
+    ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send {
+        let answer = self.record("pull", &format!("{app}{} {image}", of_engine(engine)));
+        let digest = digest_of(self.pulled.lock().unwrap().unwrap_or('a'));
+        async move { answer.await.map(|()| digest) }
+    }
+
+    fn build_image(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        _deployment: DeploymentId,
+        build: &ImageBuild,
+    ) -> impl Future<Output = Result<ImageDigest, RuntimeError>> + Send {
+        let detail = format!("{app}{} {}", of_engine(engine), build.dockerfile);
+        let answer = self.record("build-image", &detail);
+        let digest = digest_of(self.pulled.lock().unwrap().unwrap_or('a'));
+        async move { answer.await.map(|()| digest) }
+    }
+
+    fn write_container(
+        &self,
+        spec: &ContainerUnitSpec,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        let env: Vec<_> = spec
+            .env
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let runs = match &spec.run {
+            ContainerRun::Image(image) => image.to_string(),
+            ContainerRun::Services(services) => {
+                let services: Vec<_> = services
+                    .as_slice()
+                    .iter()
+                    .map(|service| format!("{}={}", service.name.as_str(), service.image))
+                    .collect();
+                services.join(";")
+            }
+        };
+        let detail = format!(
+            "{}{} {} {} {} {} {}",
+            spec.app,
+            of_engine(spec.engine),
+            spec.port.get(),
+            spec.release,
+            runs,
+            spec.container_port,
+            env.join(",")
+        );
+        self.record("container", &detail)
+    }
+
+    fn remove_images(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        keep: ImageKeep,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        let kept: Vec<_> = keep.as_slice().iter().map(ToString::to_string).collect();
+        let detail = format!("{app}{} {}", of_engine(engine), kept.join(","));
+        self.record("images", &detail)
+    }
+
     fn prepare_app(&self, app: &AppName) -> impl Future<Output = Result<(), RuntimeError>> + Send {
         self.record("prepare", app.as_str())
     }
@@ -401,6 +522,7 @@ async fn fixture() -> Fixture {
         name: "web".parse().unwrap(),
         memory: Some("256M".parse().unwrap()),
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     let app = database.create_app(&actor, &new).await.unwrap();
     let deployer = fake_engine(database, dir.path());
@@ -883,8 +1005,8 @@ async fn a_node_upload_is_built_copied_and_goes_live() {
     let recorded = f.db().release(release).await.unwrap().unwrap();
     let node_bin = node().dir_name() + "/bin/node";
     assert_eq!(
-        recorded.start,
-        StartCommand {
+        command_of(&recorded),
+        &StartCommand {
             program: StartProgram::Toolchain(node_bin.parse().unwrap()),
             args: vec!["server.js".parse().unwrap()],
         }
@@ -928,7 +1050,7 @@ async fn a_go_upload_builds_its_module_and_runs_what_it_built() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        release.start.program,
+        command_of(&release).program,
         StartProgram::Release(rakitra_build::GO_OUTPUT.parse().unwrap())
     );
     let calls = f.driver().calls();
@@ -1099,8 +1221,8 @@ async fn a_binary_upload_is_copied_without_a_build_and_goes_live() {
     );
     let recorded = f.db().release(release).await.unwrap().unwrap();
     assert_eq!(
-        recorded.start,
-        StartCommand {
+        command_of(&recorded),
+        &StartCommand {
             program: StartProgram::Release("bin/app".parse().unwrap()),
             args: vec!["--port-env".parse().unwrap(), "PORT".parse().unwrap()],
         }
@@ -1212,7 +1334,7 @@ async fn the_longest_start_rakitra_toml_allows_is_one_a_release_keeps() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(release.start.args.len(), 64);
+    assert_eq!(command_of(&release).args.len(), 64);
 }
 
 #[tokio::test]
@@ -1976,6 +2098,7 @@ async fn a_source_is_kept_only_for_its_own_apps_queue() {
         name: "api".parse().unwrap(),
         memory: None,
         cpu: None,
+        runtime: rakitra_core::AppRuntime::Native,
     };
     let api = f.db().create_app(&owner(), &new).await.unwrap();
     let theirs = f
@@ -2050,6 +2173,7 @@ async fn a_helper_busy_for_longer_than_any_build_fails_the_deployment() {
 
 mod git;
 pub(crate) mod upload;
+mod worker;
 
 pub(crate) use upload::app_go;
 
@@ -2581,4 +2705,512 @@ async fn a_database_call_that_fails_does_not_stop_recovery_for_good() {
         }
     }
     assert!(walked, "recovery made more than 300 database calls");
+}
+
+/// The start command of a release that is not an image.
+fn command_of(release: &rakitra_db::Release) -> &StartCommand {
+    match &release.run {
+        rakitra_db::ReleaseRun::Program(command) => command,
+        rakitra_db::ReleaseRun::Image(image) => panic!("an image, not a program: {image}"),
+        rakitra_db::ReleaseRun::Services(_) => panic!("services, not a program"),
+    }
+}
+
+// --- containers ------------------------------------------------------------
+
+const NGINX: &str = "docker.io/library/nginx:1.27";
+
+impl Fixture {
+    /// An app `box` beside `web`, which runs `NGINX` in a container.
+    async fn container_app(&self) -> App {
+        let new = NewApp {
+            environment_id: self.app.environment_id,
+            server_id: self.app.server_id,
+            name: "box".parse().unwrap(),
+            memory: Some("128M".parse().unwrap()),
+            cpu: None,
+            runtime: rakitra_core::AppRuntime::Container(rakitra_core::Container {
+                engine: rakitra_core::ContainerEngine::Podman,
+                image: Some(NGINX.parse().unwrap()),
+                compose: false,
+                port: "80".parse().unwrap(),
+                options: rakitra_core::ContainerOptions::default(),
+            }),
+        };
+        self.db().create_app(&owner(), &new).await.unwrap()
+    }
+
+    async fn image_deployment(&self, app: &App, image: Option<&str>) -> Deployment {
+        let image = image.map(|image| image.parse().unwrap());
+        self.db()
+            .queue_image_deployment(&owner(), app.id, image)
+            .await
+            .unwrap()
+    }
+
+    async fn give_env(&self, app: &App, name: &str) {
+        self.db()
+            .set_env_var(
+                &owner(),
+                &self.deployer.keyring,
+                app.id,
+                &name.parse().unwrap(),
+                &secrecy::SecretString::from("value"),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+fn pinned(digit: char) -> String {
+    format!("docker.io/library/nginx@{}", digest_of(digit))
+}
+
+#[tokio::test]
+async fn a_container_app_runs_the_image_it_pulled_without_a_release_directory() {
+    let f = fixture().await;
+    let app = f.container_app().await;
+    f.give_env(&app, "TOKEN").await;
+    let deployment = f.image_deployment(&app, None).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = stored.release_id.unwrap();
+    assert_eq!(
+        f.driver().calls(),
+        [
+            "prepare box".to_owned(),
+            format!("pull box {NGINX}"),
+            "prepare box".to_owned(),
+            "env box".to_owned(),
+            format!("container box 20000 {release} {} 80 TOKEN", pinned('a')),
+            "start box 20000".to_owned(),
+            format!("images box {}", digest_of('a')),
+        ]
+    );
+    // Nothing listens behind the published port unless the app does.
+    assert_eq!(f.driver().checked().last().unwrap(), "20000 published");
+    assert!(fs::read_link(f.dir.path().join("apps/box/current")).is_err());
+}
+
+#[tokio::test]
+async fn a_rollback_of_a_container_app_runs_the_same_image_without_a_pull() {
+    let f = fixture().await;
+    let app = f.container_app().await;
+    let first = f.image_deployment(&app, None).await;
+    f.deployer.drain().await;
+    *f.driver().pulled.lock().unwrap() = Some('b');
+    f.image_deployment(&app, Some("docker.io/library/nginx:1.28"))
+        .await;
+    f.deployer.drain().await;
+    let release = f.stored(&first).await.release_id.unwrap();
+    let before = f.driver().calls().len();
+    let rollback = f
+        .db()
+        .queue_deployment(&owner(), app.id, DeploymentKind::Rollback, Some(release))
+        .await
+        .unwrap();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&rollback).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let calls = f.driver().calls().split_off(before);
+    assert!(
+        !calls.iter().any(|call| call.starts_with("pull ")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("container box ") && call.contains(&pinned('a'))),
+        "{calls:?}"
+    );
+    // Both releases are kept, so both images are.
+    let images = calls.last().unwrap();
+    for digit in ['a', 'b'] {
+        assert!(images.contains(&digest_of(digit).to_string()), "{images}");
+    }
+}
+
+#[tokio::test]
+async fn a_container_app_without_an_image_runs_what_was_built_from_its_source() {
+    let f = fixture().await;
+    let new = NewApp {
+        environment_id: f.app.environment_id,
+        server_id: f.app.server_id,
+        name: "box".parse().unwrap(),
+        memory: None,
+        cpu: None,
+        runtime: rakitra_core::AppRuntime::Container(rakitra_core::Container {
+            engine: rakitra_core::ContainerEngine::Podman,
+            image: None,
+            compose: false,
+            port: "80".parse().unwrap(),
+            options: rakitra_core::ContainerOptions::default(),
+        }),
+    };
+    let app = f.db().create_app(&owner(), &new).await.unwrap();
+    let deployment = f
+        .db()
+        .queue_deployment(&owner(), app.id, DeploymentKind::Upload, None)
+        .await
+        .unwrap();
+    write_files(
+        &f.deployer.layout.source(&app.name, deployment.id),
+        &[("Dockerfile", "FROM docker.io/library/busybox\n")],
+    );
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let calls = f.driver().calls();
+    assert!(
+        calls.contains(&"build-image box Dockerfile".to_owned()),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call.starts_with("pull ")),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|call| call.starts_with("container box ")
+            && call.contains(&format!("localhost/rakitra/box@{}", digest_of('a')))),
+        "{calls:?}"
+    );
+    assert!(!f.deployer.layout.source(&app.name, deployment.id).exists());
+}
+
+impl Fixture {
+    /// A Compose app `box`: a database with a volume, and a built web app.
+    async fn compose_app(&self) -> App {
+        let new = NewApp {
+            environment_id: self.app.environment_id,
+            server_id: self.app.server_id,
+            name: "box".parse().unwrap(),
+            memory: None,
+            cpu: None,
+            runtime: rakitra_core::AppRuntime::Container(rakitra_core::Container {
+                engine: rakitra_core::ContainerEngine::Podman,
+                image: None,
+                compose: true,
+                port: "80".parse().unwrap(),
+                options: rakitra_core::ContainerOptions::default(),
+            }),
+        };
+        self.db().create_app(&owner(), &new).await.unwrap()
+    }
+
+    async fn compose_deployment(&self, app: &App, volume: &str) -> Deployment {
+        let deployment = self
+            .db()
+            .queue_deployment(&owner(), app.id, DeploymentKind::Upload, None)
+            .await
+            .unwrap();
+        let file = format!(
+            "services:\n  db:\n    image: {NGINX}\n{volume}  web:\n    build: .\n\
+             \x20   depends_on: [db]\nvolumes:\n  data:\n"
+        );
+        write_files(
+            &self.deployer.layout.source(&app.name, deployment.id),
+            &[
+                ("compose.yaml", file.as_str()),
+                ("Dockerfile", "FROM docker.io/library/busybox\n"),
+            ],
+        );
+        deployment
+    }
+}
+
+const VOLUME: &str = "    volumes: [\"data:/data\"]\n";
+
+#[tokio::test]
+async fn a_compose_app_gets_every_image_and_runs_them_as_one_instance() {
+    let f = fixture().await;
+    let app = f.compose_app().await;
+    let deployment = f.compose_deployment(&app, VOLUME).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let calls = f.driver().calls();
+    assert!(calls.contains(&format!("pull box {NGINX}")), "{calls:?}");
+    assert!(
+        calls.contains(&"build-image box Dockerfile".to_owned()),
+        "{calls:?}"
+    );
+    let runs = format!(
+        "db={};web=localhost/rakitra/box/web@{}",
+        pinned('a'),
+        digest_of('a')
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("container box ") && call.contains(&runs)),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_app_with_a_volume_stops_before_it_starts_the_next_instance() {
+    let f = fixture().await;
+    let app = f.compose_app().await;
+    f.compose_deployment(&app, VOLUME).await;
+    f.deployer.drain().await;
+    let before = f.driver().calls().len();
+    f.compose_deployment(&app, VOLUME).await;
+
+    f.deployer.drain().await;
+
+    let calls = f.driver().calls().split_off(before);
+    let at = |call: &str| calls.iter().position(|c| c == call);
+    assert!(at("stop box 20000").unwrap() < at("start box 20001").unwrap());
+}
+
+#[tokio::test]
+async fn an_app_without_a_volume_keeps_running_while_the_next_starts() {
+    let f = fixture().await;
+    let app = f.compose_app().await;
+    f.compose_deployment(&app, "").await;
+    f.deployer.drain().await;
+    f.compose_deployment(&app, "").await;
+
+    f.deployer.drain().await;
+
+    let calls = f.driver().calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("stop ")),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_start_brings_the_stopped_instance_back() {
+    let f = fixture().await;
+    let app = f.compose_app().await;
+    f.compose_deployment(&app, VOLUME).await;
+    f.deployer.drain().await;
+    let before = f.driver().calls().len();
+    f.driver().failing.lock().unwrap().push("start");
+    let deployment = f.compose_deployment(&app, VOLUME).await;
+
+    f.deployer.drain().await;
+
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Failed);
+    let calls = f.driver().calls().split_off(before);
+    let at = |call: &str| calls.iter().position(|c| c == call);
+    assert!(at("start box 20001").unwrap() < at("start box 20000").unwrap());
+}
+
+#[tokio::test]
+async fn a_pull_that_fails_fails_the_deployment_before_anything_is_started() {
+    let f = fixture().await;
+    let app = f.container_app().await;
+    f.driver().failing.lock().unwrap().push("pull");
+    let deployment = f.image_deployment(&app, None).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Failed);
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(stored.release_id, None);
+    let calls = f.driver().calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("start ")),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_env_var_that_steers_podman_fails_the_deployment_before_the_pull() {
+    let f = fixture().await;
+    let app = f.container_app().await;
+    f.give_env(&app, "LD_PRELOAD").await;
+    let deployment = f.image_deployment(&app, None).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Failed);
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    // Nothing is pulled or started; a failed deployment only clears the app's
+    // unused images, of which it keeps none.
+    assert_eq!(f.driver().calls(), ["images box "]);
+}
+
+#[tokio::test]
+async fn the_rules_are_sent_when_they_change() {
+    let fixture = fixture().await;
+    let server = fixture.app.server_id;
+    fixture.deployer.sync_network(server).await.unwrap();
+    fixture.deployer.sync_network(server).await.unwrap();
+    assert_eq!(fixture.driver().networks.lock().unwrap().len(), 1);
+
+    let database = &fixture.deployer.database;
+    database
+        .set_strict(&owner(), fixture.app.id, true)
+        .await
+        .unwrap();
+    fixture
+        .driver()
+        .failing
+        .lock()
+        .unwrap()
+        .push("apply_connections");
+    fixture.deployer.sync_network(server).await.unwrap_err();
+    // A send that failed is tried again.
+    fixture.deployer.sync_network(server).await.unwrap();
+    let sent = {
+        let networks = fixture.driver().networks.lock().unwrap();
+        let last = networks.last().unwrap();
+        assert!(last.app(&fixture.app.name).unwrap().strict);
+        networks.len()
+    };
+
+    // Removing an instance can change what the helper makes of the same state.
+    let port = AppPort::MIN;
+    assert!(
+        fixture
+            .deployer
+            .remove_instance(&fixture.app.name, port)
+            .await
+    );
+    fixture.deployer.sync_network(server).await.unwrap();
+    assert_eq!(fixture.driver().networks.lock().unwrap().len(), sent + 1);
+}
+
+/// An app whose traffic is restricted never starts without its rules; any
+/// other goes on and gets them later.
+#[tokio::test]
+async fn only_an_app_with_rules_needs_them_applied_to_start() {
+    for strict in [true, false] {
+        let f = fixture().await;
+        let app = f.container_app().await;
+        f.db().set_strict(&owner(), app.id, strict).await.unwrap();
+        // The rules of an unrestricted app change too, so they are sent.
+        f.db().set_strict(&owner(), f.app.id, true).await.unwrap();
+        f.driver().failing.lock().unwrap().push("apply_connections");
+        let deployment = f.image_deployment(&app, None).await;
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        let expected = if strict {
+            DeploymentState::Failed
+        } else {
+            DeploymentState::Live
+        };
+        assert_eq!(stored.state, expected, "{strict}: {stored:?}");
+    }
+}
+
+/// Every step the helper can refuse ends a container deployment as failed,
+/// with the kind of failure it is.
+#[tokio::test]
+async fn a_refused_step_fails_a_container_deployment_with_its_reason() {
+    use DeploymentFailure::{BuildFailed, HelperFailed};
+    for (call, reason, why) in [
+        ("prepare", HelperFailure::CommandFailed, HelperFailed),
+        ("pull", HelperFailure::NotInstalled, BuildFailed),
+        ("pull", HelperFailure::CommandFailed, BuildFailed),
+        ("pull", HelperFailure::NotFound, HelperFailed),
+        ("container", HelperFailure::CommandFailed, HelperFailed),
+    ] {
+        let f = fixture().await;
+        let app = f.container_app().await;
+        let deployment = f.image_deployment(&app, None).await;
+        *f.driver().refusal.lock().unwrap() = Some(reason);
+        f.driver().failing.lock().unwrap().push(call);
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.state, DeploymentState::Failed, "{call}: {stored:?}");
+        assert_eq!(stored.failure, Some(why), "{call} {reason:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_build_of_a_compose_image_fails_the_deployment() {
+    use DeploymentFailure::{BuildFailed, HelperFailed};
+    for (call, reason, why) in [
+        ("build-image", HelperFailure::NotInstalled, BuildFailed),
+        ("build-image", HelperFailure::BuildFailed, BuildFailed),
+        ("build-image", HelperFailure::DiskFull, BuildFailed),
+        ("build-image", HelperFailure::NotFound, HelperFailed),
+        ("pull", HelperFailure::CommandFailed, BuildFailed),
+        ("prepare", HelperFailure::CommandFailed, HelperFailed),
+    ] {
+        let f = fixture().await;
+        let app = f.compose_app().await;
+        let deployment = f.compose_deployment(&app, "").await;
+        *f.driver().refusal.lock().unwrap() = Some(reason);
+        f.driver().failing.lock().unwrap().push(call);
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.state, DeploymentState::Failed, "{call}: {stored:?}");
+        assert_eq!(stored.failure, Some(why), "{call} {reason:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_env_var_a_container_cannot_have_stops_it_before_the_pull() {
+    let f = fixture().await;
+    let app = f.container_app().await;
+    f.give_env(&app, "PATH").await;
+    let deployment = f.image_deployment(&app, None).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Failed, "{stored:?}");
+    let calls = f.driver().calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("pull")),
+        "{calls:?}"
+    );
+}
+
+/// Whichever database call fails while a container app is pulled or a
+/// Compose app is built, the deployment ends live, failed or still queued.
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_a_container_deployment_half_done() {
+    for compose in [false, true] {
+        let mut walked = false;
+        for n in 0..300 {
+            let f = fixture().await;
+            let deployment = if compose {
+                let app = f.compose_app().await;
+                f.compose_deployment(&app, VOLUME).await
+            } else {
+                let app = f.container_app().await;
+                f.image_deployment(&app, None).await
+            };
+
+            f.db().fail_call(n);
+            f.deployer.drain().await;
+            if f.db().calls_made() <= n {
+                walked = true;
+                break;
+            }
+
+            let state = f.stored(&deployment).await.state;
+            assert!(
+                matches!(
+                    state,
+                    DeploymentState::Queued | DeploymentState::Live | DeploymentState::Failed
+                ),
+                "compose {compose}, call {n} left the deployment {state:?}"
+            );
+        }
+        assert!(walked, "more than 300 database calls");
+    }
 }

@@ -381,6 +381,7 @@ mod tests {
             name: "web".parse().unwrap(),
             memory: None,
             cpu: None,
+            runtime: rakitra_core::AppRuntime::Native,
         };
         let app = database.create_app(&actor, &new).await.unwrap().id;
         let script = Arc::new(Script::default());

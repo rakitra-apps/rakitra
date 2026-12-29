@@ -229,7 +229,7 @@ async fn entries_of_other_units_are_left_out_but_still_move_the_cursor() {
         record("c=8", "rakitra-web--20001.service.d", json!("not a service"), json!("6")),
         record("c=9", "rakitra-web--20001.service ", json!("trailing space"), json!("6")),
         record("c=10", "rakitra-web--.service", json!("no port"), json!("6")),
-        record("c=11", "rakitra-build-web.service", json!("a build"), json!("6")),
+        record("c=11", "rakitra--build-web.service", json!("a build"), json!("6")),
         json!({"__CURSOR": "c=12", "__REALTIME_TIMESTAMP": "1", "MESSAGE": "no unit"}).to_string(),
         json!({"__CURSOR": "c=13", "__REALTIME_TIMESTAMP": "1", "_SYSTEMD_UNIT": ["rakitra-web--20001.service", "ssh.service"], "MESSAGE": "two units"}).to_string(),
         json!({"__CURSOR": "c=14", "__REALTIME_TIMESTAMP": "1", "_SYSTEMD_UNIT": null, "MESSAGE": "null unit"}).to_string(),

@@ -16,15 +16,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::{Context as _, Result, anyhow};
 use rakitra_build::{CopyLimits, Toolchains};
 use rakitra_core::{AppName, AppPort, DeploymentId, EnvVarName, HealthPath, ReleaseId, ServerName};
-use rakitra_crypto::{WorkerSecretKey, secret_context};
-use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, SealedVar};
+use rakitra_crypto::{WorkerSecretKey, item_context, secret_context};
+use rakitra_ipc::helper::HelperRequest;
+use rakitra_ipc::{ItemBytes, ItemData};
+use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, FRAME_LIMIT, SealedVar};
 use rakitra_runtime::StatusSource;
+use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 
 use crate::deploy::env_file;
 use crate::deploy::health;
 use crate::deploy::layout::Layout;
-use crate::deploy::plan::{pinned_toolchains, plan_source};
+use crate::deploy::plan::{
+    pinned_toolchains, plan_compose, plan_image, plan_source, services_to_wire,
+};
 use crate::worker_upload::Uploads;
 
 /// The most bytes a copy on the worker writes: what a build is allowed.
@@ -92,6 +97,10 @@ pub(crate) struct Disks {
     staging: Mutex<HashMap<AppName, Staging>>,
 }
 
+/// The most bytes the services of a Compose app take in a message to main,
+/// leaving room for the rest of the message.
+const MAX_WIRE_SERVICES: usize = FRAME_LIMIT - 1024;
+
 fn parse<T: FromStr>(text: &str, what: &str) -> Result<T> {
     text.parse()
         .map_err(|_| anyhow!("{what} is not valid: {text:?}"))
@@ -127,7 +136,15 @@ impl Disks {
     pub(crate) async fn run_async(self: Arc<Self>, request: DiskRequest) -> DiskOutcome {
         match request {
             DiskRequest::Plan { app, deployment } => self.plan(&app, &deployment).await,
-            DiskRequest::Probe { port, path } => Self::probe(port, path.as_deref()).await,
+            DiskRequest::Probe {
+                port,
+                path,
+                published,
+            } => Self::probe(port, path.as_deref(), published).await,
+            DiskRequest::PlanImage { app, deployment } => self.plan_image(&app, &deployment).await,
+            DiskRequest::PlanCompose { app, deployment } => {
+                self.plan_compose(&app, &deployment).await
+            }
             DiskRequest::Status { app, port } => Self::status(&app, port).await,
             request @ (DiskRequest::UploadBegin { .. }
             | DiskRequest::UploadChunk { .. }
@@ -213,7 +230,7 @@ impl Disks {
         }
     }
 
-    async fn probe(port: u16, path: Option<&str>) -> DiskOutcome {
+    async fn probe(port: u16, path: Option<&str>, published: bool) -> DiskOutcome {
         let path: Option<HealthPath> = match path.map(str::parse).transpose() {
             Ok(path) => path,
             Err(_) => {
@@ -223,9 +240,58 @@ impl Disks {
             }
         };
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        match health::check(address, path.as_ref()).await {
+        let checked = match path.as_ref() {
+            None if published => health::check_published(address).await,
+            path => health::check(address, path).await,
+        };
+        match checked {
             Ok(()) => DiskOutcome::Done,
             Err(reason) => DiskOutcome::Failed { reason },
+        }
+    }
+
+    /// The Dockerfile a container app is built with.
+    async fn plan_image(&self, app: &str, deployment: &str) -> DiskOutcome {
+        let (Ok(app), Ok(deployment)) = (
+            parse::<AppName>(app, "the app"),
+            parse::<DeploymentId>(deployment, "the deployment"),
+        ) else {
+            return DiskOutcome::Failed {
+                reason: "the app or the deployment is not valid".to_owned(),
+            };
+        };
+        match plan_image(&self.layout, &app, deployment).await {
+            Ok(path) => DiskOutcome::Dockerfile { path },
+            Err((_, reason)) => DiskOutcome::Failed { reason },
+        }
+    }
+
+    /// The services of a Compose app. Services that do not fit in one
+    /// message to main are refused: their unit would not fit in one message
+    /// to the helper either.
+    async fn plan_compose(&self, app: &str, deployment: &str) -> DiskOutcome {
+        let (Ok(app), Ok(deployment)) = (
+            parse::<AppName>(app, "the app"),
+            parse::<DeploymentId>(deployment, "the deployment"),
+        ) else {
+            return DiskOutcome::Failed {
+                reason: "the app or the deployment is not valid".to_owned(),
+            };
+        };
+        let services = match plan_compose(&self.layout, &app, deployment).await {
+            Ok(services) => services,
+            Err((_, reason)) => return DiskOutcome::Failed { reason },
+        };
+        match services_to_wire(&services) {
+            Ok(services)
+                if serde_json::to_vec(&services)
+                    .is_ok_and(|json| json.len() <= MAX_WIRE_SERVICES) =>
+            {
+                DiskOutcome::Services { services }
+            }
+            _ => DiskOutcome::Failed {
+                reason: "the services of the Compose file are too large".to_owned(),
+            },
         }
     }
 
@@ -320,6 +386,8 @@ impl Disks {
                 DiskOutcome::Done
             }
             DiskRequest::Plan { .. }
+            | DiskRequest::PlanImage { .. }
+            | DiskRequest::PlanCompose { .. }
             | DiskRequest::Probe { .. }
             | DiskRequest::Status { .. }
             | DiskRequest::UploadBegin { .. }
@@ -392,6 +460,29 @@ impl Disks {
         env.next = part.saturating_add(1);
         staging.insert(app.clone(), env);
         Ok(None)
+    }
+
+    /// Opens the sealed value of a secret or config of a container before
+    /// the request reaches the helper (ADR 0052). `None` when it does not
+    /// open. Any other request comes back as it is.
+    pub(crate) fn open_item(&self, mut request: HelperRequest) -> Option<HelperRequest> {
+        if let HelperRequest::WriteContainerItem {
+            container,
+            item,
+            data,
+            ..
+        } = &mut request
+        {
+            let ItemData::Sealed(sealed) = data else {
+                // Main seals every value it sends to a worker.
+                return None;
+            };
+            let context = item_context(container.as_str(), item.kind.as_str(), item.name.as_str());
+            let value = self.key.as_ref()?.open(sealed.expose(), &context).ok()?;
+            *data =
+                ItemData::Plain(ItemBytes::new(value.expose_secret().as_bytes().to_vec()).ok()?);
+        }
+        Some(request)
     }
 
     fn stage_env(&self, server: &str, app: &AppName, vars: &[SealedVar]) -> Result<()> {
@@ -834,6 +925,76 @@ mod tests {
         assert!(matches!(outcome, DiskOutcome::Failed { .. }), "{outcome:?}");
     }
 
+    fn write_source(root: &Path, file: &str, text: &str) -> String {
+        let deployment = DeploymentId::generate();
+        let source = layout_in(root).source(&"shop".parse().unwrap(), deployment);
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join(file), text).unwrap();
+        deployment.to_string()
+    }
+
+    #[tokio::test]
+    async fn the_dockerfile_and_the_services_of_a_source_are_read_for_main() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+        let app = "shop".to_owned();
+        let built = write_source(dir.path(), "Dockerfile", "FROM scratch\n");
+        let composed = write_source(
+            dir.path(),
+            "compose.yaml",
+            "services:\n  web:\n    image: docker.io/library/nginx:1.27\n",
+        );
+
+        let dockerfile = Arc::clone(&disks)
+            .run_async(DiskRequest::PlanImage {
+                app: app.clone(),
+                deployment: built,
+            })
+            .await;
+        let services = disks
+            .run_async(DiskRequest::PlanCompose {
+                app,
+                deployment: composed,
+            })
+            .await;
+
+        assert!(
+            matches!(&dockerfile, DiskOutcome::Dockerfile { path } if path.as_str() == "Dockerfile"),
+            "{dockerfile:?}"
+        );
+        assert!(
+            matches!(&services, DiskOutcome::Services { services } if services.as_slice().len() == 1),
+            "{services:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn container_planning_refuses_a_missing_source_and_bad_names() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+        for (app, deployment) in [
+            ("shop", "00000000-0000-0000-0000-000000000001"),
+            ("../etc", "nope"),
+        ] {
+            let requests = [
+                DiskRequest::PlanImage {
+                    app: app.to_owned(),
+                    deployment: deployment.to_owned(),
+                },
+                DiskRequest::PlanCompose {
+                    app: app.to_owned(),
+                    deployment: deployment.to_owned(),
+                },
+            ];
+            for request in requests {
+                let outcome = Arc::clone(&disks).run_async(request).await;
+                assert!(matches!(outcome, DiskOutcome::Failed { .. }), "{outcome:?}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn planning_and_probing_refuse_names_that_do_not_parse() {
         rakitra_testkit::log::init();
@@ -848,6 +1009,7 @@ mod tests {
             .await;
         let probe = disks
             .run_async(DiskRequest::Probe {
+                published: false,
                 port: 1,
                 path: Some("no-slash".to_owned()),
             })
@@ -866,11 +1028,19 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
 
         let open = Arc::clone(&disks)
-            .run_async(DiskRequest::Probe { port, path: None })
+            .run_async(DiskRequest::Probe {
+                published: false,
+                port,
+                path: None,
+            })
             .await;
         drop(listener);
         let closed = disks
-            .run_async(DiskRequest::Probe { port, path: None })
+            .run_async(DiskRequest::Probe {
+                published: false,
+                port,
+                path: None,
+            })
             .await;
 
         assert_eq!(open, DiskOutcome::Done);
@@ -910,6 +1080,7 @@ mod tests {
                 port: 1,
             },
             DiskRequest::Probe {
+                published: false,
                 port: 20001,
                 path: Some("no slash".to_owned()),
             },
@@ -963,7 +1134,15 @@ mod tests {
             .unwrap();
         let port = listener.local_addr().unwrap().port();
 
-        let plain = asked(&disks, DiskRequest::Probe { port, path: None }).await;
+        let plain = asked(
+            &disks,
+            DiskRequest::Probe {
+                published: false,
+                port,
+                path: None,
+            },
+        )
+        .await;
 
         assert_eq!(plain, DiskOutcome::Done);
     }
@@ -1054,6 +1233,7 @@ mod tests {
                 deployment: DeploymentId::generate().to_string(),
             },
             DiskRequest::Probe {
+                published: false,
                 port: 1,
                 path: None,
             },
@@ -1177,6 +1357,20 @@ mod tests {
         assert!(failed(&outcome), "{outcome:?}");
     }
 
+    #[test]
+    fn a_whole_env_longer_than_an_apps_is_not_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let one = sealed(&key, "edge-1", "shop", "A", "x");
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+
+        let shop: AppName = "shop".parse().unwrap();
+        let staged = disks.stage_env("edge-1", &shop, &vec![one; MAX_VARS + 1]);
+
+        assert!(staged.is_err());
+        assert!(!dir.path().join("env-staging/shop.env").exists());
+    }
+
     #[tokio::test]
     async fn only_a_step_of_an_upload_is_taken_as_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -1224,5 +1418,221 @@ mod tests {
         assert!(failed(&disks.run(request(stage(vec![renamed])))));
         assert!(failed(&disks.run(request(elsewhere))));
         assert!(!dir.path().join("env-staging/shop.env").exists());
+    }
+
+    /// Every request of the disk that names something, with `app` as the
+    /// app it names.
+    fn requests(app: &str) -> Vec<DiskRequest> {
+        let app = || app.to_owned();
+        let id = || "01890000-0000-7000-8000-000000000001".to_owned();
+        let bounds = rakitra_link::CopyBounds {
+            max_bytes: 1024,
+            max_entries: 10,
+        };
+        vec![
+            DiskRequest::RemoveCurrent { app: app() },
+            DiskRequest::RemoveRelease {
+                app: app(),
+                release: id(),
+            },
+            DiskRequest::HasSource {
+                app: app(),
+                deployment: id(),
+            },
+            DiskRequest::RemoveSource {
+                app: app(),
+                deployment: id(),
+            },
+            DiskRequest::Sources { app: app() },
+            DiskRequest::PartialSources { app: app() },
+            DiskRequest::Releases { app: app() },
+            DiskRequest::CopyFetch {
+                app: app(),
+                deployment: id(),
+                bounds,
+            },
+            DiskRequest::CopyBuild {
+                app: app(),
+                release: id(),
+                bounds,
+            },
+            DiskRequest::CopySource {
+                app: app(),
+                deployment: id(),
+                release: id(),
+                bounds,
+            },
+            DiskRequest::RemoveApp { app: app() },
+            DiskRequest::RemoveEnv { app: app() },
+        ]
+    }
+
+    #[test]
+    fn a_request_that_names_no_app_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+        let others = [DiskRequest::PointCurrent {
+            app: "../shop".to_owned(),
+            release: "01890000-0000-7000-8000-000000000001".to_owned(),
+        }];
+
+        for request in requests("../shop").into_iter().chain(others) {
+            let shown = format!("{request:?}");
+            assert!(
+                matches!(disks.run(request), DiskOutcome::Failed { .. }),
+                "{shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_app_with_nothing_on_disk_is_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+
+        for request in requests("shop") {
+            let shown = format!("{request:?}");
+            // Only a copy has something it cannot do without.
+            let copy = shown.starts_with("Copy");
+            let failed = matches!(disks.run(request), DiskOutcome::Failed { .. });
+            assert_eq!(failed, copy, "{shown}");
+        }
+        for request in [
+            DiskRequest::Apps,
+            DiskRequest::Units,
+            DiskRequest::ClearEnvStaging,
+        ] {
+            let shown = format!("{request:?}");
+            assert!(
+                !matches!(disks.run(request), DiskOutcome::Failed { .. }),
+                "{shown}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn what_runs_on_the_async_side_is_refused_on_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+        let request = DiskRequest::Status {
+            app: "shop".to_owned(),
+            port: 10_000,
+        };
+
+        assert!(matches!(disks.run(request), DiskOutcome::Failed { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_published_port_is_probed_without_a_path() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+        let probe = || DiskRequest::Probe {
+            port,
+            path: None,
+            published: true,
+        };
+
+        assert_eq!(
+            Arc::clone(&disks).run_async(probe()).await,
+            DiskOutcome::Done
+        );
+        drop(listener);
+
+        assert!(matches!(
+            Arc::clone(&disks).run_async(probe()).await,
+            DiskOutcome::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn more_vars_than_an_app_has_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+        let vars = vec![
+            SealedVar {
+                name: "A".to_owned(),
+                sealed: Vec::new(),
+            };
+            MAX_VARS + 1
+        ];
+
+        assert!(matches!(
+            disks.run(part(vars, 0, true)),
+            DiskOutcome::Failed { .. }
+        ));
+    }
+
+    fn written(data: ItemData) -> HelperRequest {
+        HelperRequest::WriteContainerItem {
+            engine: rakitra_ipc::Engine::Podman,
+            container: "web".parse().unwrap(),
+            item: rakitra_ipc::ContainerItem {
+                kind: rakitra_core::ServerItemKind::Secret,
+                name: "token".parse().unwrap(),
+            },
+            data,
+        }
+    }
+
+    #[test]
+    fn a_value_is_opened_for_the_helper_only_when_it_opens() {
+        let key = WorkerSecretKey::generate().unwrap();
+        let kind = rakitra_core::ServerItemKind::Secret.as_str();
+        let context = item_context("web", kind, "token");
+        let value = SecretString::from("hunter2".to_owned());
+        let sealed = key.public().unwrap().seal(&value, &context).unwrap();
+        let sealed = || written(ItemData::Sealed(ItemBytes::new(sealed.clone()).unwrap()));
+        let dir = tempfile::tempdir().unwrap();
+        let keyless = Disks::new(layout_in(dir.path()), None);
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+        let plain = written(ItemData::Plain(
+            ItemBytes::new(b"hunter2".to_vec()).unwrap(),
+        ));
+
+        assert_eq!(disks.open_item(sealed()), Some(plain.clone()));
+        // Main seals every value it sends.
+        assert_eq!(disks.open_item(plain), None);
+        assert_eq!(keyless.open_item(sealed()), None);
+        let changed = written(ItemData::Sealed(ItemBytes::new(vec![0; 64]).unwrap()));
+        assert_eq!(disks.open_item(changed), None);
+        assert_eq!(
+            disks.open_item(HelperRequest::Registries),
+            Some(HelperRequest::Registries)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deployment_with_no_source_is_not_planned() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+        let app = || "shop".to_owned();
+        let deployment = || "01890000-0000-7000-8000-000000000001".to_owned();
+
+        for request in [
+            DiskRequest::Plan {
+                app: app(),
+                deployment: deployment(),
+            },
+            DiskRequest::PlanImage {
+                app: app(),
+                deployment: deployment(),
+            },
+            DiskRequest::PlanCompose {
+                app: app(),
+                deployment: deployment(),
+            },
+        ] {
+            let shown = format!("{request:?}");
+            let outcome = Arc::clone(&disks).run_async(request).await;
+            assert!(
+                matches!(&outcome, DiskOutcome::Failed { reason } if reason.contains("source")),
+                "{shown}: {outcome:?}"
+            );
+        }
     }
 }

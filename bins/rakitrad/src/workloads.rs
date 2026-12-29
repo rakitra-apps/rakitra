@@ -7,11 +7,13 @@
 //! text and is parsed here, once, into the `rakitra_core` types.
 
 use rakitra_core::{
-    AppId, AppName, CpuQuota, EnvironmentId, EnvironmentName, MemorySize, ProjectId, ProjectName,
-    ServerId, ServerName,
+    AppId, AppName, AppRuntime, Capability, ConnectionAddress, ConnectionName, Container,
+    ContainerEngine, ContainerOptions, ContainerPort, CpuQuota, EnvironmentId, EnvironmentName,
+    ImageRef, MemorySize, ProjectId, ProjectName, ServerId, ServerName,
 };
 use rakitra_db::{
-    Actor, App, AppListing, Database, DbError, Environment, NewApp, Project, Server, ServerRole,
+    Actor, App, AppConnection, AppListing, AppNetwork, Database, DbError, Environment, NewApp,
+    NewTarget, Project, Server, ServerRole,
 };
 
 use tracing::info;
@@ -32,6 +34,22 @@ pub enum WorkloadError {
     MemoryInvalid,
     /// The CPU limit is not a quota rakitrad takes.
     CpuInvalid,
+    /// The image is not a reference that names its registry.
+    ImageInvalid,
+    /// The container port is not a port.
+    PortInvalid,
+    /// The engine is not one, or cannot do what was asked.
+    EngineUnsupported,
+    /// A container app was to be created on a worker.
+    /// A capability is not one a container app may get.
+    CapabilityInvalid,
+    /// The app does not run in a container.
+    NotContainerApp,
+    /// A connection does not name one other app on the server or one
+    /// address an app may reach.
+    ConnectionInvalid,
+    /// There are as many connections as there may be.
+    ConnectionLimit,
     /// What the request names does not exist.
     NotFound,
     /// Another one of its kind has the name.
@@ -50,6 +68,13 @@ impl std::fmt::Display for WorkloadError {
             Self::NameInvalid => "the name breaks the rules",
             Self::MemoryInvalid => "the memory limit is not a size rakitrad takes",
             Self::CpuInvalid => "the CPU limit is not a quota rakitrad takes",
+            Self::ImageInvalid => "the image does not name its registry, or is not a reference",
+            Self::PortInvalid => "the container port is not a port",
+            Self::EngineUnsupported => "the container engine cannot do that",
+            Self::CapabilityInvalid => "a capability is not one a container app may get",
+            Self::NotContainerApp => "the app does not run in a container",
+            Self::ConnectionInvalid => "a connection cannot reach that",
+            Self::ConnectionLimit => "there are as many connections as there may be",
             Self::NotFound => "there is no such thing",
             Self::NameTaken => "the name is taken",
             Self::InUse => "something still belongs to it",
@@ -73,6 +98,14 @@ impl From<DbError> for WorkloadError {
         match error {
             DbError::NotFound { .. } => Self::NotFound,
             DbError::Duplicate { .. } => Self::NameTaken,
+            DbError::NotContainerApp => Self::NotContainerApp,
+            DbError::Invalid {
+                what: "connection target",
+                ..
+            } => Self::ConnectionInvalid,
+            DbError::Full {
+                of: "connections", ..
+            } => Self::ConnectionLimit,
             DbError::InUse { .. } => Self::InUse,
             DbError::SudoEnded => Self::SudoEnded,
             other => Self::Internal(other.into()),
@@ -249,6 +282,19 @@ pub async fn app(
     found(database.app(id).await?)
 }
 
+/// The container of a new app, as typed.
+#[derive(Debug, Clone, Copy)]
+pub struct TypedContainer<'a> {
+    /// Its image; without one, it is built from the app's source.
+    pub image: Option<&'a str>,
+    /// Whether it runs the Compose file of its source; then without an image.
+    pub compose: bool,
+    /// The port it listens on inside the container.
+    pub port: u16,
+    /// What runs it; Podman when `None`.
+    pub engine: Option<&'a str>,
+}
+
 /// An app to create, as typed: its name, and optionally the server to run
 /// it on and its memory and CPU limits.
 #[derive(Debug, Clone, Copy)]
@@ -261,6 +307,8 @@ pub struct TypedApp<'a> {
     pub memory: Option<&'a str>,
     /// Its CPU limit, such as `50%`.
     pub cpu: Option<&'a str>,
+    /// The container of a Podman app; a native app when `None`.
+    pub container: Option<TypedContainer<'a>>,
 }
 
 /// Creates the app `typed` in the environment `environment`.
@@ -268,8 +316,9 @@ pub struct TypedApp<'a> {
 /// # Errors
 ///
 /// [`WorkloadError::NameInvalid`], [`WorkloadError::MemoryInvalid`],
-/// [`WorkloadError::CpuInvalid`], [`WorkloadError::NotFound`] for an
-/// unknown environment or server, [`WorkloadError::NameTaken`], and
+/// [`WorkloadError::CpuInvalid`], [`WorkloadError::ImageInvalid`],
+/// [`WorkloadError::PortInvalid`], [`WorkloadError::EngineUnsupported`],
+/// [`WorkloadError::NotFound`] for an unknown environment or server, [`WorkloadError::NameTaken`], and
 /// [`WorkloadError::Internal`] when the database fails.
 pub async fn create_app(
     database: &Database,
@@ -288,6 +337,25 @@ pub async fn create_app(
         .map(str::parse::<CpuQuota>)
         .transpose()
         .map_err(|_| WorkloadError::CpuInvalid)?;
+    let runtime = match typed.container {
+        None => AppRuntime::Native,
+        // A Compose file names its own images.
+        Some(container) if container.compose && container.image.is_some() => {
+            return Err(WorkloadError::ImageInvalid);
+        }
+        Some(container) => AppRuntime::Container(Container {
+            engine: engine(container)?,
+            image: container
+                .image
+                .map(str::parse::<ImageRef>)
+                .transpose()
+                .map_err(|_| WorkloadError::ImageInvalid)?,
+            compose: container.compose,
+            port: ContainerPort::try_from(container.port)
+                .map_err(|_| WorkloadError::PortInvalid)?,
+            options: ContainerOptions::default(),
+        }),
+    };
     let server_id = match typed.server {
         // An id that does not parse names no server.
         Some(text) => text
@@ -301,8 +369,181 @@ pub async fn create_app(
         name,
         memory,
         cpu,
+        runtime,
     };
     Ok(database.create_app(permit.actor(), &new).await?)
+}
+
+/// The engine of a new container app. Docker runs one image: Compose files
+/// are for Podman only.
+fn engine(typed: TypedContainer<'_>) -> Result<ContainerEngine, WorkloadError> {
+    let engine = typed
+        .engine
+        .map(str::parse::<ContainerEngine>)
+        .transpose()
+        .map_err(|_| WorkloadError::EngineUnsupported)?
+        .unwrap_or(ContainerEngine::Podman);
+    if engine == ContainerEngine::Docker && typed.compose {
+        return Err(WorkloadError::EngineUnsupported);
+    }
+    Ok(engine)
+}
+
+/// Replaces what relaxes the defaults of the container app `id`: a writable
+/// root filesystem and the capabilities named. It takes effect at the next
+/// deployment.
+///
+/// # Errors
+///
+/// [`WorkloadError::CapabilityInvalid`], [`WorkloadError::NotFound`],
+/// [`WorkloadError::NotContainerApp`], [`WorkloadError::EngineUnsupported`]
+/// for a Docker app, [`WorkloadError::SudoEnded`], and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn set_container_options(
+    database: &Database,
+    permit: Authorized<'_, ops::RelaxContainer>,
+    id: AppId,
+    writable_root: bool,
+    capabilities: &[String],
+) -> Result<App, WorkloadError> {
+    let capabilities = capabilities
+        .iter()
+        .map(|name| name.parse::<Capability>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| WorkloadError::CapabilityInvalid)?;
+    let options = ContainerOptions {
+        writable_root,
+        capabilities,
+    };
+    // The defaults themselves are accepted: they relax nothing.
+    if options != ContainerOptions::default() {
+        let app = found(database.app(id).await?)?;
+        let docker = app
+            .runtime
+            .container()
+            .is_some_and(|container| container.engine == ContainerEngine::Docker);
+        if docker {
+            return Err(WorkloadError::EngineUnsupported);
+        }
+    }
+    Ok(database
+        .set_container_options(permit.actor(), id, &options)
+        .await?)
+}
+
+/// The name and target of a new connection: exactly one of `app_id` and
+/// `address`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NameInvalid`] and [`WorkloadError::ConnectionInvalid`].
+pub fn connection_request(
+    text: &str,
+    app_id: Option<&str>,
+    address: Option<&str>,
+) -> Result<(ConnectionName, NewTarget), WorkloadError> {
+    let target = match (app_id, address) {
+        (Some(id), None) => id.parse().map(NewTarget::App).ok(),
+        (None, Some(address)) => address.parse().map(NewTarget::Address).ok(),
+        _ => None,
+    };
+    let target = target.ok_or(WorkloadError::ConnectionInvalid)?;
+    Ok((name(text)?, target))
+}
+
+/// The strict flag and connections of the app `id`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] and [`WorkloadError::Internal`].
+pub async fn app_network(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    id: AppId,
+) -> Result<AppNetwork, WorkloadError> {
+    Ok(database.app_network(id).await?)
+}
+
+/// Connects the app `id` to the app `target`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`], [`WorkloadError::NameTaken`],
+/// [`WorkloadError::ConnectionInvalid`], [`WorkloadError::ConnectionLimit`]
+/// and [`WorkloadError::Internal`].
+pub async fn connect_app(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    id: AppId,
+    name: &ConnectionName,
+    target: AppId,
+) -> Result<AppConnection, WorkloadError> {
+    let target = NewTarget::App(target);
+    Ok(database
+        .add_connection(permit.actor(), id, name, target)
+        .await?)
+}
+
+/// Connects the app `id` to an address. It takes sudo mode: the address is
+/// outside what Rakitra guards.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`], [`WorkloadError::NameTaken`],
+/// [`WorkloadError::ConnectionLimit`], [`WorkloadError::SudoEnded`] and
+/// [`WorkloadError::Internal`].
+pub async fn connect_address(
+    database: &Database,
+    permit: Authorized<'_, ops::RelaxNetwork>,
+    id: AppId,
+    name: &ConnectionName,
+    address: ConnectionAddress,
+) -> Result<AppConnection, WorkloadError> {
+    let target = NewTarget::Address(address);
+    Ok(database
+        .add_connection(permit.actor(), id, name, target)
+        .await?)
+}
+
+/// Removes the connection `name` of the app `id`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] and [`WorkloadError::Internal`].
+pub async fn disconnect(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    id: AppId,
+    name: &ConnectionName,
+) -> Result<(), WorkloadError> {
+    Ok(database.remove_connection(permit.actor(), id, name).await?)
+}
+
+/// Turns strict mode of the app `id` on.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] and [`WorkloadError::Internal`].
+pub async fn restrict(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    id: AppId,
+) -> Result<AppNetwork, WorkloadError> {
+    Ok(database.set_strict(permit.actor(), id, true).await?)
+}
+
+/// Turns strict mode of the app `id` off, which takes sudo mode.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`], [`WorkloadError::SudoEnded`] and
+/// [`WorkloadError::Internal`].
+pub async fn unrestrict(
+    database: &Database,
+    permit: Authorized<'_, ops::RelaxNetwork>,
+    id: AppId,
+) -> Result<AppNetwork, WorkloadError> {
+    Ok(database.set_strict(permit.actor(), id, false).await?)
 }
 
 /// Deletes an app that has no domain, env var or deployment under way
@@ -422,6 +663,34 @@ mod tests {
             (
                 WorkloadError::CpuInvalid,
                 "the CPU limit is not a quota rakitrad takes",
+            ),
+            (
+                WorkloadError::ImageInvalid,
+                "the image does not name its registry, or is not a reference",
+            ),
+            (
+                WorkloadError::PortInvalid,
+                "the container port is not a port",
+            ),
+            (
+                WorkloadError::EngineUnsupported,
+                "the container engine cannot do that",
+            ),
+            (
+                WorkloadError::CapabilityInvalid,
+                "a capability is not one a container app may get",
+            ),
+            (
+                WorkloadError::NotContainerApp,
+                "the app does not run in a container",
+            ),
+            (
+                WorkloadError::ConnectionInvalid,
+                "a connection cannot reach that",
+            ),
+            (
+                WorkloadError::ConnectionLimit,
+                "there are as many connections as there may be",
             ),
             (WorkloadError::NotFound, "there is no such thing"),
             (WorkloadError::NameTaken, "the name is taken"),

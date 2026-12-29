@@ -332,6 +332,7 @@ mod tests {
             name: "web".parse().unwrap(),
             memory: None,
             cpu: None,
+            runtime: rakitra_core::AppRuntime::Native,
         };
         let app = f.database.create_app(&actor, &new).await.unwrap().id;
         let now = now_unix_ms();

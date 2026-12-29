@@ -16,7 +16,7 @@ musl := "target/x86_64-unknown-linux-musl"
 system_bins := "--rakitrad " + musl + "/release/rakitrad --helper " + musl + "/release-helper/rakitra-helper --proxy " + musl + "/release/rakitra-proxy --cli " + musl + "/release/rakitra --app " + musl + "/release/rakitra-vm-app --run " + musl + "/release/rakitra-run --packaging packaging"
 
 # Run every gate.
-check: fmt clippy test doc coverage shipped-coverage mutants build packaging budget fuzz-build deny audit commits changelog links tokens
+check: web fmt clippy test doc coverage shipped-coverage mutants build packaging budget fuzz-build deny audit commits changelog links tokens
 
 # Fast loop while working, not a gate: formatting, then lints and tests for
 # the packages named, or else those changed since `base` (committed,
@@ -55,6 +55,21 @@ quick *packages:
     echo "quick: ${packages[*]}"
     cargo clippy "${packages[@]}" --all-targets --all-features --locked
     cargo test "${packages[@]}" --all-features --locked
+
+# The web UI's dependencies, exactly as locked.
+web-install:
+    cd web && pnpm install --frozen-lockfile
+
+# The web UI, which rakitrad embeds (ADR 0054). Without it the binary has
+# the API and no page.
+web-build: web-install
+    cd web && pnpm build
+
+# The web UI's gates: format, lint and style rules, the types of the API, then
+# unit tests and the browser tests with axe (once: `pnpm exec playwright
+# install chromium`).
+web: web-install
+    cd web && pnpm lint && pnpm check && pnpm test && pnpm e2e
 
 # Formatting.
 fmt:
@@ -103,7 +118,7 @@ packaging:
 # (docs/09-platform-support.md): each must ask for no program interpreter
 # (no dynamic loader, so no glibc) and must run. Needs the target
 # (rustup target add <arch>-unknown-linux-musl) and musl-gcc (musl-tools).
-build arch=`uname -m`:
+build arch=`uname -m`: web-build
     cargo build --locked --release -p rakitrad --target {{arch}}-unknown-linux-musl
     cargo build --locked --profile release-helper -p rakitra-helper --target {{arch}}-unknown-linux-musl
     cargo build --locked --release -p rakitra-proxy --target {{arch}}-unknown-linux-musl
@@ -120,7 +135,7 @@ build arch=`uname -m`:
 # release builds that ship. Needs the target (rustup target add
 # x86_64-unknown-linux-musl) and, for rakitrad's bundled SQLite and the
 # proxy's aws-lc, a musl C compiler (Debian/Ubuntu: apt install musl-tools).
-budget:
+budget: web-build
     cargo build --locked --profile release-helper -p rakitra-helper --target x86_64-unknown-linux-musl
     cargo run --locked -p rakitra-budget -- helper target/x86_64-unknown-linux-musl/release-helper/rakitra-helper
     cargo build --locked --release -p rakitrad --target x86_64-unknown-linux-musl

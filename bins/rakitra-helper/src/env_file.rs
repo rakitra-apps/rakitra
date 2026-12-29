@@ -9,21 +9,31 @@
 //! blocking on a FIFO, then checked on the open file: a regular file, owned
 //! by `rakitrad`, with one link. `rakitrad` can thus only make the helper
 //! read a file it could read itself.
+//!
+//! The unit of a Docker app runs the `docker` client as root, with its env
+//! file in the client's own environment. It reads a second copy, without the
+//! names that would steer the client: `rakitrad` wrote the first one, so
+//! nothing in it is taken on trust (ADR 0047).
 
 use std::fs::{DirBuilder, File, OpenOptions};
-use std::io::{self, ErrorKind, Read as _};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read as _, Write};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
 
-use rakitra_core::AppName;
+use rakitra_core::{AppName, EnvVarName};
 use rakitra_ipc::helper::{HelperFailure, MAX_ENV_FILE_LEN};
 
 use crate::build;
+use crate::connections;
 use crate::manager::ServiceManager as _;
 use crate::runner::Runner;
 use crate::system::{
     Failure, System, blocking, remove_if_present, remove_temporaries, replace_file,
 };
+use crate::{containers, docker};
+
+/// The directory in the env directory of the copies Docker units read.
+pub(crate) const DOCKER_DIR: &str = "docker";
 
 /// The name of an app's env file, in staging and installed.
 fn file_name(app: &AppName) -> String {
@@ -93,9 +103,99 @@ pub(crate) async fn install<R: Runner>(system: &System<R>, app: &AppName) -> Res
                 ));
             }
             Ok(())
-        })
+        })?;
+        write_docker_copy(&dir, &name)
     })
     .await
+}
+
+/// Writes the copy of the env file `name` in `dir` that a Docker unit reads.
+/// A file not written the way `rakitrad` writes one (ADR 0015) leaves no
+/// copy, so a Docker unit does not start with it.
+fn write_docker_copy(dir: &Path, name: &str) -> Result<(), Failure> {
+    let copies = dir.join(DOCKER_DIR);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&copies)
+        .map_err(Failure::io_with("creating", &copies))?;
+    let path = dir.join(name);
+    let source = File::open(&path).map_err(Failure::io_with("opening", &path))?;
+    let mut understood = true;
+    replace_file(&copies, name, 0o600, |target, path| {
+        understood = without_steering_names(&mut BufReader::new(source), target)
+            .map_err(Failure::io_with("writing", path))?;
+        Ok(())
+    })?;
+    if !understood {
+        remove_if_present(&copies.join(name))?;
+    }
+    Ok(())
+}
+
+/// Copies every `NAME="value"` entry of `source` to `target`, but those whose
+/// name Docker apps may not have, a byte at a time through the buffers. Tells
+/// whether all of `source` was such entries, read as systemd reads them.
+fn without_steering_names(source: &mut impl BufRead, target: &mut impl Write) -> io::Result<bool> {
+    let mut target = io::BufWriter::new(target);
+    let mut bytes = source.bytes();
+    let mut name = Vec::new();
+    while let Some(first) = bytes.next() {
+        name.clear();
+        let mut byte = first?;
+        while byte != b'=' {
+            if name.len() >= EnvVarName::MAX_LEN {
+                return Ok(false);
+            }
+            name.push(byte);
+            let Some(next) = bytes.next() else {
+                return Ok(false);
+            };
+            byte = next?;
+        }
+        // A name that is not one an app may be given is left out as well.
+        let kept = std::str::from_utf8(&name)
+            .ok()
+            .and_then(|name| name.parse::<EnvVarName>().ok())
+            .is_some_and(|name| !name.steers_container_engine());
+        if !name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            || bytes.next().transpose()? != Some(b'"')
+        {
+            return Ok(false);
+        }
+        if kept {
+            target.write_all(&name)?;
+            target.write_all(b"=\"")?;
+        }
+        let mut escaped = false;
+        loop {
+            let Some(byte) = bytes.next().transpose()? else {
+                return Ok(false);
+            };
+            if byte == 0 {
+                return Ok(false);
+            }
+            if kept {
+                target.write_all(&[byte])?;
+            }
+            match byte {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => break,
+                _ => {}
+            }
+        }
+        if bytes.next().transpose()? != Some(b'\n') {
+            return Ok(false);
+        }
+        if kept {
+            target.write_all(b"\n")?;
+        }
+    }
+    target.flush()?;
+    Ok(true)
 }
 
 /// Removes the app's data directory and env file, once no unit of the app
@@ -113,10 +213,17 @@ pub(crate) async fn remove_app_data<R: Runner>(
     // No build may write into the build directory while it goes.
     let slot = build::Slot::take(&system.building, &format!("removing app {app}"))?;
     build::stop_builds(system, &slot).await?;
+    // The keeper of a container app holds its namespaces and mounts.
+    containers::remove_keeper(system, app).await?;
+    // A forwarder of a Docker app's connection runs as its user.
+    connections::remove_sockets(system, app).await?;
+    // What Docker keeps of the app is outside its directories.
+    docker::remove_app(system, app).await?;
     let data = system.paths.app_data.join(app.as_str());
     let build = system.paths.build_cache.join(app.as_str());
     let env_dir = system.paths.env.clone();
     let env = env_dir.join(file_name(app));
+    let copy = env_dir.join(DOCKER_DIR).join(file_name(app));
     // The log of an OpenRC app is a file of its own; the journal's is not.
     let logs = (system.init == crate::manager::Init::OpenRc)
         .then(|| (system.paths.log_dir.clone(), app.clone()));
@@ -135,9 +242,14 @@ pub(crate) async fn remove_app_data<R: Runner>(
         }
         // Copies of the secrets a failed install left behind go too.
         remove_temporaries(&env_dir, &temporaries)?;
+        let copies = env_dir.join(DOCKER_DIR);
+        if copies.is_dir() {
+            remove_temporaries(&copies, &temporaries)?;
+        }
         if let Some((dir, app)) = &logs {
             crate::filelog::remove_logs(dir, app)?;
         }
+        remove_if_present(&copy)?;
         remove_if_present(&env)
     })
     .await
@@ -168,6 +280,56 @@ mod tests {
 
     fn installed(fixture: &Fixture) -> std::path::PathBuf {
         fixture.system.paths.env.join("web.env")
+    }
+
+    #[test]
+    fn the_copy_for_docker_holds_no_name_that_steers_the_client() {
+        let kept = "A=\"1\\\"\nLD_PRELOAD=\\\"x\"\nHOMEPAGE=\"two\nlines\"\n";
+        let text =
+            format!("LD_PRELOAD=\"/tmp/x.so\"\n{kept}DOCKER_HOST=\"tcp://x\"\nPATH=\"/tmp\"\n");
+        let mut copy = Vec::new();
+
+        assert!(without_steering_names(&mut text.as_bytes(), &mut copy).unwrap());
+
+        assert_eq!(String::from_utf8(copy).unwrap(), kept);
+    }
+
+    #[test]
+    fn a_file_systemd_could_read_in_another_way_is_not_understood() {
+        for text in [
+            "A=1\n",
+            "A=\"1\"LD_PRELOAD=x\n",
+            "A=\"1\"",
+            "A=\"1\n",
+            "A=\"1\\\"\n",
+            " A=\"1\"\n",
+            "# c\nA=\"1\"\n",
+            "A =\"1\"\n",
+            "A",
+            "A=\"\0\"\n",
+        ] {
+            let mut copy = Vec::new();
+            assert!(
+                !without_steering_names(&mut text.as_bytes(), &mut copy).unwrap(),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_understood_leaves_no_copy_for_docker() {
+        let fixture = Fixture::new();
+        let copy = fixture.system.paths.env.join("docker/web.env");
+        std::fs::write(staged(&fixture), "A=\"1\"\nLD_AUDIT=\"/x\"\n").unwrap();
+        assert_eq!(fixture.ask(install()).await, HelperResponse::Done);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "A=\"1\"\n");
+        let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        std::fs::write(staged(&fixture), "LD_PRELOAD=/x\n").unwrap();
+        assert_eq!(fixture.ask(install()).await, HelperResponse::Done);
+
+        assert!(!copy.exists());
     }
 
     #[tokio::test]
@@ -371,7 +533,7 @@ mod tests {
         assert!(other_build.exists());
         assert_eq!(
             fixture.ran(),
-            ["/usr/bin/systemctl stop --no-ask-password -- rakitra-build-*.service"]
+            ["/usr/bin/systemctl stop --no-ask-password -- rakitra--build-*.service"]
         );
         assert!(
             !fixture

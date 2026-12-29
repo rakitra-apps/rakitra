@@ -10,23 +10,25 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rakitra_build::ImageSource;
 use rakitra_core::{
-    AppName, AppPort, DeploymentId, EnvVarName, HealthPath, LogCursor, LogLines, ReleaseId,
-    ReleasePath, ServerId, ServerName,
+    AppName, AppPort, ContainerEngine, DeploymentId, EnvVarName, HealthPath, ImageDigest, ImageRef,
+    LogCursor, LogLines, MemorySize, ReleaseId, ReleasePath, ServerId, ServerName, Services,
 };
 use rakitra_crypto::{WorkerPublicKey, secret_context};
 use rakitra_db::DeploymentFailure;
 use rakitra_ipc::helper::{
-    BUILD_ANSWER_TIMEOUT, BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction,
-    UnitSpec,
+    BUILD_ANSWER_TIMEOUT, BuildSpec, ContainerUnitSpec, FetchSpec, HelperRequest, HelperResponse,
+    IMAGE_ANSWER_TIMEOUT, ImageBuild, ImageKeep, ServiceAction, UnitSpec,
 };
+use rakitra_ipc::network::Network;
 use rakitra_link::{
     CopyBounds, DiskOutcome, DiskRequest, SealedVar, UPLOAD_CHUNK, encode_chunk, env_parts,
 };
 use rakitra_runtime::{AppLog, InstanceState, InstanceStatus, RuntimeError};
 use secrecy::SecretString;
 
-use super::plan::{Planned, plan_source};
+use super::plan::{Planned, plan_compose, plan_image, plan_source, services_from_wire};
 use super::upload::UploadError;
 use super::{Deployer, Failure, Layout, build_failed, env_file, on_disk};
 use crate::fleet::Fleet;
@@ -39,6 +41,10 @@ const QUICK: Duration = Duration::from_secs(30);
 /// How long a worker has for a build or a fetch: what its helper takes,
 /// and a little more for the channel.
 const LONG: Duration = Duration::from_secs(BUILD_ANSWER_TIMEOUT.as_secs() + 15);
+
+/// How long a worker has to pull or remove images: what its helper takes,
+/// and the way there and back.
+const IMAGE: Duration = Duration::from_secs(IMAGE_ANSWER_TIMEOUT.as_secs() + 15);
 
 /// How long a copy on a worker's disk may take.
 const COPY: Duration = Duration::from_mins(10);
@@ -109,6 +115,32 @@ impl<'a> Seat<'a> {
         }
     }
 
+    /// Puts this server's connection rules in place.
+    pub(super) async fn apply_connections(&self, network: Network) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.apply_connections(network).await;
+        }
+        self.carry_out(HelperRequest::ApplyConnections { network }, QUICK)
+            .await
+    }
+
+    /// Has the worker's helper pull or build an image.
+    async fn image_from(
+        &self,
+        request: HelperRequest,
+        timeout: Duration,
+    ) -> Result<ImageDigest, RuntimeError> {
+        let Some(far) = self.far() else {
+            unreachable!("only a worker's requests are carried out through the channel");
+        };
+        let (name, fleet) = far?;
+        match fleet.ask(name, request, timeout).await.map_err(remote)? {
+            HelperResponse::Image { digest } => Ok(digest),
+            HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
+            _ => Err(RuntimeError::UnexpectedAnswer),
+        }
+    }
+
     async fn work(&self, request: DiskRequest, timeout: Duration) -> anyhow::Result<DiskOutcome> {
         let Some(far) = self.far() else {
             unreachable!("only a worker's disk work goes through the channel");
@@ -168,6 +200,18 @@ impl<'a> Seat<'a> {
         self.carry_out(request, QUICK).await
     }
 
+    pub(super) async fn stop(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.stop(app, port).await;
+        }
+        let request = HelperRequest::Service {
+            app: app.clone(),
+            port,
+            action: ServiceAction::Stop,
+        };
+        self.carry_out(request, QUICK).await
+    }
+
     pub(super) async fn remove_instance(
         &self,
         app: &AppName,
@@ -192,6 +236,125 @@ impl<'a> Seat<'a> {
             .await?;
         self.carry_out(HelperRequest::DeleteAppUser { app: app.clone() }, QUICK)
             .await
+    }
+
+    pub(super) async fn pull_image(
+        &self,
+        app: &AppName,
+        container: ContainerEngine,
+        image: &ImageRef,
+    ) -> Result<ImageDigest, RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.pull_image(app, container, image).await;
+        }
+        let request = HelperRequest::PullImage {
+            app: app.clone(),
+            engine: container,
+            image: image.clone(),
+            memory: MemorySize::IMAGE_PULL,
+        };
+        self.image_from(request, IMAGE).await
+    }
+
+    pub(super) async fn build_image(
+        &self,
+        app: &AppName,
+        container: ContainerEngine,
+        deployment: DeploymentId,
+        build: &ImageBuild,
+    ) -> Result<ImageDigest, RuntimeError> {
+        if self.place == Place::Home {
+            return self
+                .engine
+                .driver
+                .build_image(app, container, deployment, build)
+                .await;
+        }
+        let request = HelperRequest::BuildImage {
+            app: app.clone(),
+            engine: container,
+            deployment,
+            build: build.clone(),
+        };
+        self.image_from(request, LONG).await
+    }
+
+    /// The Dockerfile a container app's image is built with.
+    pub(super) async fn plan_image(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+    ) -> Result<ReleasePath, Failure> {
+        if self.place == Place::Home {
+            return plan_image(&self.engine.layout, app, deployment).await;
+        }
+        let request = DiskRequest::PlanImage {
+            app: app.to_string(),
+            deployment: deployment.to_string(),
+        };
+        let what = "finding the Dockerfile";
+        match self.work(request, QUICK).await {
+            Ok(DiskOutcome::Dockerfile { path }) => Ok(path),
+            Ok(_) => Err(build_failed(
+                what,
+                &"the worker answered with something else",
+            )),
+            Err(error) => Err(build_failed(what, &format!("{error:#}"))),
+        }
+    }
+
+    /// The services of a Compose app.
+    pub(super) async fn plan_compose(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+    ) -> Result<Services<ImageSource>, Failure> {
+        if self.place == Place::Home {
+            return plan_compose(&self.engine.layout, app, deployment).await;
+        }
+        let request = DiskRequest::PlanCompose {
+            app: app.to_string(),
+            deployment: deployment.to_string(),
+        };
+        let what = "reading the Compose file";
+        match self.work(request, QUICK).await {
+            Ok(DiskOutcome::Services { services }) => {
+                services_from_wire(&services).map_err(|e| build_failed(what, &e))
+            }
+            Ok(_) => Err(build_failed(
+                what,
+                &"the worker answered with something else",
+            )),
+            Err(error) => Err(build_failed(what, &format!("{error:#}"))),
+        }
+    }
+
+    pub(super) async fn write_container(
+        &self,
+        spec: &ContainerUnitSpec,
+    ) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.write_container(spec).await;
+        }
+        let request = HelperRequest::WriteContainerUnit { spec: spec.clone() };
+        self.carry_out(request, QUICK).await
+    }
+
+    pub(super) async fn remove_images(
+        &self,
+        app: &AppName,
+        engine: ContainerEngine,
+        keep: ImageKeep,
+    ) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.remove_images(app, engine, keep).await;
+        }
+        let request = HelperRequest::RemoveImages {
+            app: app.clone(),
+            engine,
+            keep,
+        };
+        self.carry_out(request, IMAGE).await
     }
 
     pub(super) async fn build(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
@@ -262,13 +425,15 @@ impl<'a> Seat<'a> {
         &self,
         port: AppPort,
         path: Option<&HealthPath>,
+        published: bool,
     ) -> Result<(), String> {
         if self.place == Place::Home {
-            return self.engine.driver.check(port, path).await;
+            return self.engine.driver.check(port, path, published).await;
         }
         let request = DiskRequest::Probe {
             port: port.get(),
             path: path.map(|p| p.as_str().to_owned()),
+            published,
         };
         self.done(request, QUICK)
             .await
@@ -859,6 +1024,7 @@ mod tests {
             seat.install_env(&app()).await,
             seat.write_instance(&unit_spec()).await,
             seat.start(&app(), port()).await,
+            seat.stop(&app(), port()).await,
             seat.remove_instance(&app(), port()).await,
             seat.remove_app(&app()).await,
             seat.build(&build_spec()).await,
@@ -882,7 +1048,9 @@ mod tests {
                 .await,
             seat.remove_app_dirs(&app()).await,
             seat.remove_env(&app()).await,
-            seat.check(port(), None).await.map_err(anyhow::Error::msg),
+            seat.check(port(), None, false)
+                .await
+                .map_err(anyhow::Error::msg),
         ]
     }
 
@@ -896,8 +1064,93 @@ mod tests {
 
         assert!(results.iter().all(Result::is_ok), "{results:?}");
         // remove_app asks twice: data, then the user.
-        assert_eq!(seen.lock().unwrap().len(), 9);
+        assert_eq!(seen.lock().unwrap().len(), 10);
         assert!(!seat.is_home());
+    }
+
+    fn digest() -> ImageDigest {
+        format!("sha256:{}", "a".repeat(64)).parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_worker_pulls_and_builds_images_with_its_own_helper() {
+        let (engine, _dir) = engine();
+        let reply = HelperResponse::Image { digest: digest() };
+        let (fleet, _registration, seen) = scripted(Reply::Helper(reply));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        let image: ImageRef = "docker.io/library/nginx:1.27".parse().unwrap();
+        let build = ImageBuild {
+            dockerfile: "Dockerfile".parse().unwrap(),
+            context: None,
+            service: None,
+        };
+
+        let pulled = seat
+            .pull_image(&app(), ContainerEngine::Podman, &image)
+            .await;
+        let made = seat
+            .build_image(
+                &app(),
+                ContainerEngine::Podman,
+                DeploymentId::generate(),
+                &build,
+            )
+            .await;
+
+        assert_eq!(pulled.unwrap(), digest());
+        assert_eq!(made.unwrap(), digest());
+        let seen = seen.lock().unwrap();
+        assert!(matches!(
+            seen[0],
+            crate::fleet::Task::Helper(HelperRequest::PullImage { .. })
+        ));
+        assert!(matches!(
+            seen[1],
+            crate::fleet::Task::Helper(HelperRequest::BuildImage { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_image_answer_of_the_wrong_kind_is_unexpected() {
+        let (engine, _dir) = engine();
+        let (fleet, _registration, _seen) = scripted(Reply::Helper(HelperResponse::Done));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        let image: ImageRef = "docker.io/library/nginx:1.27".parse().unwrap();
+
+        let pulled = seat
+            .pull_image(&app(), ContainerEngine::Podman, &image)
+            .await;
+
+        assert!(matches!(pulled, Err(RuntimeError::UnexpectedAnswer)));
+    }
+
+    #[tokio::test]
+    async fn a_worker_reads_the_dockerfile_of_its_own_source() {
+        let (engine, _dir) = engine();
+        let path: ReleasePath = "docker/Dockerfile".parse().unwrap();
+        let reply = DiskOutcome::Dockerfile { path: path.clone() };
+        let (fleet, _registration, _seen) = scripted(Reply::Disk(reply));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+
+        let found = seat.plan_image(&app(), DeploymentId::generate()).await;
+
+        assert_eq!(found.unwrap(), path);
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_cannot_read_the_source_fails_the_build() {
+        let (engine, _dir) = engine();
+        let reply = DiskOutcome::Failed {
+            reason: "no Compose file".to_owned(),
+        };
+        let (fleet, _registration, _seen) = scripted(Reply::Disk(reply));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+
+        let planned = seat.plan_compose(&app(), DeploymentId::generate()).await;
+
+        let (failure, message) = planned.unwrap_err();
+        assert_eq!(failure, DeploymentFailure::BuildFailed);
+        assert!(message.contains("no Compose file"), "{message}");
     }
 
     #[tokio::test]
@@ -1246,6 +1499,13 @@ mod tests {
         ));
         let release = ReleaseId::generate();
 
+        // Health checks do not go through the helper: nothing listens here.
+        let path = "/healthz".parse().unwrap();
+        for (path, published) in [(None, true), (None, false), (Some(&path), true)] {
+            let checked = driver.check(port(), path, published).await;
+            assert!(checked.is_err(), "{published}: {checked:?}");
+        }
+
         let results = [
             driver.prepare_app(&app()).await,
             driver.install_env(&app()).await,
@@ -1276,6 +1536,6 @@ mod tests {
         let log = driver.logs(&app(), None, LogLines::DEFAULT).await;
         assert!(matches!(log, Err(RuntimeError::Helper(_))), "{log:?}");
         // Nothing listens on the port.
-        assert!(driver.check(port(), None).await.is_err());
+        assert!(driver.check(port(), None, false).await.is_err());
     }
 }

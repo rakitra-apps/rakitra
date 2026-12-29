@@ -38,6 +38,10 @@ pub const ENVIRONMENT_APPS_PATH: &str = "/v1/environments/{id}/apps";
 /// ([`AppListings`]); `?name=<app>` keeps only that app.
 pub const APPS_PATH: &str = "/v1/apps";
 
+/// `PUT`: replace what relaxes a container app's defaults
+/// ([`ContainerOptionsRequest`], answered with [`AppInfo`]). Needs sudo mode.
+pub const APP_CONTAINER_PATH: &str = "/v1/apps/{id}/container";
+
 /// `GET`: one app ([`AppInfo`]); `DELETE`: delete it, once it has no domain
 /// and no env var left.
 pub const APP_PATH: &str = "/v1/apps/{id}";
@@ -118,8 +122,56 @@ pub struct AppInfo {
     /// limit of its own.
     #[schema(required = true)]
     pub cpu: Option<String>,
+    /// What runs it: `native`, `podman` or `docker`.
+    #[serde(default = "native_runtime")]
+    #[schema(required = true)]
+    pub runtime: String,
+    /// Its image and port, when it runs in a container; left out for a
+    /// native app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<AppContainer>,
     /// When it was created, in Unix milliseconds.
     pub created_at_unix_ms: i64,
+}
+
+/// The runtime of an app from a server that names none: it has only native
+/// apps.
+fn native_runtime() -> String {
+    "native".to_owned()
+}
+
+/// What a container app runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AppContainer {
+    /// Its image, with the registry it comes from. Left out for an app
+    /// whose image is built from its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Whether it runs the services of the Compose file of its source.
+    #[serde(default)]
+    pub compose: bool,
+    /// The port the app listens on inside the container.
+    pub port: u16,
+    /// Whether its root filesystem may be written to.
+    #[serde(default)]
+    pub writable_root: bool,
+    /// The capabilities it gets on top of none, sorted.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+/// The body of `PUT /v1/apps/{id}/container`: everything that relaxes the
+/// defaults of a container app. What is left out goes back to the default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerOptionsRequest {
+    /// Whether its root filesystem may be written to.
+    #[serde(default)]
+    pub writable_root: bool,
+    /// The capabilities it gets: `CHOWN`, `NET_BIND_SERVICE`, `SETGID` and
+    /// `SETUID`.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 /// The answer of `GET /v1/environments/{id}/apps`.
@@ -144,6 +196,10 @@ pub struct AppListing {
     pub environment_id: String,
     /// Its environment's name.
     pub environment_name: String,
+    /// What runs it: `native`, `podman` or `docker`.
+    #[serde(default = "native_runtime")]
+    #[schema(required = true)]
+    pub runtime: String,
 }
 
 /// The answer of `GET /v1/apps`.
@@ -171,6 +227,34 @@ pub struct NewAppRequest {
     /// `10000%`. No limit of its own when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<String>,
+    /// Runs it in a rootless Podman container instead of as a native
+    /// program. It cannot be changed later. Such an app is deployed from
+    /// its image, or from the image built from its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<NewContainer>,
+}
+
+/// The container of a new app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewContainer {
+    /// The image, with the registry it comes from, such as
+    /// `docker.io/library/nginx:1.27`: at most 255 characters. Without
+    /// one, the image is built from the app's upload or Git source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Runs the services of the Compose file of the app's upload or Git
+    /// source in one pod. It takes no `image`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compose: bool,
+    /// The port the app listens on inside the container, from 1 to 65535.
+    #[schema(minimum = 1)]
+    pub port: u16,
+    /// What runs the container: `podman`, the default, or `docker`, for a
+    /// server where Docker is already installed. Docker takes no `compose`.
+    /// It cannot be changed later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 /// A server apps can run on.
@@ -287,28 +371,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 "The environment's id",
             ),
         )
-        .path(
-            ENVIRONMENT_APPS_PATH,
-            collection(
-                ("apps", "Every app of an environment, by name", "Apps"),
-                (
-                    "create_app",
-                    "Creates an app in an environment, on the main server unless \
-                     server_id names another",
-                    "AppInfo",
-                ),
-                Body {
-                    schema: "NewAppRequest",
-                    invalid: "name_invalid, memory_invalid or cpu_invalid",
-                    taken: "name_taken",
-                },
-                Some(Parent {
-                    id: "The environment's id",
-                    missing: "No such environment",
-                    missing_on_create: "No such environment, or no such server",
-                }),
-            ),
-        )
+        .path(ENVIRONMENT_APPS_PATH, environment_apps_item())
         .path(
             APP_PATH,
             item(
@@ -323,6 +386,56 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             ),
         )
         .path(APPS_PATH, app_listings_item())
+        .path(APP_CONTAINER_PATH, app_container_item())
+}
+
+/// The apps of an environment.
+fn environment_apps_item() -> PathItem {
+    collection(
+        ("apps", "Every app of an environment, by name", "Apps"),
+        (
+            "create_app",
+            "Creates an app in an environment, on the main server unless \
+                     server_id names another",
+            "AppInfo",
+        ),
+        Body {
+            schema: "NewAppRequest",
+            invalid: "name_invalid, memory_invalid, cpu_invalid, \
+                              container_image_invalid, container_port_invalid or \
+                              container_engine_unsupported",
+            taken: "name_taken",
+        },
+        Some(Parent {
+            id: "The environment's id",
+            missing: "No such environment",
+            missing_on_create: "No such environment, or no such server",
+        }),
+    )
+}
+
+/// `PUT /v1/apps/{id}/container`.
+fn app_container_item() -> PathItem {
+    let set = with_body(
+        operation(
+            "set_container_options",
+            "Replaces what relaxes the defaults of a container app: a \
+             writable root filesystem and added capabilities. It takes \
+             effect at the next deployment",
+            read("The app", "AppInfo")
+                .response("404", error("No such app"))
+                .response("409", error("not_container_app"))
+                .response(
+                    "422",
+                    error("container_capability_invalid or container_engine_unsupported"),
+                )
+                .response("403", error(SUDO)),
+        ),
+        "ContainerOptionsRequest",
+    );
+    PathItemBuilder::new()
+        .operation(HttpMethod::Put, with_id(signed_in(set), "The app's id"))
+        .build()
 }
 
 /// `GET /v1/apps`.
@@ -465,6 +578,7 @@ mod tests {
                 project_name: "shop".to_owned(),
                 environment_id: "e".to_owned(),
                 environment_name: "production".to_owned(),
+                runtime: "native".to_owned(),
             }],
         };
         let value = serde_json::to_value(&listings).unwrap();
@@ -472,7 +586,7 @@ mod tests {
             value,
             json!({"apps": [{
                 "id": "a", "name": "web", "project_id": "p", "project_name": "shop",
-                "environment_id": "e", "environment_name": "production"
+                "environment_id": "e", "environment_name": "production", "runtime": "native"
             }]})
         );
         assert_eq!(
@@ -487,6 +601,7 @@ mod tests {
             "project_name",
             "environment_id",
             "environment_name",
+            "runtime",
         ]
         .into();
         assert_eq!((names.clone(), required), (set(&sent), names));
@@ -528,6 +643,8 @@ mod tests {
                 name: "web".to_owned(),
                 memory: Some("512M".to_owned()),
                 cpu: None,
+                runtime: "native".to_owned(),
+                container: None,
                 created_at_unix_ms: 3,
             }],
         };
@@ -554,7 +671,7 @@ mod tests {
             serde_json::to_value(&apps).unwrap(),
             json!({"apps": [{
                 "id": "a", "environment_id": "e", "server_id": "s", "name": "web",
-                "memory": "512M", "cpu": null, "created_at_unix_ms": 3
+                "memory": "512M", "cpu": null, "runtime": "native", "created_at_unix_ms": 3
             }]})
         );
         assert_eq!(
@@ -643,6 +760,7 @@ mod tests {
                 server_id: None,
                 memory: None,
                 cpu: None,
+                container: None,
             })
             .unwrap(),
             json!({"name": "web"})
@@ -666,8 +784,48 @@ mod tests {
         let (names, required) = properties("NewAppRequest");
         assert_eq!(
             (names, required),
-            (set(&["name", "server_id", "memory", "cpu"]), set(&["name"]))
+            (
+                set(&["name", "server_id", "memory", "cpu", "container"]),
+                set(&["name"])
+            )
         );
+        let (names, required) = properties("NewContainer");
+        assert_eq!(
+            (names, required),
+            (set(&["compose", "engine", "image", "port"]), set(&["port"]))
+        );
+    }
+
+    #[test]
+    fn a_new_app_may_name_a_container_and_nothing_else_in_it() {
+        let new: NewAppRequest = serde_json::from_value(
+            json!({"name": "web", "container": {"image": "ghcr.io/me/web:1", "port": 65535}}),
+        )
+        .unwrap();
+
+        let container = new.container.unwrap();
+        assert_eq!(
+            (container.image.as_deref(), container.port),
+            (Some("ghcr.io/me/web:1"), u16::MAX)
+        );
+
+        let built: NewAppRequest =
+            serde_json::from_value(json!({"name": "web", "container": {"port": 80}})).unwrap();
+        assert_eq!(built.container.unwrap().image, None);
+        for refused in [
+            json!({}),
+            json!({"image": "ghcr.io/me/web:1"}),
+            json!({"image": "ghcr.io/me/web:1", "port": 65536}),
+            json!({"image": "ghcr.io/me/web:1", "port": -1}),
+            json!({"image": "ghcr.io/me/web:1", "port": "80"}),
+            json!({"image": "ghcr.io/me/web:1", "port": 80, "engine": 1}),
+        ] {
+            let body = json!({"name": "web", "container": refused});
+            assert!(
+                serde_json::from_value::<NewAppRequest>(body.clone()).is_err(),
+                "{body}"
+            );
+        }
     }
 
     #[test]
@@ -719,7 +877,7 @@ mod tests {
         );
         assert_eq!(
             description(ENVIRONMENT_APPS_PATH, "post", "422"),
-            "name_invalid, memory_invalid or cpu_invalid"
+            "name_invalid, memory_invalid, cpu_invalid, container_image_invalid, container_port_invalid or container_engine_unsupported"
         );
         assert_eq!(
             description(ENVIRONMENT_APPS_PATH, "post", "404"),

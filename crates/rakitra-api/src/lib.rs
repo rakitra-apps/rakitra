@@ -22,13 +22,16 @@
 
 mod app_config;
 mod audit;
+mod connections;
 mod deployments;
 mod dns;
 mod hooks;
 mod host;
 mod logs;
 mod panel;
+mod server_management;
 mod servers;
+mod usage;
 mod workloads;
 
 use serde::{Deserialize, Serialize};
@@ -55,6 +58,10 @@ pub use app_config::{
     GitSourceRequest, GitTokenRequest, GitWebhookSecret, NewDomainRequest,
 };
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
+pub use connections::{
+    APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_STRICT_PATH, AppNetworkInfo, ConnectionInfo,
+    NewConnectionRequest, StrictRequest,
+};
 pub use deployments::{
     APP_DEPLOYMENTS_PATH, APP_RELEASES_PATH, DEFAULT_DEPLOYMENT_LIMIT, DEPLOYMENT_PATH,
     DeploymentFailure, DeploymentInfo, DeploymentKind, DeploymentState, Deployments, GZIP,
@@ -77,14 +84,39 @@ pub use panel::{
     PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PanelDomain,
     PanelDomainRequest, PanelMode, PanelModeRequest, PanelPending, PanelStatus,
 };
+pub use server_management::{
+    ContainerActionName, ContainerActionRequest, ContainerInfo, ContainerLogEntry, ContainerLogs,
+    ContainerUsageInfo, CreatedResource, CreatedStack, InventoryEntry, InventoryList,
+    ManagementInfo, ManagementLevelName, ManagementRequest, NewContainerEnv, NewContainerPort,
+    NewContainerVolume, NewServerContainer, NewServerPod, NewServerStack, RegistryLoginRequest,
+    SERVER_CONFIG_PATH, SERVER_CONFIGS_PATH, SERVER_CONTAINER_ACTIONS_PATH,
+    SERVER_CONTAINER_LOGS_PATH, SERVER_CONTAINER_PATH, SERVER_CONTAINER_TERMINAL_PATH,
+    SERVER_CONTAINER_USAGE_PATH, SERVER_CONTAINERS_PATH, SERVER_IMAGE_BUILD_PATH,
+    SERVER_IMAGE_PRUNE_PATH, SERVER_IMAGE_PULL_PATH, SERVER_IMAGE_PUSH_PATH,
+    SERVER_IMAGE_REMOVE_PATH, SERVER_IMAGE_TAG_PATH, SERVER_INVENTORY_PATH, SERVER_MANAGEMENT_PATH,
+    SERVER_NETWORK_CREATE_PATH, SERVER_NETWORK_PRUNE_PATH, SERVER_NETWORK_REMOVE_PATH,
+    SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH, SERVER_PODS_PATH, SERVER_REGISTRIES_PATH,
+    SERVER_REGISTRY_PATH, SERVER_SECRET_PATH, SERVER_SECRETS_PATH, SERVER_SERVICE_ACTIONS_PATH,
+    SERVER_SERVICE_LOGS_PATH, SERVER_SERVICES_PATH, SERVER_STACKS_PATH, SERVER_VOLUME_CREATE_PATH,
+    SERVER_VOLUME_PRUNE_PATH, SERVER_VOLUME_REMOVE_PATH, ServerConfigValue,
+    ServerImageBuildRequest, ServerImageRequest, ServerImageTagRequest, ServerItemList,
+    ServerItemSummary, ServerItemValueRequest, ServerNetworkRemoveRequest, ServerNetworkRequest,
+    ServerRegistries, ServerVolumeRequest, ServiceActionName, ServiceActionRequest, ServiceEntry,
+    ServiceList,
+};
 pub use servers::{
     AGENT_JOIN_PATH, JoinRequest, JoinResponse, NewServerRequest, SERVER_PATH, WorkerInvite,
 };
+pub use usage::{
+    APP_USAGE_PATH, AppUsageInfo, BuildLogChunk, DEPLOYMENT_BUILD_LOG_PATH, SERVER_USAGE_PATH,
+    ServerUsage,
+};
 pub use workloads::{
-    APP_PATH, APPS_PATH, AppInfo, AppListing, AppListings, Apps, ENVIRONMENT_APPS_PATH,
-    ENVIRONMENT_PATH, EnvironmentInfo, Environments, NewAppRequest, NewEnvironmentRequest,
-    NewProjectRequest, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, ProjectInfo,
-    Projects, SERVERS_PATH, ServerInfo, ServerRole, Servers,
+    APP_CONTAINER_PATH, APP_PATH, APPS_PATH, AppContainer, AppInfo, AppListing, AppListings, Apps,
+    ContainerOptionsRequest, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo,
+    Environments, NewAppRequest, NewContainer, NewEnvironmentRequest, NewProjectRequest,
+    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, ProjectInfo, Projects, SERVERS_PATH,
+    ServerInfo, ServerRole, Servers,
 };
 
 /// The major version of the API, the `1` in `/v1`.
@@ -151,6 +183,9 @@ pub const PATHS: &[&str] = &[
     AGENT_JOIN_PATH,
     APPS_PATH,
     APP_PATH,
+    APP_CONNECTIONS_PATH,
+    APP_CONNECTION_PATH,
+    APP_CONTAINER_PATH,
     APP_DEPLOYMENTS_PATH,
     APP_DOMAINS_PATH,
     APP_ENV_PATH,
@@ -161,8 +196,11 @@ pub const PATHS: &[&str] = &[
     APP_LOGS_PATH,
     APP_LOG_STREAM_PATH,
     APP_RELEASES_PATH,
+    APP_STRICT_PATH,
+    APP_USAGE_PATH,
     AUDIT_PATH,
     DEPLOYMENT_PATH,
+    DEPLOYMENT_BUILD_LOG_PATH,
     DNS_PROVIDERS_PATH,
     DNS_PROVIDER_PATH,
     DOMAIN_PATH,
@@ -185,6 +223,40 @@ pub const PATHS: &[&str] = &[
     PROJECT_ENVIRONMENTS_PATH,
     SERVERS_PATH,
     SERVER_PATH,
+    SERVER_CONFIGS_PATH,
+    SERVER_CONFIG_PATH,
+    SERVER_CONTAINERS_PATH,
+    SERVER_CONTAINER_PATH,
+    SERVER_CONTAINER_ACTIONS_PATH,
+    SERVER_CONTAINER_LOGS_PATH,
+    SERVER_CONTAINER_TERMINAL_PATH,
+    SERVER_CONTAINER_USAGE_PATH,
+    SERVER_IMAGE_BUILD_PATH,
+    SERVER_IMAGE_PRUNE_PATH,
+    SERVER_IMAGE_PULL_PATH,
+    SERVER_IMAGE_PUSH_PATH,
+    SERVER_IMAGE_REMOVE_PATH,
+    SERVER_IMAGE_TAG_PATH,
+    SERVER_INVENTORY_PATH,
+    SERVER_MANAGEMENT_PATH,
+    SERVER_NETWORK_CREATE_PATH,
+    SERVER_NETWORK_PRUNE_PATH,
+    SERVER_NETWORK_REMOVE_PATH,
+    SERVER_PODS_PATH,
+    SERVER_POD_PATH,
+    SERVER_POD_ACTIONS_PATH,
+    SERVER_REGISTRIES_PATH,
+    SERVER_REGISTRY_PATH,
+    SERVER_SECRETS_PATH,
+    SERVER_SECRET_PATH,
+    SERVER_SERVICES_PATH,
+    SERVER_SERVICE_ACTIONS_PATH,
+    SERVER_SERVICE_LOGS_PATH,
+    SERVER_STACKS_PATH,
+    SERVER_USAGE_PATH,
+    SERVER_VOLUME_CREATE_PATH,
+    SERVER_VOLUME_PRUNE_PATH,
+    SERVER_VOLUME_REMOVE_PATH,
     SESSION_PATH,
     REAUTH_PATH,
     USERS_PATH,
@@ -492,6 +564,15 @@ pub struct ErrorDetail {
     pub message: String,
 }
 
+const CONTAINER_IMAGE_RULE: &str = "an image is named with its registry, such as docker.io/library/nginx:1.27, at most 255 characters";
+const CONTAINER_CAPABILITY_RULE: &str =
+    "a container app may get CHOWN, NET_BIND_SERVICE, SETGID and SETUID";
+const CONTAINER_ENGINE_RULE: &str =
+    "the engine is podman or docker; Docker runs no Compose file and relaxes no default";
+const CONNECTION_RULE: &str = "a connection reaches another app on the same server, or one loopback or private ip:port outside 20000 to 30999";
+const PANEL_PATH_RULE: &str = "use the other path: the server's own socket to go private or to confirm that, the panel domain to confirm going public";
+const PANEL_READY_RULE: &str = "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public";
+
 /// Why a request failed. Each code has one HTTP status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -544,6 +625,9 @@ pub enum ErrorCode {
     InUse,
     /// An app, this one or another, already has the domain (409).
     DomainTaken,
+    /// The app, or the installation, has as many connections as it may
+    /// (409).
+    ConnectionLimitReached,
     /// The server already holds as many domains as it may (409).
     DomainLimitReached,
     /// The server already holds as many DNS providers as it may (409).
@@ -572,6 +656,12 @@ pub enum ErrorCode {
     /// The panel cannot go public yet: it needs a domain with a valid
     /// certificate, and an owner with a second factor (409).
     PanelNotReady,
+    /// A container app with an image takes no Git source or upload (409).
+    ContainerApp,
+    /// Only a container app is deployed from an image (409).
+    NotContainerApp,
+    /// A container app built from its source takes no image (409).
+    BuiltFromSource,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
@@ -609,6 +699,18 @@ pub enum ErrorCode {
     /// The DNS provider's kind, config or credentials are not ones it takes, or
     /// the provider refuses the credentials (422).
     DnsProviderInvalid,
+    /// The image is not a reference that names its registry (422).
+    ContainerImageInvalid,
+    /// The container port is not a port from 1 to 65535 (422).
+    ContainerPortInvalid,
+    /// A capability is not one a container app may get (422).
+    ContainerCapabilityInvalid,
+    /// The engine is not one, or cannot do what was asked: Docker runs no
+    /// Compose file and relaxes no default (422).
+    ContainerEngineUnsupported,
+    /// A connection does not name one app on the source's server, other
+    /// than itself, or one loopback or private address (422).
+    ConnectionInvalid,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// The most log streams rakitrad serves at once are open (429).
@@ -626,7 +728,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 60] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -645,6 +747,7 @@ impl ErrorCode {
         Self::NameTaken,
         Self::InUse,
         Self::DomainTaken,
+        Self::ConnectionLimitReached,
         Self::DomainLimitReached,
         Self::DnsProviderLimitReached,
         Self::DomainRedirectTarget,
@@ -657,6 +760,9 @@ impl ErrorCode {
         Self::GitSourceChanged,
         Self::PanelIsPublic,
         Self::PanelNotReady,
+        Self::ContainerApp,
+        Self::NotContainerApp,
+        Self::BuiltFromSource,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
         Self::PasswordTooShort,
@@ -674,6 +780,11 @@ impl ErrorCode {
         Self::GitSourceInvalid,
         Self::GitTokenInvalid,
         Self::DnsProviderInvalid,
+        Self::ContainerImageInvalid,
+        Self::ContainerPortInvalid,
+        Self::ContainerCapabilityInvalid,
+        Self::ContainerEngineUnsupported,
+        Self::ConnectionInvalid,
         Self::TooManyRequests,
         Self::TooManyLogStreams,
         Self::Internal,
@@ -695,6 +806,7 @@ impl ErrorCode {
             | Self::NameTaken
             | Self::InUse
             | Self::DomainTaken
+            | Self::ConnectionLimitReached
             | Self::DomainLimitReached
             | Self::DnsProviderLimitReached
             | Self::DomainRedirectTarget
@@ -706,7 +818,10 @@ impl ErrorCode {
             | Self::NoGitSource
             | Self::GitSourceChanged
             | Self::PanelIsPublic
-            | Self::PanelNotReady => 409,
+            | Self::PanelNotReady
+            | Self::ContainerApp
+            | Self::NotContainerApp
+            | Self::BuiltFromSource => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::PasswordTooShort
@@ -723,7 +838,12 @@ impl ErrorCode {
             | Self::EnvValueInvalid
             | Self::GitSourceInvalid
             | Self::GitTokenInvalid
-            | Self::DnsProviderInvalid => 422,
+            | Self::DnsProviderInvalid
+            | Self::ContainerImageInvalid
+            | Self::ContainerPortInvalid
+            | Self::ContainerCapabilityInvalid
+            | Self::ContainerEngineUnsupported
+            | Self::ConnectionInvalid => 422,
             Self::TooManyRequests | Self::TooManyLogStreams => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -751,6 +871,7 @@ impl ErrorCode {
             Self::NameTaken => "name_taken",
             Self::InUse => "in_use",
             Self::DomainTaken => "domain_taken",
+            Self::ConnectionLimitReached => "connection_limit_reached",
             Self::DomainLimitReached => "domain_limit_reached",
             Self::DnsProviderLimitReached => "dns_provider_limit_reached",
             Self::DomainRedirectTarget => "domain_redirect_target",
@@ -763,6 +884,9 @@ impl ErrorCode {
             Self::GitSourceChanged => "git_source_changed",
             Self::PanelIsPublic => "panel_is_public",
             Self::PanelNotReady => "panel_not_ready",
+            Self::ContainerApp => "container_app",
+            Self::NotContainerApp => "not_container_app",
+            Self::BuiltFromSource => "built_from_source",
             Self::PanelWrongPath => "panel_wrong_path",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedMediaType => "unsupported_media_type",
@@ -781,6 +905,11 @@ impl ErrorCode {
             Self::GitSourceInvalid => "git_source_invalid",
             Self::GitTokenInvalid => "git_token_invalid",
             Self::DnsProviderInvalid => "dns_provider_invalid",
+            Self::ContainerImageInvalid => "container_image_invalid",
+            Self::ContainerPortInvalid => "container_port_invalid",
+            Self::ContainerCapabilityInvalid => "container_capability_invalid",
+            Self::ContainerEngineUnsupported => "container_engine_unsupported",
+            Self::ConnectionInvalid => "connection_invalid",
             Self::TooManyRequests => "too_many_requests",
             Self::TooManyLogStreams => "too_many_log_streams",
             Self::Internal => "internal",
@@ -813,16 +942,23 @@ impl ErrorCode {
             Self::DnsProviderLimitReached => {
                 "a server holds at most 32 DNS providers; remove one first"
             }
+            Self::ConnectionLimitReached => {
+                "an app has at most 16 connections and an installation at most 1000; remove one first"
+            }
             Self::DomainLimitReached => "a server holds at most 2000 domains; remove one first",
             Self::PanelIsPublic => {
                 "the panel is public; make it private before changing its domain"
             }
-            Self::PanelNotReady => {
-                "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public"
-            }
-            Self::PanelWrongPath => {
-                "use the other path: the server's own socket to go private or to confirm that, the panel domain to confirm going public"
-            }
+            Self::PanelNotReady => PANEL_READY_RULE,
+            Self::ContainerApp => "a container app is deployed from its image",
+            Self::NotContainerApp => "only a container app has an image and container options",
+            Self::BuiltFromSource => "the app is built from its source, so it takes no image",
+            Self::ContainerImageInvalid => CONTAINER_IMAGE_RULE,
+            Self::ContainerPortInvalid => "a container port is a number from 1 to 65535",
+            Self::ContainerCapabilityInvalid => CONTAINER_CAPABILITY_RULE,
+            Self::ContainerEngineUnsupported => CONTAINER_ENGINE_RULE,
+            Self::ConnectionInvalid => CONNECTION_RULE,
+            Self::PanelWrongPath => PANEL_PATH_RULE,
             Self::DomainRedirectTarget => "another domain redirects to it; delete that one first",
             Self::CertificateNotDue => {
                 "the certificate is valid for more than 30 days; it is renewed then"
@@ -919,8 +1055,53 @@ impl ErrorCode {
     AppListing,
     AppListings,
     NewAppRequest,
+    NewContainer,
+    AppContainer,
+    ContainerOptionsRequest,
+    AppNetworkInfo,
+    ConnectionInfo,
+    NewConnectionRequest,
+    StrictRequest,
     ServerInfo,
     ServerRole,
+    ManagementLevelName,
+    ManagementInfo,
+    ContainerActionRequest,
+    ContainerInfo,
+    ContainerUsageInfo,
+    ServerUsage,
+    AppUsageInfo,
+    BuildLogChunk,
+    ContainerLogs,
+    ContainerLogEntry,
+    ContainerActionName,
+    NewContainerEnv,
+    NewContainerPort,
+    NewContainerVolume,
+    NewServerContainer,
+    NewServerPod,
+    NewServerStack,
+    CreatedStack,
+    ServiceActionName,
+    ServiceActionRequest,
+    ServiceEntry,
+    ServiceList,
+    CreatedResource,
+    ServerImageRequest,
+    ServerImageTagRequest,
+    ServerImageBuildRequest,
+    ServerVolumeRequest,
+    ServerNetworkRequest,
+    ServerNetworkRemoveRequest,
+    ServerItemSummary,
+    ServerItemList,
+    ServerItemValueRequest,
+    ServerConfigValue,
+    RegistryLoginRequest,
+    ServerRegistries,
+    ManagementRequest,
+    InventoryList,
+    InventoryEntry,
     Servers,
     NewServerRequest,
     DnsProviderInfo,
@@ -1017,12 +1198,13 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    dns::add_paths(servers::add_paths(host::add_paths(logs::add_paths(
-        panel::add_paths(hooks::add_paths(deployments::add_paths(audit::add_paths(
-            app_config::add_paths(workloads::add_paths(account_paths())),
-        )))),
-    ))))
-    .build()
+    let accounts = workloads::add_paths(account_paths());
+    let apps = audit::add_paths(app_config::add_paths(connections::add_paths(accounts)));
+    let panel = logs::add_paths(panel::add_paths(hooks::add_paths(deployments::add_paths(
+        apps,
+    ))));
+    let hosts = servers::add_paths(host::add_paths(panel));
+    usage::add_paths(server_management::add_paths(dns::add_paths(hosts))).build()
 }
 
 /// The paths of sessions, accounts, users and rakitrad itself.
@@ -1594,6 +1776,25 @@ mod tests {
     }
 
     #[test]
+    fn every_reference_resolves() {
+        let document = document();
+        let mut pending = vec![&document];
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Object(map) => {
+                    if let Some(reference) = map.get("$ref").and_then(Value::as_str) {
+                        let pointer = reference.strip_prefix('#').unwrap();
+                        assert!(document.pointer(pointer).is_some(), "{reference}");
+                    }
+                    pending.extend(map.values());
+                }
+                Value::Array(items) => pending.extend(items),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
     fn health_serializes_as_documented() {
         let value = serde_json::to_value(Health::OK).unwrap();
 
@@ -1665,7 +1866,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..22],
+            error_table()[..23],
             [
                 (
                     400,
@@ -1731,6 +1932,11 @@ mod tests {
                 (409, "domain_taken", "an app already has that domain"),
                 (
                     409,
+                    "connection_limit_reached",
+                    "an app has at most 16 connections and an installation at most 1000; remove one first"
+                ),
+                (
+                    409,
                     "domain_limit_reached",
                     "a server holds at most 2000 domains; remove one first"
                 ),
@@ -1756,7 +1962,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages_continued() {
         assert_eq!(
-            error_table()[22..30],
+            error_table()[23..34],
             [
                 (
                     409,
@@ -1798,6 +2004,21 @@ mod tests {
                     "panel_not_ready",
                     "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public"
                 ),
+                (
+                    409,
+                    "container_app",
+                    "a container app is deployed from its image"
+                ),
+                (
+                    409,
+                    "not_container_app",
+                    "only a container app has an image and container options"
+                ),
+                (
+                    409,
+                    "built_from_source",
+                    "the app is built from its source, so it takes no image"
+                ),
             ]
         );
     }
@@ -1805,7 +2026,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[30..36],
+            error_table()[34..40],
             [
                 (
                     413,
@@ -1840,7 +2061,7 @@ mod tests {
     #[test]
     fn errors_from_422_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[36..],
+            error_table()[40..42],
             [
                 (
                     422,
@@ -1852,6 +2073,15 @@ mod tests {
                     "name_invalid",
                     "a name is lowercase letters, digits and single hyphens, starting with a letter and not ending with a hyphen; at most 29 characters for an app, 63 for the rest"
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn errors_of_app_settings_map_to_fixed_statuses_and_messages() {
+        assert_eq!(
+            error_table()[42..],
+            [
                 (
                     422,
                     "memory_invalid",
@@ -1896,6 +2126,31 @@ mod tests {
                     422,
                     "dns_provider_invalid",
                     "a DNS provider needs a known kind, a config and credentials that fit it, and a provider that accepts them"
+                ),
+                (
+                    422,
+                    "container_image_invalid",
+                    "an image is named with its registry, such as docker.io/library/nginx:1.27, at most 255 characters"
+                ),
+                (
+                    422,
+                    "container_port_invalid",
+                    "a container port is a number from 1 to 65535"
+                ),
+                (
+                    422,
+                    "container_capability_invalid",
+                    "a container app may get CHOWN, NET_BIND_SERVICE, SETGID and SETUID"
+                ),
+                (
+                    422,
+                    "container_engine_unsupported",
+                    "the engine is podman or docker; Docker runs no Compose file and relaxes no default"
+                ),
+                (
+                    422,
+                    "connection_invalid",
+                    "a connection reaches another app on the same server, or one loopback or private ip:port outside 20000 to 30999"
                 ),
                 (
                     429,
@@ -1990,65 +2245,118 @@ mod tests {
         names.iter().map(|&name| name.to_owned()).collect()
     }
 
+    /// The paths and methods up to the servers, in the order of the document.
+    fn paths_before_servers() -> Vec<(String, BTreeSet<String>)> {
+        vec![
+            (PASSWORD_PATH.to_owned(), set(&["put"])),
+            (RECOVERY_CODES_PATH.to_owned(), set(&["post"])),
+            (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
+            (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
+            (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
+            (AGENT_JOIN_PATH.to_owned(), set(&["post"])),
+            (APPS_PATH.to_owned(), set(&["get"])),
+            (APP_PATH.to_owned(), set(&["get", "delete"])),
+            (APP_CONNECTIONS_PATH.to_owned(), set(&["get", "post"])),
+            (APP_CONNECTION_PATH.to_owned(), set(&["delete"])),
+            (APP_CONTAINER_PATH.to_owned(), set(&["put"])),
+            (APP_DEPLOYMENTS_PATH.to_owned(), set(&["get", "post"])),
+            (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
+            (APP_ENV_PATH.to_owned(), set(&["get"])),
+            (APP_ENV_VAR_PATH.to_owned(), set(&["get", "put", "delete"])),
+            (APP_GIT_PATH.to_owned(), set(&["get", "put", "delete"])),
+            (APP_GIT_TOKEN_PATH.to_owned(), set(&["put", "delete"])),
+            (APP_GIT_WEBHOOK_PATH.to_owned(), set(&["post", "delete"])),
+            (APP_LOGS_PATH.to_owned(), set(&["get"])),
+            (APP_LOG_STREAM_PATH.to_owned(), set(&["get"])),
+            (APP_RELEASES_PATH.to_owned(), set(&["get"])),
+            (APP_STRICT_PATH.to_owned(), set(&["put"])),
+            (APP_USAGE_PATH.to_owned(), set(&["get"])),
+            (AUDIT_PATH.to_owned(), set(&["get"])),
+            (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
+            (DEPLOYMENT_BUILD_LOG_PATH.to_owned(), set(&["get"])),
+            (DNS_PROVIDERS_PATH.to_owned(), set(&["get", "post"])),
+            (DNS_PROVIDER_PATH.to_owned(), set(&["delete"])),
+            (DOMAIN_PATH.to_owned(), set(&["get", "delete"])),
+            (DOMAIN_RENEW_PATH.to_owned(), set(&["post"])),
+            (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
+            (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
+            (HEALTH_PATH.to_owned(), set(&["get"])),
+            (GITHUB_HOOK_PATH.to_owned(), set(&["post"])),
+            (GITLAB_HOOK_PATH.to_owned(), set(&["post"])),
+            (HOST_ACME_PATH.to_owned(), set(&["get", "put"])),
+            (HOST_FIREWALL_PATH.to_owned(), set(&["post"])),
+            (HOST_FIREWALL_CONFIRM_PATH.to_owned(), set(&["post"])),
+            (HOST_HARDEN_PATH.to_owned(), set(&["post"])),
+            (PANEL_PATH.to_owned(), set(&["get"])),
+            (PANEL_CONFIRM_PATH.to_owned(), set(&["post"])),
+            (PANEL_DOMAIN_PATH.to_owned(), set(&["get", "put"])),
+            (PANEL_MODE_PATH.to_owned(), set(&["put"])),
+            (PROJECTS_PATH.to_owned(), set(&["get", "post"])),
+            (PROJECT_PATH.to_owned(), set(&["get", "delete"])),
+            (PROJECT_ENVIRONMENTS_PATH.to_owned(), set(&["get", "post"])),
+        ]
+    }
+
+    /// The paths and methods from the servers on, in the order of the document.
+    fn paths_from_servers() -> Vec<(String, BTreeSet<String>)> {
+        vec![
+            (SERVERS_PATH.to_owned(), set(&["get", "post"])),
+            (SERVER_PATH.to_owned(), set(&["delete"])),
+            (SERVER_CONFIGS_PATH.to_owned(), set(&["get"])),
+            (
+                SERVER_CONFIG_PATH.to_owned(),
+                set(&["get", "put", "delete"]),
+            ),
+            (SERVER_CONTAINERS_PATH.to_owned(), set(&["post"])),
+            (SERVER_CONTAINER_PATH.to_owned(), set(&["get", "delete"])),
+            (SERVER_CONTAINER_ACTIONS_PATH.to_owned(), set(&["post"])),
+            (SERVER_CONTAINER_LOGS_PATH.to_owned(), set(&["get"])),
+            (SERVER_CONTAINER_TERMINAL_PATH.to_owned(), set(&["get"])),
+            (SERVER_CONTAINER_USAGE_PATH.to_owned(), set(&["get"])),
+            (SERVER_IMAGE_BUILD_PATH.to_owned(), set(&["post"])),
+            (SERVER_IMAGE_PRUNE_PATH.to_owned(), set(&["post"])),
+            (SERVER_IMAGE_PULL_PATH.to_owned(), set(&["post"])),
+            (SERVER_IMAGE_PUSH_PATH.to_owned(), set(&["post"])),
+            (SERVER_IMAGE_REMOVE_PATH.to_owned(), set(&["post"])),
+            (SERVER_IMAGE_TAG_PATH.to_owned(), set(&["post"])),
+            (SERVER_INVENTORY_PATH.to_owned(), set(&["get"])),
+            (SERVER_MANAGEMENT_PATH.to_owned(), set(&["get", "put"])),
+            (SERVER_NETWORK_CREATE_PATH.to_owned(), set(&["post"])),
+            (SERVER_NETWORK_PRUNE_PATH.to_owned(), set(&["post"])),
+            (SERVER_NETWORK_REMOVE_PATH.to_owned(), set(&["post"])),
+            (SERVER_PODS_PATH.to_owned(), set(&["post"])),
+            (SERVER_POD_PATH.to_owned(), set(&["delete"])),
+            (SERVER_POD_ACTIONS_PATH.to_owned(), set(&["post"])),
+            (SERVER_REGISTRIES_PATH.to_owned(), set(&["get"])),
+            (SERVER_REGISTRY_PATH.to_owned(), set(&["put", "delete"])),
+            (SERVER_SECRETS_PATH.to_owned(), set(&["get"])),
+            (SERVER_SECRET_PATH.to_owned(), set(&["put", "delete"])),
+            (SERVER_SERVICES_PATH.to_owned(), set(&["get"])),
+            (SERVER_SERVICE_ACTIONS_PATH.to_owned(), set(&["post"])),
+            (SERVER_SERVICE_LOGS_PATH.to_owned(), set(&["get"])),
+            (SERVER_STACKS_PATH.to_owned(), set(&["post"])),
+            (SERVER_USAGE_PATH.to_owned(), set(&["get"])),
+            (SERVER_VOLUME_CREATE_PATH.to_owned(), set(&["post"])),
+            (SERVER_VOLUME_PRUNE_PATH.to_owned(), set(&["post"])),
+            (SERVER_VOLUME_REMOVE_PATH.to_owned(), set(&["post"])),
+            (SESSION_PATH.to_owned(), set(&["get", "post", "delete"])),
+            (REAUTH_PATH.to_owned(), set(&["post"])),
+            (USERS_PATH.to_owned(), set(&["get", "post"])),
+            (USER_PATH.to_owned(), set(&["delete"])),
+            (USER_PASSWORD_PATH.to_owned(), set(&["put"])),
+            (USER_SECOND_FACTOR_PATH.to_owned(), set(&["delete"])),
+            (USER_SESSIONS_PATH.to_owned(), set(&["delete"])),
+            (VERSION_PATH.to_owned(), set(&["get"])),
+        ]
+    }
+
     #[test]
     fn document_lists_every_path_with_its_methods() {
         let document = document();
 
-        assert_eq!(
-            methods(&document),
-            [
-                (PASSWORD_PATH.to_owned(), set(&["put"])),
-                (RECOVERY_CODES_PATH.to_owned(), set(&["post"])),
-                (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
-                (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
-                (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
-                (AGENT_JOIN_PATH.to_owned(), set(&["post"])),
-                (APPS_PATH.to_owned(), set(&["get"])),
-                (APP_PATH.to_owned(), set(&["get", "delete"])),
-                (APP_DEPLOYMENTS_PATH.to_owned(), set(&["get", "post"])),
-                (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
-                (APP_ENV_PATH.to_owned(), set(&["get"])),
-                (APP_ENV_VAR_PATH.to_owned(), set(&["get", "put", "delete"])),
-                (APP_GIT_PATH.to_owned(), set(&["get", "put", "delete"])),
-                (APP_GIT_TOKEN_PATH.to_owned(), set(&["put", "delete"])),
-                (APP_GIT_WEBHOOK_PATH.to_owned(), set(&["post", "delete"])),
-                (APP_LOGS_PATH.to_owned(), set(&["get"])),
-                (APP_LOG_STREAM_PATH.to_owned(), set(&["get"])),
-                (APP_RELEASES_PATH.to_owned(), set(&["get"])),
-                (AUDIT_PATH.to_owned(), set(&["get"])),
-                (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
-                (DNS_PROVIDERS_PATH.to_owned(), set(&["get", "post"])),
-                (DNS_PROVIDER_PATH.to_owned(), set(&["delete"])),
-                (DOMAIN_PATH.to_owned(), set(&["get", "delete"])),
-                (DOMAIN_RENEW_PATH.to_owned(), set(&["post"])),
-                (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
-                (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
-                (HEALTH_PATH.to_owned(), set(&["get"])),
-                (GITHUB_HOOK_PATH.to_owned(), set(&["post"])),
-                (GITLAB_HOOK_PATH.to_owned(), set(&["post"])),
-                (HOST_ACME_PATH.to_owned(), set(&["get", "put"])),
-                (HOST_FIREWALL_PATH.to_owned(), set(&["post"])),
-                (HOST_FIREWALL_CONFIRM_PATH.to_owned(), set(&["post"])),
-                (HOST_HARDEN_PATH.to_owned(), set(&["post"])),
-                (PANEL_PATH.to_owned(), set(&["get"])),
-                (PANEL_CONFIRM_PATH.to_owned(), set(&["post"])),
-                (PANEL_DOMAIN_PATH.to_owned(), set(&["get", "put"])),
-                (PANEL_MODE_PATH.to_owned(), set(&["put"])),
-                (PROJECTS_PATH.to_owned(), set(&["get", "post"])),
-                (PROJECT_PATH.to_owned(), set(&["get", "delete"])),
-                (PROJECT_ENVIRONMENTS_PATH.to_owned(), set(&["get", "post"])),
-                (SERVERS_PATH.to_owned(), set(&["get", "post"])),
-                (SERVER_PATH.to_owned(), set(&["delete"])),
-                (SESSION_PATH.to_owned(), set(&["get", "post", "delete"])),
-                (REAUTH_PATH.to_owned(), set(&["post"])),
-                (USERS_PATH.to_owned(), set(&["get", "post"])),
-                (USER_PATH.to_owned(), set(&["delete"])),
-                (USER_PASSWORD_PATH.to_owned(), set(&["put"])),
-                (USER_SECOND_FACTOR_PATH.to_owned(), set(&["delete"])),
-                (USER_SESSIONS_PATH.to_owned(), set(&["delete"])),
-                (VERSION_PATH.to_owned(), set(&["get"])),
-            ]
-        );
+        let mut expected = paths_before_servers();
+        expected.extend(paths_from_servers());
+        assert_eq!(methods(&document), expected);
         let listed: Vec<String> = methods(&document)
             .into_iter()
             .map(|(path, _)| path)
@@ -2057,10 +2365,14 @@ mod tests {
         for (path, item) in document["paths"].as_object().unwrap() {
             for (method, operation) in item.as_object().unwrap() {
                 let responses = keys(&operation["responses"]);
+                // A terminal answers by switching to a WebSocket.
+                let success: &[&str] = if path == SERVER_CONTAINER_TERMINAL_PATH {
+                    &["101"]
+                } else {
+                    &["200", "201", "202", "204"]
+                };
                 assert!(
-                    ["200", "201", "202", "204"]
-                        .iter()
-                        .any(|status| responses.contains(*status)),
+                    success.iter().any(|status| responses.contains(*status)),
                     "{method} {path}"
                 );
                 assert!(responses.contains("default"), "{method} {path}");
@@ -2150,7 +2462,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (56, 12));
+        assert_eq!((signed, by_root), (103, 12));
     }
 
     #[test]
@@ -2170,6 +2482,11 @@ mod tests {
             (ENVIRONMENT_APPS_PATH, "post"),
             (APP_PATH, "get"),
             (APP_PATH, "delete"),
+            (APP_CONTAINER_PATH, "put"),
+            (APP_CONNECTIONS_PATH, "get"),
+            (APP_CONNECTIONS_PATH, "post"),
+            (APP_CONNECTION_PATH, "delete"),
+            (APP_STRICT_PATH, "put"),
             (APP_DOMAINS_PATH, "get"),
             (APP_DOMAINS_PATH, "post"),
             (DOMAIN_PATH, "get"),
@@ -2192,7 +2509,9 @@ mod tests {
             assert_eq!(parameters[0]["in"], "path");
             assert_eq!(parameters[0]["required"], true);
             assert_eq!(parameters[0]["schema"]["type"], "string");
-            assert_eq!(parameters.as_array().unwrap().len(), 1);
+            // A connection is also named in the path.
+            let count = if path == APP_CONNECTION_PATH { 2 } else { 1 };
+            assert_eq!(parameters.as_array().unwrap().len(), count);
         }
     }
 
@@ -2258,6 +2577,29 @@ mod tests {
             (PROJECTS_PATH, "post", "NewProjectRequest"),
             (PROJECT_ENVIRONMENTS_PATH, "post", "NewEnvironmentRequest"),
             (ENVIRONMENT_APPS_PATH, "post", "NewAppRequest"),
+            (APP_CONTAINER_PATH, "put", "ContainerOptionsRequest"),
+            (SERVER_CONTAINERS_PATH, "post", "NewServerContainer"),
+            (SERVER_PODS_PATH, "post", "NewServerPod"),
+            (SERVER_STACKS_PATH, "post", "NewServerStack"),
+            (SERVER_SERVICE_ACTIONS_PATH, "post", "ServiceActionRequest"),
+            (SERVER_IMAGE_PULL_PATH, "post", "ServerImageRequest"),
+            (SERVER_IMAGE_TAG_PATH, "post", "ServerImageTagRequest"),
+            (SERVER_IMAGE_PUSH_PATH, "post", "ServerImageRequest"),
+            (SERVER_IMAGE_REMOVE_PATH, "post", "ServerImageRequest"),
+            (SERVER_IMAGE_BUILD_PATH, "post", "ServerImageBuildRequest"),
+            (SERVER_REGISTRY_PATH, "put", "RegistryLoginRequest"),
+            (SERVER_SECRET_PATH, "put", "ServerItemValueRequest"),
+            (SERVER_CONFIG_PATH, "put", "ServerItemValueRequest"),
+            (SERVER_VOLUME_CREATE_PATH, "post", "ServerVolumeRequest"),
+            (SERVER_VOLUME_REMOVE_PATH, "post", "ServerVolumeRequest"),
+            (SERVER_NETWORK_CREATE_PATH, "post", "ServerNetworkRequest"),
+            (
+                SERVER_NETWORK_REMOVE_PATH,
+                "post",
+                "ServerNetworkRemoveRequest",
+            ),
+            (APP_CONNECTIONS_PATH, "post", "NewConnectionRequest"),
+            (APP_STRICT_PATH, "put", "StrictRequest"),
             (APP_DOMAINS_PATH, "post", "NewDomainRequest"),
             (APP_ENV_VAR_PATH, "put", "EnvValueRequest"),
             (APP_GIT_PATH, "put", "GitSourceRequest"),

@@ -119,6 +119,9 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.59.0
+      # The web UI is embedded in rakitrad. pnpm comes through corepack, at
+      # the version web/package.json names.
+      - run: corepack enable
       - run: just build ${{ matrix.arch }}
       - name: Archive
         env:

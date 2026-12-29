@@ -59,6 +59,9 @@ use tokio::sync::{OwnedMutexGuard, mpsc};
 use tokio::task::JoinHandle;
 
 pub mod sse;
+mod terminal;
+
+pub use terminal::{Terminal, TerminalEvent};
 
 /// Where rakitrad serves its API on the server.
 pub const SOCKET_PATH: &str = "/run/rakitra/rakitrad/api.sock";
@@ -143,6 +146,9 @@ pub enum Error {
     /// so what comes next on it may be the rest of that one.
     #[error("the connection to rakitrad was left in the middle of a request")]
     Unusable,
+    /// The connection of a terminal broke, or is not a WebSocket.
+    #[error("the terminal's connection failed")]
+    Terminal(#[source] io::Error),
     /// An event stream that cannot be read on.
     #[error("the event stream of rakitrad cannot be read")]
     Stream(#[source] sse::StreamError),
@@ -215,6 +221,7 @@ pub struct InvalidToken;
 pub struct Client {
     peer: Peer,
     token: Option<SessionToken>,
+    answer_timeout: Duration,
 }
 
 /// A byte stream a connection can go over.
@@ -347,6 +354,7 @@ impl Client {
                 first: Some(first),
             },
             token: None,
+            answer_timeout: ANSWER_TIMEOUT,
         })
     }
 
@@ -355,6 +363,7 @@ impl Client {
         Self {
             peer: Peer::Dialed(Arc::new(connector)),
             token: None,
+            answer_timeout: ANSWER_TIMEOUT,
         }
     }
 
@@ -370,6 +379,7 @@ impl Client {
                 last: Turn::Fresh,
             },
             token: None,
+            answer_timeout: ANSWER_TIMEOUT,
         }
     }
 
@@ -409,8 +419,15 @@ impl Client {
             .map_err(Error::Connection)?;
         // A broken connection shows up in the request's result, so the
         // driver's own error has nothing more to say.
-        let task = tokio::spawn(async move { connection.await.is_ok() });
+        let task = tokio::spawn(async move { connection.with_upgrades().await.is_ok() });
         Ok((sender, Driver { task }))
+    }
+
+    /// How long the answer of a request without a stream or an upload is
+    /// waited for, instead of [`ANSWER_TIMEOUT`]: for an operation that is
+    /// known to take long, such as pulling or building an image.
+    pub const fn set_answer_timeout(&mut self, timeout: Duration) {
+        self.answer_timeout = timeout;
     }
 
     /// Sends `token` with every later request.
@@ -686,7 +703,7 @@ impl Client {
         let kind = body.is_some().then_some("application/json");
         let body = RequestBody::Whole(Full::new(body.unwrap_or_default()));
         let request = self.request(method, path, kind, body)?;
-        tokio::time::timeout(ANSWER_TIMEOUT, self.exchange(request))
+        tokio::time::timeout(self.answer_timeout, self.exchange(request))
             .await
             .map_err(|_| Error::Timeout)?
     }
