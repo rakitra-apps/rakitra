@@ -6,9 +6,10 @@
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use rakitra_api::{
-    BACKUP_STORAGE_PATH, BACKUPS_PATH, BackupInfo, BackupScheduleInfo, BackupStorage, Backups,
-    DATABASE_BACKUP_SCHEDULE_PATH, DATABASE_BACKUPS_PATH, DATABASE_RESTORE_PATH, DatabaseBackups,
-    RestoreInfo, RestoreRequest, Secret, SetBackupStorageRequest,
+    BACKUP_SCHEDULE_PATH, BACKUP_STORAGE_PATH, BACKUPS_PATH, BackupInfo, BackupScheduleInfo,
+    BackupStorage, Backups, DATABASE_BACKUP_SCHEDULE_PATH, DATABASE_BACKUPS_PATH,
+    DATABASE_RESTORE_PATH, DatabaseBackups, OwnBackupSchedule, RestoreInfo, RestoreRequest, Secret,
+    SetBackupStorageRequest,
 };
 use rakitra_core::DatabaseName;
 use secrecy::ExposeSecret as _;
@@ -22,6 +23,18 @@ use crate::{Context, Failure, Io, Options, sanitize};
 /// The subcommand `backup`.
 pub(crate) fn command() -> Command {
     let name = || Arg::new("database").value_name("DATABASE").required(true);
+    let name_or_own = || {
+        Arg::new("database")
+            .value_name("DATABASE")
+            .required_unless_present("rakitra")
+    };
+    let own = || {
+        Arg::new("rakitra")
+            .long("rakitra")
+            .action(ArgAction::SetTrue)
+            .conflicts_with("database")
+            .help("Rakitra's own database (owner only)")
+    };
     let yes = || {
         Arg::new("yes")
             .long("yes")
@@ -69,7 +82,8 @@ pub(crate) fn command() -> Command {
         .subcommand(
             Command::new("run")
                 .about("Back a database up now")
-                .arg(name()),
+                .arg(name_or_own())
+                .arg(own()),
         )
         .subcommand(
             Command::new("restore")
@@ -81,7 +95,8 @@ pub(crate) fn command() -> Command {
         .subcommand(
             Command::new("schedule")
                 .about("Back a database up on a schedule")
-                .arg(name())
+                .arg(name_or_own())
+                .arg(own())
                 .arg(
                     required("every")
                         .value_name("HOURS")
@@ -97,7 +112,8 @@ pub(crate) fn command() -> Command {
         .subcommand(
             Command::new("unschedule")
                 .about("Stop the scheduled backups of a database")
-                .arg(name()),
+                .arg(name_or_own())
+                .arg(own()),
         )
 }
 
@@ -113,6 +129,9 @@ pub(crate) fn backup(
     let mut run = Run::new(context, options, io)?;
     match action {
         "storage" => storage(&mut run, sub),
+        "run" | "schedule" | "unschedule" if sub.get_flag("rakitra") => {
+            own_backup(&mut run, action, sub)
+        }
         "run" => {
             let name = database_name(sub)?;
             let raw = run.call(&async |client| {
@@ -134,11 +153,7 @@ pub(crate) fn backup(
         "restore" => restore(&mut run, sub),
         "schedule" => {
             let name = database_name(sub)?;
-            let number = |id: &str| sub.get_one::<u32>(id).copied().unwrap_or_default();
-            let body = BackupScheduleInfo {
-                interval_hours: number("every"),
-                keep: number("keep"),
-            };
+            let body = schedule_of(sub);
             run.call(&async |client| {
                 let found = database(client, &name).await?;
                 client
@@ -167,6 +182,55 @@ pub(crate) fn backup(
             ))
         }
         _ => list(&mut run, sub),
+    }
+}
+
+/// `run`, `schedule` and `unschedule` with `--rakitra`.
+fn own_backup(
+    run: &mut Run<'_, '_, '_>,
+    action: &str,
+    sub: &ArgMatches,
+) -> Result<Vec<u8>, Failure> {
+    let options = run.options;
+    match action {
+        "run" => {
+            let raw = run.call(&async |client| client.post_empty_raw(BACKUPS_PATH).await)?;
+            if options.json {
+                return Ok(crate::json_line(&raw));
+            }
+            let started: BackupInfo = decode(&raw)?;
+            Ok(format!(
+                "Backing up Rakitra's database as {}. `rakitra backup list` shows how it went.\n",
+                sanitize(&started.id)
+            )
+            .into_bytes())
+        }
+        "schedule" => {
+            let body = schedule_of(sub);
+            run.call(&async |client| client.put(BACKUP_SCHEDULE_PATH, &body).await)?;
+            Ok(done(
+                options,
+                format!(
+                    "Backing up Rakitra's database every {} hours, keeping {}.\n",
+                    body.interval_hours, body.keep
+                ),
+            ))
+        }
+        _ => {
+            run.call(&async |client| client.delete(BACKUP_SCHEDULE_PATH).await)?;
+            Ok(done(
+                options,
+                "Stopped the scheduled backups of Rakitra's database.\n".to_owned(),
+            ))
+        }
+    }
+}
+
+fn schedule_of(sub: &ArgMatches) -> BackupScheduleInfo {
+    let number = |id: &str| sub.get_one::<u32>(id).copied().unwrap_or_default();
+    BackupScheduleInfo {
+        interval_hours: number("every"),
+        keep: number("keep"),
     }
 }
 
@@ -225,7 +289,13 @@ fn storage(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>, F
 fn list(run: &mut Run<'_, '_, '_>, sub: &ArgMatches) -> Result<Vec<u8>, Failure> {
     let Some(name) = sub.get_one::<String>("database") else {
         let raw = run.call(&async |client| client.get_raw(BACKUPS_PATH).await)?;
-        return run.list(&raw, |found: Backups| table(found.backups));
+        let mut out = run.list(&raw, |found: Backups| table(found.backups))?;
+        if !run.options.json {
+            let own: OwnBackupSchedule =
+                run.call(&async |client| client.get(BACKUP_SCHEDULE_PATH).await)?;
+            out.extend(own_line(own.schedule).into_bytes());
+        }
+        return Ok(out);
     };
     let name: DatabaseName = parse(name, "DATABASE")?;
     let raw = run.call(&async |client| {
@@ -264,6 +334,19 @@ fn restore(run: &mut Run<'_, '_, '_>, sub: &ArgMatches) -> Result<Vec<u8>, Failu
         return Ok(crate::json_line(&raw));
     }
     Ok(format!("Restoring {name}. `rakitra backup list {name}` shows how it went.\n").into_bytes())
+}
+
+/// The schedule of Rakitra's own database, under the list of every backup.
+fn own_line(schedule: Option<BackupScheduleInfo>) -> String {
+    schedule.map_or_else(
+        || "Rakitra's own database has no backup schedule.\n".to_owned(),
+        |schedule| {
+            format!(
+                "Rakitra's own database is backed up every {} hours, keeping {}.\n",
+                schedule.interval_hours, schedule.keep
+            )
+        },
+    )
 }
 
 /// How the last restore went, under the list of backups.
@@ -306,5 +389,29 @@ fn done(options: &Options, said: String) -> Vec<u8> {
         Vec::new()
     } else {
         said.into_bytes()
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_backup_is_of_one_database_or_of_rakitras_own() {
+        let takes = |line: &str| {
+            command()
+                .try_get_matches_from(line.split_whitespace())
+                .is_ok()
+        };
+
+        assert!(takes("backup run shop"));
+        assert!(takes("backup run --rakitra"));
+        assert!(takes("backup schedule --rakitra --every 24 --keep 7"));
+        assert!(takes("backup unschedule --rakitra"));
+        assert!(!takes("backup run"));
+        assert!(!takes("backup run shop --rakitra"));
+        assert!(!takes("backup schedule --every 24 --keep 7"));
+        assert!(!takes("backup unschedule"));
     }
 }

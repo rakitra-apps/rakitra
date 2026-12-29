@@ -280,6 +280,8 @@ A rootless Podman app pulls its images as its own user, so its rules apply to th
 - Only an owner sets the storage. The secret key is sealed and returned through no API. Requests go over verified HTTPS only; redirects are refused.
 - The helper writes a dump into a root owned directory that `rakitrad` can only read. It is removed once it is encrypted. The encrypted copy waits for its upload in `rakitrad`'s data directory.
 - A restore needs `admin` on the database's environment and sudo mode, checked again when it is recorded. A backup of another database also needs an owner, so a restore never carries data from an environment the caller may not read. It is recorded as `database.restore` and `database.restored`.
+- `rakitrad open-backup` opens a downloaded backup with a key directory given on the command line, under the same rules for its files as at start. It starts no server and writes one new file with mode `0600`.
+- A backup of Rakitra's own database holds everything `rakitrad` stores, with secrets still sealed under the master key. Only an owner makes or schedules it.
 - A dump holds what the database's own user wrote, so it is never run with more rights than that database has: inside its container, or in the distribution's PostgreSQL signed in as the database's role, by a throwaway system user. The helper copies the staged file into a root owned one first and refuses a link, a second name or another owner.
 - **Limits of the protection:** code execution inside `rakitrad` can replace what any database holds, and can delete what the access key can delete, backups included. Give the key access to one bucket only, and keep object versioning or object lock on in the storage if a compromised server must not be able to remove them.
 

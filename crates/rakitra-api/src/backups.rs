@@ -12,7 +12,9 @@ use super::{Secret, error, json_response, operation, signed_in, with_body, with_
 /// ([`SetBackupStorageRequest`]); `DELETE`: forget it.
 pub const BACKUP_STORAGE_PATH: &str = "/v1/backup-storage";
 
-/// `GET`: every backup, those of deleted databases included ([`Backups`]).
+/// `GET`: every backup, those of deleted databases included ([`Backups`]);
+/// `POST`: make one of Rakitra's own database now (answered with
+/// [`BackupInfo`]).
 pub const BACKUPS_PATH: &str = "/v1/backups";
 
 /// `GET`: the backups of a database ([`DatabaseBackups`]); `POST`: make one
@@ -22,6 +24,18 @@ pub const DATABASE_BACKUPS_PATH: &str = "/v1/databases/{id}/backups";
 /// `PUT`: back the database up on a schedule ([`BackupScheduleInfo`]);
 /// `DELETE`: stop.
 pub const DATABASE_BACKUP_SCHEDULE_PATH: &str = "/v1/databases/{id}/backup-schedule";
+
+/// `GET`: the schedule of Rakitra's own database ([`OwnBackupSchedule`]);
+/// `PUT`: set it ([`BackupScheduleInfo`]); `DELETE`: stop.
+pub const BACKUP_SCHEDULE_PATH: &str = "/v1/backup-schedule";
+
+/// The answer of `GET /v1/backup-schedule`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OwnBackupSchedule {
+    /// The schedule, absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<BackupScheduleInfo>,
+}
 
 /// `POST`: replace what a database holds with a backup
 /// ([`RestoreRequest`], answered with [`RestoreInfo`]).
@@ -226,7 +240,44 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
         "Stops the scheduled backups of a database",
         no_content("Stopped"),
     );
+    let start_own = change(
+        "back_up_rakitra",
+        "Makes a backup of Rakitra's own database now; it runs in the background",
+        Responses::builder()
+            .response("202", json_response("The backup", "BackupInfo"))
+            .response(
+                "409",
+                error("in_use: one is running, or conflict: no storage"),
+            )
+            .response("503", error("unavailable: this server makes no backups")),
+    );
+    let own = operation(
+        "rakitra_backup_schedule",
+        "The schedule of the backups of Rakitra's own database",
+        workloads::read("The schedule", "OwnBackupSchedule"),
+    );
+    let set_own = with_body(
+        change(
+            "set_rakitra_backup_schedule",
+            "Backs Rakitra's own database up on a schedule",
+            no_content("Set"),
+        ),
+        "BackupScheduleInfo",
+    );
+    let remove_own = change(
+        "remove_rakitra_backup_schedule",
+        "Stops the scheduled backups of Rakitra's own database",
+        no_content("Stopped"),
+    );
     paths
+        .path(
+            BACKUP_SCHEDULE_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Get, signed_in(own))
+                .operation(HttpMethod::Put, set_own)
+                .operation(HttpMethod::Delete, remove_own)
+                .build(),
+        )
         .path(
             BACKUP_STORAGE_PATH,
             PathItemBuilder::new()
@@ -239,6 +290,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             BACKUPS_PATH,
             PathItemBuilder::new()
                 .operation(HttpMethod::Get, signed_in(all))
+                .operation(HttpMethod::Post, start_own)
                 .build(),
         )
         .path(

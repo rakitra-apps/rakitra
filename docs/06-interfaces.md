@@ -187,7 +187,7 @@ The API is under `/v1/databases` and `/v1/environments/{id}/databases` ([OpenAPI
 - Listing needs the `viewer` role, `run` needs `developer`, the schedule and a restore need `admin`. Restoring another database's backup, a deleted one's included, needs an owner.
 - Backups and restores are done one at a time. One cut short by a restart of `rakitrad` is `failed`.
 
-The API is under `/v1/backup-storage`, `/v1/backups`, `/v1/databases/{id}/backups` and `/v1/databases/{id}/restore`.
+The API is under `/v1/backup-storage`, `/v1/backups`, `/v1/backup-schedule` (Rakitra's own database), `/v1/databases/{id}/backups` and `/v1/databases/{id}/restore`.
 
 ### Server management
 
@@ -284,6 +284,8 @@ The API is under `/v1/backup-storage`, `/v1/backups`, `/v1/databases/{id}/backup
 [ADR 0009](adr/0009-api-authentication.md)
 
 - `rakitra audit list [--after SEQ] [--limit N]` shows audit events, oldest first, starting after event number `SEQ` (default 0, from the start), at most `N` (1 to 1,000, default 100): `SEQ  TIME (UTC)  ACTOR  ACTION  TARGET  SOURCE`, with `-` for an event without a target. Values out of range exit with code 2 before anything is sent.
+- `rakitra audit export [--after SEQ]` prints every event as one line of JSON, oldest first, with the fields of the API. It reads the log a page at a time and writes each page as it arrives. It takes only what retention has not removed ([ADR 0007](adr/0007-audit-retention.md)), so export more often than the retention period to keep a full copy.
+- `rakitra backup run|schedule|unschedule --rakitra` backs up Rakitra's own database (owner only); `rakitra backup list` shows its schedule under the backups.
 - A full page ends with a hint on stderr for the next page (`rakitra audit list --remote <remote> --after <last seq>`, plus `--limit` if given), so stdout contains only the table. With `--json`, the API response is printed as it is, without the hint.
 
 ### Bridge

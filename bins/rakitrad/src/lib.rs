@@ -12,6 +12,7 @@
 
 use std::ffi::OsString;
 use std::future::Future;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -249,6 +250,7 @@ fn command() -> Command {
     Command::new("rakitrad")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Rakitra's control plane; serves the local API on a Unix socket")
+        .after_help("`rakitrad open-backup --help` tells how to open a backup file.")
         .arg(
             Arg::new("data-dir")
                 .long("data-dir")
@@ -1049,19 +1051,13 @@ pub fn main_with_args<I>(args: I) -> ExitCode
 where
     I: IntoIterator<Item = OsString>,
 {
+    let args: Vec<OsString> = args.into_iter().collect();
+    if args.first().is_some_and(|first| first == "open-backup") {
+        return open_backup(args);
+    }
     let config = match parse_args(args, std::env::var_os("CREDENTIALS_DIRECTORY")) {
         Ok(config) => config,
-        Err(error) => {
-            // Prints usage errors to stderr and --help/--version to stdout.
-            // If even that write fails there is nowhere left to report it;
-            // the exit code still tells.
-            let _ = error.print();
-            return if error.use_stderr() {
-                ExitCode::from(2)
-            } else {
-                ExitCode::SUCCESS
-            };
-        }
+        Err(error) => return usage(&error),
     };
     // Fails only when a subscriber is already installed (a test calling
     // this twice); events then go to that one. A log that cannot be written
@@ -1083,6 +1079,34 @@ where
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             error!(error = format!("{error:#}"), "rakitrad failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Prints usage errors to stderr and --help/--version to stdout. If even
+/// that write fails there is nowhere left to report it; the exit code still
+/// tells.
+fn usage(error: &clap::Error) -> ExitCode {
+    let _ = error.print();
+    if error.use_stderr() {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// `rakitrad open-backup`, with `args` starting at that word.
+fn open_backup(args: Vec<OsString>) -> ExitCode {
+    let matches = match backups::open_command().try_get_matches_from(args) {
+        Ok(matches) => matches,
+        Err(error) => return usage(&error),
+    };
+    match backups::open_backup(&matches) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // Nothing is left to report it to if stderr cannot be written.
+            let _ = writeln!(std::io::stderr(), "error: {error:#}");
             ExitCode::FAILURE
         }
     }

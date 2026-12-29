@@ -8,7 +8,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
     BackupInfo, BackupScheduleInfo, BackupStorage, BackupStorageInfo, Backups, DatabaseBackups,
-    ErrorCode, RestoreInfo, RestoreRequest, SetBackupStorageRequest,
+    ErrorCode, OwnBackupSchedule, RestoreInfo, RestoreRequest, SetBackupStorageRequest,
 };
 use rakitra_core::{BackupId, DatabaseId, S3Endpoint};
 use rakitra_db::{Backup, BackupSchedule, BackupSubject, BackupTarget, DbError, Restore};
@@ -134,6 +134,94 @@ pub(super) async fn all(
     }
 }
 
+/// `POST /v1/backups`: Rakitra's own database.
+pub(super) async fn start_own(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::ManageServers);
+    if !app.backups.can_back_up() {
+        return failure(ErrorCode::Unavailable);
+    }
+    match app.database.backup_target().await {
+        Ok(Some(_)) => {}
+        Ok(None) => return failure(ErrorCode::Conflict),
+        Err(cause) => return refused(&cause),
+    }
+    let started = app
+        .database
+        .start_backup(permit.actor(), BackupSubject::Rakitra)
+        .await;
+    match started {
+        Ok(backup) => {
+            let backups = app.backups();
+            let carried = backup.clone();
+            tokio::spawn(async move { backups.carry_out(carried).await });
+            answer(StatusCode::ACCEPTED, &info(backup))
+        }
+        Err(cause) => refused(&cause),
+    }
+}
+
+/// `GET /v1/backup-schedule`.
+pub(super) async fn own_schedule(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let _permit = permit!(caller, app, ops::Read);
+    match app.database.backup_schedule(BackupSubject::Rakitra).await {
+        Ok(schedule) => answer(
+            StatusCode::OK,
+            &OwnBackupSchedule {
+                schedule: schedule.map(schedule_info),
+            },
+        ),
+        Err(cause) => refused(&cause),
+    }
+}
+
+/// `PUT /v1/backup-schedule`.
+pub(super) async fn set_own_schedule(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::ManageServers);
+    let new = body!(request, BackupScheduleInfo);
+    let schedule = BackupSchedule {
+        interval_hours: new.interval_hours,
+        keep: new.keep,
+    };
+    schedule_as(&app, permit.actor(), BackupSubject::Rakitra, Some(schedule)).await
+}
+
+/// `DELETE /v1/backup-schedule`.
+pub(super) async fn remove_own_schedule(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::ManageServers);
+    schedule_as(&app, permit.actor(), BackupSubject::Rakitra, None).await
+}
+
+/// `schedule` as the API shows it.
+const fn schedule_info(schedule: BackupSchedule) -> BackupScheduleInfo {
+    BackupScheduleInfo {
+        interval_hours: schedule.interval_hours,
+        keep: schedule.keep,
+    }
+}
+
 /// `GET /v1/databases/{id}/backups`.
 pub(super) async fn list(
     State(app): State<App>,
@@ -158,10 +246,7 @@ pub(super) async fn list(
         Ok((schedule, records, restore)) => answer(
             StatusCode::OK,
             &DatabaseBackups {
-                schedule: schedule.map(|schedule| BackupScheduleInfo {
-                    interval_hours: schedule.interval_hours,
-                    keep: schedule.keep,
-                }),
+                schedule: schedule.map(schedule_info),
                 backups: records.into_iter().map(info).collect(),
                 restore: restore.map(restore_info),
             },
@@ -276,7 +361,8 @@ pub(super) async fn set_schedule(
         interval_hours: new.interval_hours,
         keep: new.keep,
     };
-    schedule_as(&app, permit.actor(), record.id, Some(schedule)).await
+    let subject = BackupSubject::Database(record.id);
+    schedule_as(&app, permit.actor(), subject, Some(schedule)).await
 }
 
 /// `DELETE /v1/databases/{id}/backup-schedule`.
@@ -291,16 +377,16 @@ pub(super) async fn remove_schedule(
     let record = found!(app, &uri);
     let on = Resource::Environment(record.environment_id);
     let permit = permit_on!(caller, app, ops::Administer, on);
-    schedule_as(&app, permit.actor(), record.id, None).await
+    let subject = BackupSubject::Database(record.id);
+    schedule_as(&app, permit.actor(), subject, None).await
 }
 
 async fn schedule_as(
     app: &App,
     actor: &rakitra_db::Actor,
-    id: DatabaseId,
+    subject: BackupSubject,
     schedule: Option<BackupSchedule>,
 ) -> Response {
-    let subject = BackupSubject::Database(id);
     match app
         .database
         .set_backup_schedule(actor, subject, schedule)
@@ -349,4 +435,56 @@ fn refused(cause: &DbError) -> Response {
             ErrorCode::Internal
         }
     })
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use rakitra_api::{BACKUP_SCHEDULE_PATH, BACKUPS_PATH};
+    use serde_json::json;
+
+    use super::super::session::tests::{bearer, fixture};
+    use super::super::tests::assert_error;
+    use super::*;
+
+    #[tokio::test]
+    async fn the_schedule_of_rakitras_own_database_is_set_read_and_removed() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let auth = [bearer(&f.signed_in("bearer").await)];
+        let read = async || {
+            f.send("GET", BACKUP_SCHEDULE_PATH, &auth, None)
+                .await
+                .json()
+        };
+
+        assert_eq!(read().await, json!({}));
+        let schedule = json!({"interval_hours": 24, "keep": 7});
+        let set = f
+            .send("PUT", BACKUP_SCHEDULE_PATH, &auth, Some(&schedule))
+            .await;
+        assert_eq!(set.status, 204, "{set:?}");
+        assert_eq!(read().await, json!({"schedule": schedule}));
+
+        let refused = json!({"interval_hours": 0, "keep": 7});
+        let set = f
+            .send("PUT", BACKUP_SCHEDULE_PATH, &auth, Some(&refused))
+            .await;
+        assert_eq!(set.status, 400, "{set:?}");
+
+        let removed = f.send("DELETE", BACKUP_SCHEDULE_PATH, &auth, None).await;
+        assert_eq!(removed.status, 204, "{removed:?}");
+        assert_eq!(read().await, json!({}));
+    }
+
+    #[tokio::test]
+    async fn a_server_with_nowhere_to_put_a_backup_together_makes_none() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let auth = [bearer(&f.signed_in("bearer").await)];
+
+        let started = f.send("POST", BACKUPS_PATH, &auth, None).await;
+
+        assert_error(&started, ErrorCode::Unavailable);
+    }
 }

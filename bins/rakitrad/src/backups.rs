@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
+use clap::{Arg, ArgMatches, Command, value_parser};
 use rakitra_crypto::Keyring;
 use rakitra_db::{Actor, Backup, BackupSubject, Database, DbError, ManagedDatabase};
 use rakitra_ipc::helper::{
@@ -20,6 +21,8 @@ use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 use crate::databases::{Busy, DatabaseHost};
+use crate::keys::{self, KeyDir};
+use crate::socket;
 
 mod file;
 pub(crate) mod s3;
@@ -29,6 +32,44 @@ use s3::{S3, S3Error};
 
 /// How often the schedules are looked at.
 const SCHEDULE_PACE: Duration = Duration::from_secs(60);
+
+/// `rakitrad open-backup`: opens a downloaded backup with a copy of the
+/// master key, without a running server. It is how Rakitra's own database
+/// comes back ([ADR 0063](../../../docs/adr/0063-backups.md)).
+pub(crate) fn open_command() -> Command {
+    let path = |name: &'static str, help: &'static str| {
+        Arg::new(name)
+            .required(true)
+            .value_parser(value_parser!(PathBuf))
+            .help(help)
+    };
+    Command::new("rakitrad open-backup")
+        .about("Open a backup file with a copy of the master key")
+        .arg(
+            Arg::new("key-dir")
+                .long("key-dir")
+                .value_name("DIR")
+                .required(true)
+                .help("directory of master-<id>.key files: absolute, without . or ..")
+                .value_parser(|text: &str| KeyDir::given(Path::new(text))),
+        )
+        .arg(path("file", "the backup, as downloaded from the storage").value_name("FILE"))
+        .arg(path("output", "the new file to write, mode 0600").value_name("OUTPUT"))
+}
+
+/// Runs `rakitrad open-backup` with what [`open_command`] read.
+pub(crate) fn open_backup(matches: &ArgMatches) -> anyhow::Result<()> {
+    let key_dir = matches
+        .get_one::<KeyDir>("key-dir")
+        .context("no key directory")?;
+    let file_at = |name: &str| {
+        matches
+            .get_one::<PathBuf>(name)
+            .with_context(|| format!("no {name}"))
+    };
+    let keyring = keys::load(key_dir, socket::own_uid()?)?;
+    file::open(&keyring, file_at("file")?, file_at("output")?)
+}
 
 /// What backups work with.
 #[derive(Clone)]
@@ -359,5 +400,53 @@ impl Backups {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+    use crate::keys::tests::key_dir;
+
+    fn run(keys: &Path, file: &Path, output: &Path) -> anyhow::Result<()> {
+        let args: [OsString; 5] = [
+            "open-backup".into(),
+            "--key-dir".into(),
+            keys.into(),
+            file.into(),
+            output.into(),
+        ];
+        open_backup(&open_command().try_get_matches_from(args)?)
+    }
+
+    #[test]
+    fn a_backup_opens_offline_with_a_copy_of_its_key_only() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let keys = key_dir(dir.path(), &[1]);
+        let owner = socket::own_uid().unwrap();
+        let keyring = keys::load(&KeyDir::given(&keys).unwrap(), owner).unwrap();
+        let plain = dir.path().join("plain");
+        let sealed = dir.path().join("sealed.rkbk");
+        std::fs::write(&plain, b"rows").unwrap();
+        file::seal(&keyring, &plain, &sealed).unwrap();
+
+        let opened = dir.path().join("opened");
+        run(&keys, &sealed, &opened).unwrap();
+        assert_eq!(std::fs::read(&opened).unwrap(), b"rows");
+
+        // An existing file is never overwritten.
+        std::fs::write(&opened, b"kept").unwrap();
+        assert!(run(&keys, &sealed, &opened).is_err());
+        assert_eq!(std::fs::read(&opened).unwrap(), b"kept");
+
+        let other = tempfile::tempdir().unwrap();
+        let wrong = key_dir(other.path(), &[2]);
+        let refused = other.path().join("refused");
+        assert!(run(&wrong, &sealed, &refused).is_err());
+        assert!(!refused.exists());
     }
 }

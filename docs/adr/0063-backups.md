@@ -23,7 +23,7 @@ Databases and Rakitra's own database need scheduled backups to S3 compatible sto
 - A backup file is encrypted in 64 KiB chunks with a key derived from the master key (`rakitra backup v1`) and a random salt per file. The nonce holds the chunk number and a last-chunk flag, so truncation, reordering and splicing fail to open.
 - The engine's own tool makes the dump, as a file in the database's own directory: `pg_dump -Fc`, `mariadb-dump`, `valkey-cli --rdb`, `mongodump --archive --gzip`.
 - A schedule has an interval in hours and how many backups to keep. Older ones are deleted from storage after a newer one is stored.
-- Rakitra's own database is backed up with `VACUUM INTO` on the same target. Restoring it is a manual step with `rakitrad` stopped.
+- Rakitra's own database is backed up with `VACUUM INTO` on the same target. Restoring it is a manual step with `rakitrad` stopped; `rakitrad open-backup` decrypts the downloaded file with a copy of the key.
 - Restore goes into a database of the same engine and replaces its content. It needs `admin` and sudo mode; a backup of another database also needs an owner.
   - PostgreSQL restores into a new database that takes the old one's name only when the whole dump is in it.
   - MariaDB and MongoDB are emptied first. When a restore fails, run it again.

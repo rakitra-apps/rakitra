@@ -304,7 +304,22 @@ The design is in [ADR 0020](adr/0020-static-sites.md).
 
 Managed databases are backed up to S3 compatible storage ([ADR 0063](adr/0063-backups.md)). Migration 0036 holds `backup_target` (the one storage, its secret sealed), `backup_schedules` (by database id, or `rakitra`) and `backups`. A backup's row outlives its database. The 20 newest records of failed backups are kept per database.
 
-- Internal backup: scheduled `VACUUM INTO` with optional encrypted upload to S3-compatible storage (scheduling and upload are planned). `Database::backup` accepts only absolute UTF-8 paths, creates the new destination file with mode `0600` (an existing file is never overwritten) and removes it if copying fails. Other writes wait while it copies.
+- `Database::backup` accepts only absolute UTF-8 paths, creates the new destination file with mode `0600` (an existing file is never overwritten) and removes it if copying fails. Other writes wait while it copies.
 - A managed database is restored with `rakitra backup restore` ([ADR 0063](adr/0063-backups.md)). PostgreSQL keeps its old content when the restore fails; MariaDB, MongoDB and Valkey may be left partly restored, so run it again.
+- Rakitra's own database is backed up on request or on a schedule (`rakitra backup run --rakitra`), as a `VACUUM INTO` copy, encrypted, under `_rakitra/` in the storage.
 - Restore is tested in CI: back up, delete, restore, identical contents.
 - `audit_log` cannot be changed through the API; deletion happens only through the retention policy, which is recorded in the log itself.
+
+### Restoring Rakitra's own database
+
+It is restored by hand, with `rakitrad` stopped. You need the backup file and a copy of the master key that sealed it.
+
+1. Download the object `<prefix>/_rakitra/<id>.rkbk` with the storage's own tool.
+2. As root, put the key copy in a directory of its own as `master-1.key` (the number is the key's id), directory mode `0700`, file mode `0400`.
+3. Open the backup: `rakitrad open-backup --key-dir /root/rakitra-keys <id>.rkbk rakitra.db`. The output file must not exist yet.
+4. `systemctl stop rakitrad`, then move `rakitra.db`, `rakitra.db-wal` and `rakitra.db-shm` out of `/var/lib/rakitra`.
+5. `install -o rakitrad -g rakitrad -m 0600 rakitra.db /var/lib/rakitra/rakitra.db`, then `systemctl start rakitrad`.
+6. Delete the unencrypted copy and the key directory.
+
+Apps, domains and settings come back as they were when the backup was made. The data of managed databases is not in this file; restore it from their own backups.
+

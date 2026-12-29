@@ -64,9 +64,10 @@ pub use app_config::{
 };
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
 pub use backups::{
-    BACKUP_STORAGE_PATH, BACKUPS_PATH, BackupInfo, BackupScheduleInfo, BackupStorage,
-    BackupStorageInfo, Backups, DATABASE_BACKUP_SCHEDULE_PATH, DATABASE_BACKUPS_PATH,
-    DATABASE_RESTORE_PATH, DatabaseBackups, RestoreInfo, RestoreRequest, SetBackupStorageRequest,
+    BACKUP_SCHEDULE_PATH, BACKUP_STORAGE_PATH, BACKUPS_PATH, BackupInfo, BackupScheduleInfo,
+    BackupStorage, BackupStorageInfo, Backups, DATABASE_BACKUP_SCHEDULE_PATH,
+    DATABASE_BACKUPS_PATH, DATABASE_RESTORE_PATH, DatabaseBackups, OwnBackupSchedule, RestoreInfo,
+    RestoreRequest, SetBackupStorageRequest,
 };
 pub use connections::{
     APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_STRICT_PATH, AppNetworkInfo, ConnectionInfo,
@@ -1079,6 +1080,7 @@ impl ErrorCode {
 #[derive(utoipa::OpenApi)]
 #[openapi(components(schemas(
     BackupInfo,
+    OwnBackupSchedule,
     BackupScheduleInfo,
     RestoreInfo,
     RestoreRequest,
