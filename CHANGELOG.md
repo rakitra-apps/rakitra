@@ -6,6 +6,7 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ### Added
 
+- API tokens can be made and revoked on the Account page of the web panel.
 - A Users page in the web panel to add and remove users, set passwords, remove a second factor and end sessions, and an Access card on projects and environments to give members a role. Members no longer see pages that are for owners only.
 - Roles ([ADR 0058](docs/adr/0058-rbac.md)). A user is an `owner` or a `member`; a member does only what they are granted: `viewer`, `developer` or `admin` on a project or on one environment. `rakitra member add|list|remove` and `/v1/projects/{id}/grants` manage the grants. The database moves to schema 32, which an older Rakitra does not open.
 - API tokens ([ADR 0059](docs/adr/0059-api-tokens.md)): a token acts in one project, to read or to write, until it expires (90 days by default, at most 365), and never beyond what its user may. `rakitra token create|list|delete` manages them and the command line takes one from `RAKITRA_TOKEN`. Changing the password or the second factor deletes a user's tokens. The database moves to schema 33.
