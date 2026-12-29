@@ -11,7 +11,7 @@ The detailed steps for [Phase 3 of the roadmap](../10-roadmap.md#phase-3-full-au
 - [x] **1.2** ✅ 🔒 📝 API tokens: scoped per project, read or write, with an expiry, stored as hashes. API and CLI.
 - [x] **1.3** ✅ 🔒 📝 📦 Passkeys (`webauthn-rs`), as the primary or the second factor. The server side is built here; the browser side arrives with the web pages of 1.5.
 - [x] **1.4** ✅ 🔒 📝 A second factor (TOTP or passkey) is required for `owner` and `admin` while the panel is public ([panel modes](../04-security.md#panel-modes-public-and-private), [ADR 0061](../adr/0061-required-second-factor.md)).
-- [ ] **1.5** ⬜ 🔒 Web UI and terminal UI: users and access, API tokens, passkeys.
+- [x] **1.5** ✅ 🔒 Web UI and terminal UI: users and access, API tokens, passkeys.
 
 ## M2 · Managed databases and backups
 

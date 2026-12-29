@@ -78,6 +78,39 @@ impl Tab {
     }
 }
 
+/// A project, as the page of its members names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ProjectRef {
+    pub(super) id: String,
+    pub(super) name: String,
+}
+
+/// What is shown of your own account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AccountTab {
+    Tokens,
+    Passkeys,
+}
+
+impl AccountTab {
+    pub(super) const ALL: [Self; 2] = [Self::Tokens, Self::Passkeys];
+
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Tokens => "API tokens",
+            Self::Passkeys => "Passkeys",
+        }
+    }
+
+    /// The other tab: with two, every step is to it.
+    pub(super) const fn other(self) -> Self {
+        match self {
+            Self::Tokens => Self::Passkeys,
+            Self::Passkeys => Self::Tokens,
+        }
+    }
+}
+
 /// Where the UI is. The pages opened before it are kept to go back to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Page {
@@ -95,6 +128,12 @@ pub(super) enum Page {
     Server(ServerRef, Kind, Engine),
     /// The log of a container or service of a server, at this path.
     ServerLog(ServerRef, String, String),
+    /// Every user.
+    Users,
+    /// Who holds a role in a project.
+    Members(ProjectRef),
+    /// Your own tokens and passkeys.
+    Account(AccountTab),
 }
 
 /// What a row stands for: what the keys of its page act on.
@@ -117,6 +156,22 @@ pub(super) enum Item {
     Resource {
         name: String,
         id: String,
+    },
+    User {
+        id: String,
+        username: String,
+    },
+    Grant {
+        username: String,
+        environment_id: Option<String>,
+    },
+    Token {
+        id: String,
+        name: String,
+    },
+    Passkey {
+        id: String,
+        name: String,
     },
 }
 

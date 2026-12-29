@@ -32,7 +32,7 @@ rakitra dns remove cf
 rakitra panel mode private                      # or: public
 ```
 
-Planned, not available yet: `rakitra db create` (managed databases), `rakitra tui`, and SSO. A passkey is registered and used in the browser; the command line manages them with `rakitra passkey list|delete <name>`. It cannot answer with one, so an account whose only second factor is a passkey logs in there with a recovery code.
+Planned, not available yet: `rakitra db create` (managed databases) and SSO. A passkey is registered and used in the browser; the command line manages them with `rakitra passkey list|delete <name>`. It cannot answer with one, so an account whose only second factor is a passkey logs in there with a recovery code.
 
 ### Principles
 
@@ -335,12 +335,15 @@ In development (Phase 2). `rakitra tui` runs in the terminal, on the server (ove
 | Apps | start | Every app with status, CPU, memory and last deployment. `d` deploys. |
 | App | `enter` on an app | Tabs for the log, deployments, releases, domains, env vars and connections. `enter` on a deployment follows its build output, on a release rolls back to it, on an env var shows its value. |
 | Panel | `p` | The panel's address and whether it is public or private; switches both. |
+| Members | `m` on an app | Who holds a role in the app's project or one of its environments; gives and takes roles. |
+| Users | `u` | For an owner: add and remove users, set a password, sign a user out everywhere and reset a second factor. |
+| Account | `a` | Your API tokens (make and delete; a new token is shown once) and passkeys (remove; they are added in the web panel). |
 | Servers | `v` | Every server. |
 | Server | `enter` on a server | The server management level, and tabs for containers, pods, images, volumes, networks, services, secrets and configs. `g` switches between Podman and Docker. Start, stop, restart and remove; pull and prune images; create volumes and networks; enable and disable services; set secrets and configs. `enter` on a container or service follows its log, on a config shows its value. |
 
 The keys of the page shown are listed at the bottom. Whatever stops or removes something asks first. What the server management level does not allow is refused by the server, and the answer is shown.
 
-Creating projects, apps, containers, pods and stacks, building and pushing images, registry logins, Git sources, DNS providers, manual certificates, users, sessions and the audit log stay in the CLI and the web UI. A shell in a container is `rakitra terminal`.
+Creating projects, apps, containers, pods and stacks, building and pushing images, registry logins, Git sources, DNS providers, manual certificates, your own sessions and the audit log stay in the CLI and the web UI. A shell in a container is `rakitra terminal`.
 
 The TUI uses the same semantic tokens as the web UI ([07-web-ui-design](07-web-ui-design.md#tui)): status is always shown as label plus colour and stays readable on a 16 colour terminal.
 

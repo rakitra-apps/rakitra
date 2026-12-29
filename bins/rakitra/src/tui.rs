@@ -7,6 +7,7 @@
 //!
 //! [ADR 0057]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0057-terminal-ui.md
 
+mod access;
 mod act;
 mod app;
 mod apps;

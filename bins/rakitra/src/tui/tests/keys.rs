@@ -4,7 +4,7 @@ use ratatui::crossterm::event::KeyCode;
 
 use super::super::act::{Action, Verb};
 use super::super::modal::{Form, Modal};
-use super::super::screen::{AppRef, Command, Content, Item, Page, Row, Tab, Tone};
+use super::super::screen::{AccountTab, AppRef, Command, Content, Item, Page, Row, Tab, Tone};
 use super::super::server::{self, Engine, Kind, ServerRef};
 use super::super::state::State;
 use super::{app, key};
@@ -447,4 +447,56 @@ fn a_load_that_failed_keeps_what_the_page_already_shows() {
     let shown = state.content.clone();
     state.give_up_loading();
     assert_eq!(state.content, shown);
+}
+
+#[test]
+fn the_apps_page_opens_users_account_and_the_members_of_a_project() {
+    let row = || Item::App(web());
+    let mut state = on(Page::Apps, row());
+    assert!(matches!(
+        state.key(key(KeyCode::Char('u'))),
+        Command::Reload
+    ));
+    assert_eq!(state.page, Page::Users);
+    let mut state = on(Page::Apps, row());
+    state.key(key(KeyCode::Char('a')));
+    assert_eq!(state.page, Page::Account(AccountTab::Tokens));
+    state.key(key(KeyCode::Tab));
+    assert_eq!(state.page, Page::Account(AccountTab::Passkeys));
+    state.key(key(KeyCode::Tab));
+    assert_eq!(state.page, Page::Account(AccountTab::Tokens));
+    let mut state = on(Page::Apps, row());
+    state.key(key(KeyCode::Char('m')));
+    assert!(matches!(&state.page, Page::Members(project) if project.name == "shop"));
+}
+
+#[test]
+fn removing_a_user_token_or_passkey_asks_first() {
+    let user = || Item::User {
+        id: ID.to_owned(),
+        username: "ana".to_owned(),
+    };
+    let token = Item::Token {
+        id: ID.to_owned(),
+        name: "ci".to_owned(),
+    };
+    let passkey = Item::Passkey {
+        id: ID.to_owned(),
+        name: "laptop".to_owned(),
+    };
+    for (page, item, code) in [
+        (Page::Users, user(), 'x'),
+        (Page::Users, user(), 'o'),
+        (Page::Users, user(), 'f'),
+        (Page::Account(AccountTab::Tokens), token, 'x'),
+        (Page::Account(AccountTab::Passkeys), passkey, 'x'),
+    ] {
+        let mut state = on(page, item);
+        assert!(matches!(state.key(key(KeyCode::Char(code))), Command::None));
+        assert!(matches!(state.modal, Some(Modal::Confirm { .. })), "{code}");
+        assert!(matches!(
+            state.key(key(KeyCode::Char('y'))),
+            Command::Act(_)
+        ));
+    }
 }

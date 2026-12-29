@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Row, Table, TableState, Wrap};
 
 use super::modal::Modal;
-use super::screen::{Content, Page, Tab, Tone};
+use super::screen::{AccountTab, Content, Page, Tab, Tone};
 use super::server::Kind;
 use super::state::State;
 use crate::sanitize;
@@ -101,6 +101,9 @@ fn title(page: &Page) -> String {
             None => server.name.clone(),
         },
         Page::ServerLog(server, name, _) => format!("{}  log of {name}", server.name),
+        Page::Users => "Users".to_owned(),
+        Page::Members(project) => format!("{}  members", project.name),
+        Page::Account(_) => "Account".to_owned(),
     }
 }
 
@@ -109,7 +112,14 @@ fn keys(page: &Page) -> &'static str {
         Page::Servers => "↑↓ move  enter open  esc back  q quit",
         // Room is short: esc, tab and q work here too.
         Page::Server(_, kind, _) => kind.keys(),
-        Page::Apps => "↑↓ move  enter open  d deploy  p panel  v servers  r refresh  q quit",
+        // As many as fit in 80 columns: r and the arrows work here too.
+        Page::Apps => {
+            "enter open  d deploy  p panel  v servers  u users  m members  a account  q quit"
+        }
+        Page::Users => "a add  e password  o sign out  f reset 2FA  x remove  esc back  q quit",
+        Page::Members(_) => "a give role  x take back  esc back  q quit",
+        Page::Account(AccountTab::Tokens) => "a make  x delete  tab next  esc back  q quit",
+        Page::Account(AccountTab::Passkeys) => "x remove  tab next  esc back  q quit",
         Page::App(_, Tab::Logs) => "↑↓ scroll  tab next  d deploy  esc back  q quit",
         Page::App(_, Tab::Deployments) => {
             "↑↓ move  enter build output  tab next  d deploy  esc back  q quit"
@@ -160,6 +170,10 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &mut State, theme: Theme) {
     }
     if let Page::Server(_, shown, _) = state.page {
         let names = Kind::ALL.map(|kind| (kind.name(), kind == shown));
+        heading.push(tabs(&names, theme));
+    }
+    if let Page::Account(shown) = state.page {
+        let names = AccountTab::ALL.map(|tab| (tab.name(), tab == shown));
         heading.push(tabs(&names, theme));
     }
     frame.render_widget(Paragraph::new(heading), head);

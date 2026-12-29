@@ -10,14 +10,20 @@ use rakitra_api::{
 };
 use rakitra_client::{Client, Error};
 
+use super::access;
 use super::app::{self, LOG_LINES};
 use super::apps;
-use super::screen::{Content, Page, Tab, Tone};
+use super::screen::{AccountTab, Content, Page, Tab, Tone};
 use super::server::{self, Engine, Kind, ServerRef};
 use super::settings;
 use super::state::State;
 use crate::call::path;
 use crate::engines::SLOW_ANSWER;
+use rakitra_api::{
+    ACCOUNT_PASSKEYS_PATH, ACCOUNT_TOKENS_PATH, ApiTokens, Environments, Grants,
+    PROJECT_ENVIRONMENTS_PATH, PROJECT_GRANTS_PATH, PROJECTS_PATH, Passkeys, Projects, USERS_PATH,
+    Users,
+};
 use rakitra_api::{
     ContainerLogs, InventoryList, ManagementInfo, SERVER_CONFIGS_PATH, SERVER_INVENTORY_PATH,
     SERVER_MANAGEMENT_PATH, SERVER_SECRETS_PATH, SERVER_SERVICES_PATH, SERVERS_PATH,
@@ -141,6 +147,36 @@ pub(super) async fn load(client: &mut Client, state: &mut State) -> Result<(), E
             let content = settings::panel(&status);
             state.panel = Some(status);
             content
+        }
+        Page::Users => {
+            let found: Users = client.get(USERS_PATH).await?;
+            access::users(&found)
+        }
+        Page::Members(project) => {
+            let found: Environments = client
+                .get(&path(PROJECT_ENVIRONMENTS_PATH, &project.id)?)
+                .await?;
+            state.places = found
+                .environments
+                .into_iter()
+                .map(|environment| (environment.name, environment.id))
+                .collect();
+            let grants: Grants = client.get(&path(PROJECT_GRANTS_PATH, &project.id)?).await?;
+            access::members(&grants, &state.places)
+        }
+        Page::Account(AccountTab::Tokens) => {
+            let projects: Projects = client.get(PROJECTS_PATH).await?;
+            state.places = projects
+                .projects
+                .into_iter()
+                .map(|project| (project.name, project.id))
+                .collect();
+            let found: ApiTokens = client.get(ACCOUNT_TOKENS_PATH).await?;
+            access::tokens(&found, &state.places)
+        }
+        Page::Account(AccountTab::Passkeys) => {
+            let found: Passkeys = client.get(ACCOUNT_PASSKEYS_PATH).await?;
+            access::passkeys(&found)
         }
         Page::Servers => {
             let found: Servers = client.get(SERVERS_PATH).await?;
