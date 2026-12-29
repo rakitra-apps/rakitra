@@ -66,7 +66,7 @@ pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MA
 pub use backups::{
     BACKUP_STORAGE_PATH, BACKUPS_PATH, BackupInfo, BackupScheduleInfo, BackupStorage,
     BackupStorageInfo, Backups, DATABASE_BACKUP_SCHEDULE_PATH, DATABASE_BACKUPS_PATH,
-    DatabaseBackups, SetBackupStorageRequest,
+    DATABASE_RESTORE_PATH, DatabaseBackups, RestoreInfo, RestoreRequest, SetBackupStorageRequest,
 };
 pub use connections::{
     APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_STRICT_PATH, AppNetworkInfo, ConnectionInfo,
@@ -1080,6 +1080,8 @@ impl ErrorCode {
 #[openapi(components(schemas(
     BackupInfo,
     BackupScheduleInfo,
+    RestoreInfo,
+    RestoreRequest,
     BackupStorage,
     BackupStorageInfo,
     Backups,

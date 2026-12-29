@@ -4720,6 +4720,123 @@
         ]
       }
     },
+    "/v1/databases/{id}/restore": {
+      "post": {
+        "summary": "Replaces what a database holds with a backup; it runs in the background",
+        "operationId": "restore_database",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The database's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The restore",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "in_use: the database is busy, or conflict: not ready or no storage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable: this server makes no restores",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/deployments/{id}": {
       "get": {
         "summary": "A deployment",
@@ -14653,6 +14770,17 @@
             },
             "description": "The backups, newest first."
           },
+          "restore": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RestoreInfo",
+                "description": "The last restore into the database, absent when there was none."
+              }
+            ]
+          },
           "schedule": {
             "oneOf": [
               {
@@ -16851,6 +16979,59 @@
             "description": "The releases the app keeps, newest first: the live one and up to 5\nthat went live before it."
           }
         }
+      },
+      "RestoreInfo": {
+        "type": "object",
+        "description": "The last restore into a database.",
+        "required": [
+          "backup_id",
+          "state",
+          "started_at_unix_ms"
+        ],
+        "properties": {
+          "backup_id": {
+            "type": "string",
+            "description": "The backup."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed."
+          },
+          "finished_at_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it ended, in Unix milliseconds."
+          },
+          "started_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it started, in Unix milliseconds."
+          },
+          "state": {
+            "type": "string",
+            "description": "`running`, `done` or `failed`."
+          }
+        }
+      },
+      "RestoreRequest": {
+        "type": "object",
+        "description": "The body of [`DATABASE_RESTORE_PATH`].",
+        "required": [
+          "backup_id"
+        ],
+        "properties": {
+          "backup_id": {
+            "type": "string",
+            "description": "The backup to restore."
+          }
+        },
+        "additionalProperties": false
       },
       "Role": {
         "type": "string",

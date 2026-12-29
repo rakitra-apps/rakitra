@@ -376,7 +376,7 @@ pub(crate) fn require_postgres<R>(system: &System<R>) -> Result<(), Failure> {
 
 /// The password in the installed env file of `identity`, as `rakitrad`
 /// writes it (ADR 0015). Only hex digits are taken, so it can stand in SQL.
-fn read_password<R>(
+pub(crate) fn read_password<R>(
     system: &System<R>,
     identity: &AppName,
 ) -> impl Future<Output = Result<Zeroizing<String>, Failure>> + use<R> {
@@ -417,7 +417,7 @@ pub(crate) fn native_name(name: &DatabaseName) -> String {
 }
 
 /// Runs `sql` with `psql` as the `postgres` user.
-async fn psql<R: Runner>(
+pub(crate) async fn psql<R: Runner>(
     system: &System<R>,
     identity: &AppName,
     sql: Zeroizing<String>,

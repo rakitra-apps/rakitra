@@ -22,8 +22,8 @@ use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
 use crate::runner::{DOCKER, PODMAN, PSQL, RunError, Runner};
 use crate::{
-    build, build_log, containers, database_dumps, databases, env_file, fetch, git_auth,
-    image_build, inventory, logs, manage, openrc, site, subids, unit, usage, users,
+    build, build_log, containers, database_dumps, database_restores, databases, env_file, fetch,
+    git_auth, image_build, inventory, logs, manage, openrc, site, subids, unit, usage, users,
 };
 
 /// Where the helper reads and writes.
@@ -240,6 +240,7 @@ impl<R: Runner> System<R> {
             | HelperRequest::CreateNativeDatabase { .. }
             | HelperRequest::DropNativeDatabase { .. }
             | HelperRequest::DumpDatabase { .. }
+            | HelperRequest::RestoreDatabase { .. }
             | HelperRequest::RemoveDatabaseDump { .. }
             | HelperRequest::WriteUnit { .. }
             | HelperRequest::RemoveUnit { .. }
@@ -327,6 +328,11 @@ impl<R: Runner> System<R> {
                 engine,
                 runtime,
             } => done(database_dumps::dump(self, name, *engine, *runtime).await),
+            HelperRequest::RestoreDatabase {
+                name,
+                engine,
+                runtime,
+            } => done(database_restores::restore(self, name, *engine, *runtime).await),
             HelperRequest::RemoveDatabaseDump { name } => {
                 done(database_dumps::remove(self, name).await)
             }

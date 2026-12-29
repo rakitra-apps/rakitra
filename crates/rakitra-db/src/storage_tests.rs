@@ -4,7 +4,9 @@ use rakitra_core::{DatabaseEngine, DatabaseRuntime, MemorySize};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::certificates_tests::{Fixture, fixture, owner, ring};
-use crate::{BackupSchedule, BackupState, BackupSubject, BackupTarget, DbError, NewDatabase};
+use crate::{
+    BackupSchedule, BackupState, BackupSubject, BackupTarget, DbError, NewDatabase, RestoreState,
+};
 
 fn storage() -> BackupTarget {
     BackupTarget {
@@ -154,4 +156,42 @@ async fn schedules_keep_their_limits_and_running_backups_fail_at_a_restart() {
             .iter()
             .all(|record| record.state == BackupState::Failed)
     );
+}
+
+#[tokio::test]
+async fn a_restore_takes_a_stored_backup_and_runs_one_at_a_time() {
+    let f = configured().await;
+    let subject = database(&f).await;
+    let into = subject.database().unwrap();
+    let own =
+        f.db.start_backup(&owner(), BackupSubject::Rakitra)
+            .await
+            .unwrap();
+    f.db.finish_backup(&owner(), own.id, Ok(1)).await.unwrap();
+    let backup = f.db.start_backup(&owner(), subject).await.unwrap();
+
+    let unfinished = f.db.start_restore(&owner(), into, backup.id).await;
+    f.db.finish_backup(&owner(), backup.id, Ok(42))
+        .await
+        .unwrap();
+    let of_rakitra = f.db.start_restore(&owner(), into, own.id).await;
+    f.db.start_restore(&owner(), into, backup.id).await.unwrap();
+    let twice = f.db.start_restore(&owner(), into, backup.id).await;
+    let cut = f.db.fail_running_restores().await.unwrap();
+    let late = f.db.finish_restore(&owner(), into, Ok(())).await;
+    let failed = f.db.restore_of(into).await.unwrap().unwrap();
+    f.db.start_restore(&owner(), into, backup.id).await.unwrap();
+    f.db.finish_restore(&owner(), into, Ok(())).await.unwrap();
+    let done = f.db.restore_of(into).await.unwrap().unwrap();
+    f.db.delete_database(&owner(), into).await.unwrap();
+
+    assert!(matches!(unfinished, Err(DbError::NotFound { .. })));
+    assert!(matches!(of_rakitra, Err(DbError::Invalid { .. })));
+    assert!(matches!(twice, Err(DbError::InUse { .. })));
+    assert_eq!(cut, 1);
+    assert!(matches!(late, Err(DbError::NotFound { .. })));
+    assert_eq!(failed.state, RestoreState::Failed);
+    assert_eq!(done.state, RestoreState::Done);
+    assert_eq!(done.backup_id, backup.id);
+    assert!(f.db.restore_of(into).await.unwrap().is_none());
 }

@@ -177,6 +177,7 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | POST | `/v1/users` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | POST | `/v1/databases/{id}/apps` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | ok | ok | not_found |
 | POST | `/v1/environments/{id}/databases` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | ok | ok | not_found |
+| POST | `/v1/databases/{id}/restore` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | forbidden | unavailable | not_found |
 | POST | `/v1/databases/{id}/backups` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | unavailable | unavailable | not_found |
 | PUT | `/v1/account/password` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
 | PUT | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |

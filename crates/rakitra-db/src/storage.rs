@@ -138,6 +138,64 @@ pub struct Backup {
     pub finished_at_unix_ms: Option<i64>,
 }
 
+/// Where the last restore into a database stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreState {
+    /// Still being done.
+    Running,
+    /// The database holds what the backup held.
+    Done,
+    /// It failed.
+    Failed,
+}
+
+impl RestoreState {
+    /// The text it is stored as.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// The record of the last restore into a database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Restore {
+    /// The backup it restores.
+    pub backup_id: BackupId,
+    /// Where it stands.
+    pub state: RestoreState,
+    /// Why it failed.
+    pub error: Option<String>,
+    /// When it started, in Unix milliseconds.
+    pub started_at_unix_ms: i64,
+    /// When it ended, in Unix milliseconds.
+    pub finished_at_unix_ms: Option<i64>,
+}
+
+type RestoreRow = (String, String, Option<String>, i64, Option<i64>);
+
+fn decode_restore(
+    (backup, state, error, started, finished): RestoreRow,
+) -> Result<Restore, DbError> {
+    Ok(Restore {
+        backup_id: parse(&backup, "restore backup id")?,
+        state: match state.as_str() {
+            "running" => RestoreState::Running,
+            "done" => RestoreState::Done,
+            "failed" => RestoreState::Failed,
+            _ => return Err(DbError::Corrupt { what: "restore" }),
+        },
+        error,
+        started_at_unix_ms: started,
+        finished_at_unix_ms: finished,
+    })
+}
+
 /// The columns of a backup, in the order of the queries.
 type Row = (
     String,
@@ -562,6 +620,113 @@ impl Database {
     pub async fn fail_running_backups(&self) -> Result<usize, DbError> {
         let now = now_unix_ms();
         self.write(move |conn| Ok(conn.execute(sql::FAIL_RUNNING_BACKUPS, [now])?))
+            .await
+    }
+
+    /// Records that the backup `backup` is being restored into the database
+    /// `into` (audit `database.restore`), and returns the backup.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown database or a backup that is not
+    /// stored, [`DbError::Invalid`] for a backup of another engine,
+    /// [`DbError::InUse`] while a restore into the database is running, and
+    /// the errors of writing.
+    pub async fn start_restore(
+        &self,
+        actor: &Actor,
+        into: DatabaseId,
+        backup: BackupId,
+    ) -> Result<Backup, DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "database.restore", now, |tx| {
+                let (name, engine) = named(tx, BackupSubject::Database(into))?;
+                let found = backup_of(tx, backup)?;
+                if found.state != BackupState::Stored {
+                    return Err(DbError::NotFound {
+                        what: "stored backup",
+                    });
+                }
+                if found.engine != engine {
+                    return Err(DbError::Invalid {
+                        what: "backup",
+                        rule: "made by the engine of the database it is restored into",
+                    });
+                }
+                let key = into.to_string();
+                let running = DbError::InUse {
+                    what: "database",
+                    by: "a restore that is running",
+                };
+                refuse_if(tx, sql::RESTORE_RUNNING, [&key], running)?;
+                tx.execute(sql::START_RESTORE, params![key, backup.to_string(), now])?;
+                let text = format!("{} from {}", target(&name, &into), backup);
+                Ok((found, text))
+            })
+        })
+        .await
+    }
+
+    /// Records how the restore into the database `into` ended (audit
+    /// `database.restored`).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] when none is running, and the errors of writing.
+    pub async fn finish_restore(
+        &self,
+        actor: &Actor,
+        into: DatabaseId,
+        outcome: Result<(), String>,
+    ) -> Result<(), DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "database.restored", now, |tx| {
+                let (name, _) = named(tx, BackupSubject::Database(into))?;
+                let (state, error) = match outcome {
+                    Ok(()) => (RestoreState::Done, None),
+                    Err(mut error) => {
+                        error.truncate(error.floor_char_boundary(MAX_ERROR_LEN));
+                        (RestoreState::Failed, Some(error))
+                    }
+                };
+                let changed = tx.execute(
+                    sql::FINISH_RESTORE,
+                    params![into.to_string(), state.as_str(), error, now],
+                )?;
+                if changed == 0 {
+                    return Err(DbError::NotFound {
+                        what: "running restore",
+                    });
+                }
+                let text = format!("{} {}", target(&name, &into), state.as_str());
+                Ok(((), text))
+            })
+        })
+        .await
+    }
+
+    /// Marks every running restore failed: none survives a restart. Returns
+    /// how many there were.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing.
+    pub async fn fail_running_restores(&self) -> Result<usize, DbError> {
+        let now = now_unix_ms();
+        self.write(move |conn| Ok(conn.execute(sql::FAIL_RUNNING_RESTORES, [now])?))
+            .await
+    }
+
+    /// The last restore into the database `id`, or `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] and the errors of reading.
+    pub async fn restore_of(&self, id: DatabaseId) -> Result<Option<Restore>, DbError> {
+        let key = id.to_string();
+        self.read(move |conn| one(conn, sql::RESTORE, [key], decode_restore))
             .await
     }
 

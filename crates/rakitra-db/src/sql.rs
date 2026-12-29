@@ -1218,6 +1218,24 @@ pub(crate) const PRUNE_FAILED_BACKUPS: &str = "DELETE FROM backups WHERE id IN \
 
 pub(crate) const DELETE_BACKUP_RECORD: &str = "DELETE FROM backups WHERE id = ?1";
 
+pub(crate) const RESTORE_RUNNING: &str =
+    "SELECT EXISTS (SELECT 1 FROM restores WHERE database_id = ?1 AND state = 'running')";
+
+pub(crate) const START_RESTORE: &str = "INSERT OR REPLACE INTO restores \
+     (database_id, backup_id, state, error, started_at, finished_at) \
+     VALUES (?1, ?2, 'running', NULL, ?3, NULL)";
+
+pub(crate) const FINISH_RESTORE: &str = "UPDATE restores SET state = ?2, error = ?3, finished_at = ?4 \
+     WHERE database_id = ?1 AND state = 'running'";
+
+pub(crate) const FAIL_RUNNING_RESTORES: &str = "UPDATE restores SET state = 'failed', error = 'rakitrad restarted', \
+     finished_at = ?1 WHERE state = 'running'";
+
+pub(crate) const RESTORE: &str = "SELECT backup_id, state, error, started_at, finished_at FROM restores \
+     WHERE database_id = ?1";
+
+pub(crate) const DELETE_RESTORE: &str = "DELETE FROM restores WHERE database_id = ?1";
+
 /// The statements the writer runs.
 #[cfg(test)]
 pub(crate) const WRITES: &[&str] = &[
@@ -1235,6 +1253,11 @@ pub(crate) const WRITES: &[&str] = &[
     PRUNE_FAILED_BACKUPS,
     DATABASE_BACKUP_RECORDS,
     DELETE_BACKUP_RECORD,
+    RESTORE_RUNNING,
+    START_RESTORE,
+    FINISH_RESTORE,
+    FAIL_RUNNING_RESTORES,
+    DELETE_RESTORE,
     BACKUP_TARGET,
     BACKUP_TARGET_SEALED,
     BACKUP_RECORD,

@@ -24,7 +24,10 @@ Databases and Rakitra's own database need scheduled backups to S3 compatible sto
 - The engine's own tool makes the dump, as a file in the database's own directory: `pg_dump -Fc`, `mariadb-dump`, `valkey-cli --rdb`, `mongodump --archive --gzip`.
 - A schedule has an interval in hours and how many backups to keep. Older ones are deleted from storage after a newer one is stored.
 - Rakitra's own database is backed up with `VACUUM INTO` on the same target. Restoring it is a manual step with `rakitrad` stopped.
-- Restore goes into a database of the same engine and replaces its content. It needs sudo mode.
+- Restore goes into a database of the same engine and replaces its content. It needs `admin` and sudo mode; a backup of another database also needs an owner.
+  - PostgreSQL restores into a new database that takes the old one's name only when the whole dump is in it.
+  - MariaDB and MongoDB are emptied first. When a restore fails, run it again.
+  - Valkey gets the dump as its data file and restarts.
 - The audit log can be exported as JSON lines.
 
 ## Consequences

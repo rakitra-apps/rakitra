@@ -8,10 +8,10 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
     BackupInfo, BackupScheduleInfo, BackupStorage, BackupStorageInfo, Backups, DatabaseBackups,
-    ErrorCode, SetBackupStorageRequest,
+    ErrorCode, RestoreInfo, RestoreRequest, SetBackupStorageRequest,
 };
-use rakitra_core::{DatabaseId, S3Endpoint};
-use rakitra_db::{Backup, BackupSchedule, BackupSubject, BackupTarget, DbError};
+use rakitra_core::{BackupId, DatabaseId, S3Endpoint};
+use rakitra_db::{Backup, BackupSchedule, BackupSubject, BackupTarget, DbError, Restore};
 use secrecy::SecretString;
 use tracing::error;
 
@@ -151,10 +151,11 @@ pub(super) async fn list(
         Ok::<_, DbError>((
             app.database.backup_schedule(subject).await?,
             app.database.backups_of(subject).await?,
+            app.database.restore_of(record.id).await?,
         ))
     };
     match found.await {
-        Ok((schedule, records)) => answer(
+        Ok((schedule, records, restore)) => answer(
             StatusCode::OK,
             &DatabaseBackups {
                 schedule: schedule.map(|schedule| BackupScheduleInfo {
@@ -162,6 +163,7 @@ pub(super) async fn list(
                     keep: schedule.keep,
                 }),
                 backups: records.into_iter().map(info).collect(),
+                restore: restore.map(restore_info),
             },
         ),
         Err(cause) => refused(&cause),
@@ -198,6 +200,62 @@ pub(super) async fn start(
             let carried = backup.clone();
             tokio::spawn(async move { backups.carry_out(carried).await });
             answer(StatusCode::ACCEPTED, &info(backup))
+        }
+        Err(cause) => refused(&cause),
+    }
+}
+
+/// `POST /v1/databases/{id}/restore`.
+pub(super) async fn restore(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let record = found!(app, request.uri());
+    let on = Resource::Environment(record.environment_id);
+    let permit = permit_on!(caller, app, ops::RestoreDatabase, on);
+    if !app.backups.can_back_up() || !app.databases.can_provision() {
+        return failure(ErrorCode::Unavailable);
+    }
+    let new = body!(request, RestoreRequest);
+    let Ok(backup) = new.backup_id.parse::<BackupId>() else {
+        return failure(ErrorCode::BadRequest);
+    };
+    let backup = match app.database.backup_record(backup).await {
+        Ok(Some(backup)) => backup,
+        Ok(None) => return failure(ErrorCode::NotFound),
+        Err(cause) => return refused(&cause),
+    };
+    // Another database's backup may hold what this environment's members
+    // may not read, so only who manages the server moves it here.
+    if backup.database_id != Some(record.id) {
+        let _owner = permit!(caller, app, ops::ManageServers);
+    }
+    match app.database.backup_target().await {
+        Ok(Some(_)) if record.ready => {}
+        Ok(_) => return failure(ErrorCode::Conflict),
+        Err(cause) => return refused(&cause),
+    }
+    let Some(held) = app.databases.hold(record.id) else {
+        return failure(ErrorCode::InUse);
+    };
+    let started = async {
+        let backup = app
+            .database
+            .start_restore(permit.actor(), record.id, backup.id)
+            .await?;
+        let restore = app.database.restore_of(record.id).await?;
+        Ok::<_, DbError>((backup, restore))
+    };
+    match started.await {
+        Ok((backup, restore)) => {
+            let backups = app.backups();
+            tokio::spawn(async move { backups.restore(record, backup, held).await });
+            match restore {
+                Some(restore) => answer(StatusCode::ACCEPTED, &restore_info(restore)),
+                None => failure(ErrorCode::Internal),
+            }
         }
         Err(cause) => refused(&cause),
     }
@@ -265,6 +323,17 @@ fn info(record: Backup) -> BackupInfo {
         error: record.error,
         created_at_unix_ms: record.created_at_unix_ms,
         finished_at_unix_ms: record.finished_at_unix_ms,
+    }
+}
+
+/// `restore` as the API shows it.
+fn restore_info(restore: Restore) -> RestoreInfo {
+    RestoreInfo {
+        backup_id: restore.backup_id.to_string(),
+        state: restore.state.as_str().to_owned(),
+        error: restore.error,
+        started_at_unix_ms: restore.started_at_unix_ms,
+        finished_at_unix_ms: restore.finished_at_unix_ms,
     }
 }
 

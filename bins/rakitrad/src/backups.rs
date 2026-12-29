@@ -11,13 +11,15 @@ use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
 use rakitra_crypto::Keyring;
-use rakitra_db::{Actor, Backup, BackupSubject, Database, DbError};
-use rakitra_ipc::helper::{DATABASE_DUMPS_DIR, HelperRequest, database_dump_file};
+use rakitra_db::{Actor, Backup, BackupSubject, Database, DbError, ManagedDatabase};
+use rakitra_ipc::helper::{
+    DATABASE_DUMPS_DIR, HelperRequest, database_dump_file, database_restore_file,
+};
 use rakitra_runtime::HelperClient;
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
-use crate::databases::DatabaseHost;
+use crate::databases::{Busy, DatabaseHost};
 
 mod file;
 pub(crate) mod s3;
@@ -219,6 +221,63 @@ impl Backups {
             .context("sealing the backup")?
     }
 
+    /// Puts what `record` holds in place of what `into` holds, and records
+    /// how it went. [`Database::start_restore`] has to have started it, and
+    /// `held` keeps the database from anything else meanwhile.
+    pub(crate) async fn restore(self, into: ManagedDatabase, record: Backup, held: Busy) {
+        let outcome = match self.spool.turn.acquire().await {
+            Ok(_turn) => self.apply(&into, &record).await,
+            Err(_) => Err(anyhow!("backups have stopped")),
+        };
+        drop(held);
+        let outcome = outcome.map_err(|error| format!("{error:#}"));
+        match &outcome {
+            Ok(()) => info!(backup = %record.id, name = %into.name, "database restored"),
+            Err(error) => {
+                warn!(backup = %record.id, name = %into.name, error, "a restore failed");
+            }
+        }
+        let recorded = async {
+            self.database
+                .finish_restore(&actor("restore")?, into.id, outcome)
+                .await
+        };
+        if let Err(cause) = recorded.await {
+            warn!(name = %into.name, error = %cause, "recording a restore failed");
+        }
+    }
+
+    /// Downloads, opens and hands the dump to the helper.
+    async fn apply(&self, into: &ManagedDatabase, record: &Backup) -> anyhow::Result<()> {
+        let dir = self
+            .spool
+            .dir
+            .as_deref()
+            .context("no place to put a restore together")?;
+        let storage = self.storage().await?;
+        let sealed = Spooled(dir.join(format!("{}.restore.rkbk", record.id)));
+        storage
+            .get(&record.object_key, &sealed.0)
+            .await
+            .context("downloading the backup")?;
+        let staged = Spooled(dir.join(database_restore_file(&into.name)));
+        let keyring = Arc::clone(&self.keyring);
+        let (from, to) = (sealed.0.clone(), staged.0.clone());
+        // Every chunk is authenticated, and the last one marks the end, so
+        // nothing changed or cut short reaches the database.
+        tokio::task::spawn_blocking(move || file::open(&keyring, &from, &to))
+            .await
+            .context("opening the backup")??;
+        self.helper
+            .carry_out(HelperRequest::RestoreDatabase {
+                name: into.name.clone(),
+                engine: into.engine,
+                runtime: into.runtime,
+            })
+            .await?;
+        Ok(())
+    }
+
     /// Removes, from storage first, the backups of `subject` its schedule no
     /// longer keeps.
     async fn expire(&self, subject: BackupSubject) -> anyhow::Result<()> {
@@ -285,6 +344,11 @@ impl Backups {
             Ok(0) => {}
             Ok(count) => warn!(count, "backups a stop cut short are marked failed"),
             Err(cause) => warn!(error = %cause, "failing interrupted backups failed"),
+        }
+        match self.database.fail_running_restores().await {
+            Ok(0) => {}
+            Ok(count) => warn!(count, "restores a stop cut short are marked failed"),
+            Err(cause) => warn!(error = %cause, "failing interrupted restores failed"),
         }
         loop {
             tokio::time::sleep(SCHEDULE_PACE).await;

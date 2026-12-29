@@ -805,8 +805,17 @@ pub(crate) fn transient(
     transient_to(user, places, version, unit, args, memory, limit, None)
 }
 
-/// [`transient`] whose output goes to the file `stdout`, opened by systemd
-/// before it drops to `user`, when there is one.
+/// A file in place of a stream of a transient unit, opened by systemd before
+/// it drops to the unit's user.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Redirect<'a> {
+    /// The standard input is read from the file.
+    Input(&'a std::path::Path),
+    /// The standard output is written to the file.
+    Output(&'a std::path::Path),
+}
+
+/// [`transient`] with a stream redirected, when there is one.
 pub(crate) fn transient_to(
     user: &str,
     places: &Places,
@@ -815,7 +824,7 @@ pub(crate) fn transient_to(
     args: &[&str],
     memory: u64,
     limit: Duration,
-    stdout: Option<&std::path::Path>,
+    redirect: Option<Redirect<'_>>,
 ) -> SystemCommand {
     let mut words: Vec<String> = [
         "--quiet",
@@ -846,10 +855,13 @@ pub(crate) fn transient_to(
             .map(|pair| format!("Environment={pair}")),
     );
     properties.extend(places.sandbox(version));
-    if let Some(path) = stdout {
-        // The output goes to the file, not back to the helper.
+    if let Some(redirect) = redirect {
+        // The stream is the file's, not one of the helper's.
         words.retain(|word| word != "--pipe");
-        properties.push(format!("StandardOutput=file:{}", path.display()));
+        properties.push(match redirect {
+            Redirect::Input(path) => format!("StandardInput=file:{}", path.display()),
+            Redirect::Output(path) => format!("StandardOutput=file:{}", path.display()),
+        });
     }
     words.extend(
         properties

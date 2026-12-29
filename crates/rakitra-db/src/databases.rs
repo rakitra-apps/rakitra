@@ -380,6 +380,7 @@ impl Database {
                 };
                 refuse_if(tx, sql::DATABASE_HAS_APPS, [&key], used)?;
                 tx.execute(sql::DELETE_BACKUP_SCHEDULE, [&key])?;
+                tx.execute(sql::DELETE_RESTORE, [&key])?;
                 tx.execute(sql::DELETE_DATABASE, [&key])?;
                 Ok(((), target(found.name.as_str(), &id)))
             })

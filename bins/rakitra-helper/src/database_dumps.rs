@@ -129,7 +129,7 @@ pub(crate) async fn dump<R: Runner>(
                 &args,
                 EXEC_MEMORY,
                 DUMP_TIME_LIMIT,
-                Some(&path),
+                Some(containers::Redirect::Output(&path)),
             )
         }
     };

@@ -61,6 +61,13 @@ pub const FETCH_ANSWER_TIMEOUT: Duration =
 /// (ADR 0063). Root's, with `rakitrad`'s group.
 pub const DATABASE_DUMPS_DIR: &str = "/srv/rakitra/dumps";
 
+/// The file, in `backup-spool` of the data directory of `rakitrad`, that
+/// [`HelperRequest::RestoreDatabase`] reads for `name`.
+#[must_use]
+pub fn database_restore_file(name: &DatabaseName) -> String {
+    format!("{name}.restore")
+}
+
 /// The file in [`DATABASE_DUMPS_DIR`] the dump of `name` is written to.
 #[must_use]
 pub fn database_dump_file(name: &DatabaseName) -> String {
@@ -775,6 +782,17 @@ pub enum HelperRequest {
         /// Where it runs.
         runtime: DatabaseRuntime,
     },
+    /// Replaces what a database holds with the dump `rakitrad` staged as
+    /// [`database_restore_file`] (ADR 0063), with the engine's own tool. A
+    /// container database must be running.
+    RestoreDatabase {
+        /// The database.
+        name: DatabaseName,
+        /// What it runs.
+        engine: DatabaseEngine,
+        /// Where it runs.
+        runtime: DatabaseRuntime,
+    },
     /// Removes the dump of [`Self::DumpDatabase`], if it is there.
     RemoveDatabaseDump {
         /// The database.
@@ -791,7 +809,7 @@ impl HelperRequest {
                 build_answer_limits()
             }
             Self::FetchGit { .. } => fetch_answer_limits(),
-            Self::DumpDatabase { .. } => dump_answer_limits(),
+            Self::DumpDatabase { .. } | Self::RestoreDatabase { .. } => dump_answer_limits(),
             Self::PublishSite { .. } => site_answer_limits(),
             Self::PullImage { .. }
             | Self::RemoveImages { .. }

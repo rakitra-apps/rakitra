@@ -652,6 +652,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/databases/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replaces what a database holds with a backup; it runs in the background */
+        post: operations["restore_database"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/deployments/{id}": {
         parameters: {
             query?: never;
@@ -2410,6 +2427,7 @@ export interface components {
         DatabaseBackups: {
             /** @description The backups, newest first. */
             backups: components["schemas"]["BackupInfo"][];
+            restore?: null | components["schemas"]["RestoreInfo"];
             schedule?: null | components["schemas"]["BackupScheduleInfo"];
         };
         /** @description A managed database. Its password is never part of an answer. */
@@ -3392,6 +3410,30 @@ export interface components {
              *     that went live before it.
              */
             releases: components["schemas"]["ReleaseInfo"][];
+        };
+        /** @description The last restore into a database. */
+        RestoreInfo: {
+            /** @description The backup. */
+            backup_id: string;
+            /** @description Why it failed. */
+            error?: string | null;
+            /**
+             * Format: int64
+             * @description When it ended, in Unix milliseconds.
+             */
+            finished_at_unix_ms?: number | null;
+            /**
+             * Format: int64
+             * @description When it started, in Unix milliseconds.
+             */
+            started_at_unix_ms: number;
+            /** @description `running`, `done` or `failed`. */
+            state: string;
+        };
+        /** @description The body of [`DATABASE_RESTORE_PATH`]. */
+        RestoreRequest: {
+            /** @description The backup to restore. */
+            backup_id: string;
         };
         /**
          * @description What a user may do.
@@ -7502,6 +7544,96 @@ export interface operations {
                 };
             };
             /** @description unavailable: this server makes no backups */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    restore_database: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The database's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description The restore */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreInfo"];
+                };
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description in_use: the database is busy, or conflict: not ready or no storage */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unavailable: this server makes no restores */
             503: {
                 headers: {
                     [name: string]: unknown;

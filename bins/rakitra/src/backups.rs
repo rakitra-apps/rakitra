@@ -7,8 +7,8 @@
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use rakitra_api::{
     BACKUP_STORAGE_PATH, BACKUPS_PATH, BackupInfo, BackupScheduleInfo, BackupStorage, Backups,
-    DATABASE_BACKUP_SCHEDULE_PATH, DATABASE_BACKUPS_PATH, DatabaseBackups, Secret,
-    SetBackupStorageRequest,
+    DATABASE_BACKUP_SCHEDULE_PATH, DATABASE_BACKUPS_PATH, DATABASE_RESTORE_PATH, DatabaseBackups,
+    RestoreInfo, RestoreRequest, Secret, SetBackupStorageRequest,
 };
 use rakitra_core::DatabaseName;
 use secrecy::ExposeSecret as _;
@@ -72,6 +72,13 @@ pub(crate) fn command() -> Command {
                 .arg(name()),
         )
         .subcommand(
+            Command::new("restore")
+                .about("Replace what a database holds with a backup")
+                .arg(name())
+                .arg(Arg::new("backup").value_name("BACKUP_ID").required(true))
+                .arg(yes()),
+        )
+        .subcommand(
             Command::new("schedule")
                 .about("Back a database up on a schedule")
                 .arg(name())
@@ -124,6 +131,7 @@ pub(crate) fn backup(
             )
             .into_bytes())
         }
+        "restore" => restore(&mut run, sub),
         "schedule" => {
             let name = database_name(sub)?;
             let number = |id: &str| sub.get_one::<u32>(id).copied().unwrap_or_default();
@@ -226,7 +234,51 @@ fn list(run: &mut Run<'_, '_, '_>, sub: &ArgMatches) -> Result<Vec<u8>, Failure>
             .get_raw(&path(DATABASE_BACKUPS_PATH, &found.id)?)
             .await
     })?;
-    run.list(&raw, |found: DatabaseBackups| table(found.backups))
+    let mut out = run.list(&raw, |found: DatabaseBackups| table(found.backups))?;
+    if !run.options.json {
+        let found: DatabaseBackups = decode(&raw)?;
+        if let Some(restore) = found.restore {
+            out.extend(restore_line(&restore).into_bytes());
+        }
+    }
+    Ok(out)
+}
+
+fn restore(run: &mut Run<'_, '_, '_>, sub: &ArgMatches) -> Result<Vec<u8>, Failure> {
+    let name = database_name(sub)?;
+    let body = RestoreRequest {
+        backup_id: text(sub, "backup").to_owned(),
+    };
+    call::confirm(
+        &mut run.input(),
+        sub.get_flag("yes"),
+        &format!("Replace everything in {name} with the backup? What it holds now is lost."),
+    )?;
+    let raw = run.call(&async |client| {
+        let found = database(client, &name).await?;
+        client
+            .post_raw(&path(DATABASE_RESTORE_PATH, &found.id)?, &body)
+            .await
+    })?;
+    if run.options.json {
+        return Ok(crate::json_line(&raw));
+    }
+    Ok(format!("Restoring {name}. `rakitra backup list {name}` shows how it went.\n").into_bytes())
+}
+
+/// How the last restore went, under the list of backups.
+fn restore_line(restore: &RestoreInfo) -> String {
+    let why = restore
+        .error
+        .as_deref()
+        .map(|error| format!(": {}", sanitize(error)))
+        .unwrap_or_default();
+    format!(
+        "Last restore: {} from {}, started {}{why}\n",
+        sanitize(&restore.state),
+        sanitize(&restore.backup_id),
+        utc(restore.started_at_unix_ms),
+    )
 }
 
 fn table(backups: Vec<BackupInfo>) -> Table {

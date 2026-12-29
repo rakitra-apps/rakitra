@@ -55,3 +55,13 @@ CREATE TABLE backups (
 ) STRICT;
 
 CREATE INDEX backups_of_database ON backups (database_id, created_at);
+
+-- The last restore into each database.
+CREATE TABLE restores (
+    database_id TEXT PRIMARY KEY NOT NULL CHECK (length(database_id) = 36),
+    backup_id TEXT NOT NULL CHECK (length(backup_id) = 36),
+    state TEXT NOT NULL CHECK (state IN ('running', 'done', 'failed')),
+    error TEXT CHECK (error IS NULL OR length(CAST(error AS BLOB)) <= 1024),
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER
+) STRICT;

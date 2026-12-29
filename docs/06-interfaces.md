@@ -183,10 +183,11 @@ The API is under `/v1/databases` and `/v1/environments/{id}/databases` ([OpenAPI
 - `rakitra backup run <database>` backs a database up now, in the background.
 - `rakitra backup schedule <database> --every <hours> --keep <count>` backs it up on a schedule. After each stored backup, the ones beyond the newest `<count>` are deleted from storage. `backup unschedule <database>` stops.
 - `rakitra backup list <database>` lists the backups of a database. Without a name, an owner sees every backup, those of deleted databases too.
-- Listing needs the `viewer` role, `run` needs `developer`, the schedule needs `admin`.
-- Backups are made one at a time. One cut short by a restart of `rakitrad` is `failed`.
+- `rakitra backup restore <database> <backup-id>` replaces what the database holds with the backup, in the background. It asks first (`--yes` skips the question) and needs a recent sign-in. The backup must be of the same engine. `backup list <database>` shows how the last restore went.
+- Listing needs the `viewer` role, `run` needs `developer`, the schedule and a restore need `admin`. Restoring another database's backup, a deleted one's included, needs an owner.
+- Backups and restores are done one at a time. One cut short by a restart of `rakitrad` is `failed`.
 
-The API is under `/v1/backup-storage`, `/v1/backups` and `/v1/databases/{id}/backups`.
+The API is under `/v1/backup-storage`, `/v1/backups`, `/v1/databases/{id}/backups` and `/v1/databases/{id}/restore`.
 
 ### Server management
 

@@ -102,6 +102,8 @@ pub enum Operation {
     RelaxNetwork,
     /// Read an env var's value.
     ViewSecret,
+    /// Replace what a database holds with a backup of it (ADR 0063).
+    RestoreDatabase,
     /// Add, change or remove servers and DNS providers.
     ManageServers,
     /// Create or remove the containers and other resources of a server, or
@@ -142,6 +144,7 @@ impl Operation {
                 | Self::RelaxContainer
                 | Self::RelaxNetwork
                 | Self::ViewSecret
+                | Self::RestoreDatabase
                 | Self::ManageServers
                 | Self::ManageResources
                 | Self::ManageUsers
@@ -179,9 +182,11 @@ impl Operation {
         match self {
             Self::Read => Some(GrantRole::Viewer),
             Self::Change => Some(GrantRole::Developer),
-            Self::Administer | Self::ManageMembers | Self::DeleteProject | Self::ViewSecret => {
-                Some(GrantRole::Admin)
-            }
+            Self::Administer
+            | Self::ManageMembers
+            | Self::DeleteProject
+            | Self::ViewSecret
+            | Self::RestoreDatabase => Some(GrantRole::Admin),
             _ => None,
         }
     }
@@ -233,6 +238,7 @@ ops!(
     RelaxContainer,
     RelaxNetwork,
     ViewSecret,
+    RestoreDatabase,
     ManageServers,
     ManageResources,
     ManageUsers,
@@ -830,7 +836,7 @@ mod tests {
     use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
     const NOW: i64 = 1_796_947_200_000;
-    const ALL: [Operation; 21] = [
+    const ALL: [Operation; 22] = [
         Operation::Read,
         Operation::Change,
         Operation::Administer,
@@ -839,6 +845,7 @@ mod tests {
         Operation::RelaxContainer,
         Operation::RelaxNetwork,
         Operation::ViewSecret,
+        Operation::RestoreDatabase,
         Operation::ManageServers,
         Operation::ManageResources,
         Operation::ManageUsers,
@@ -1060,6 +1067,7 @@ mod tests {
             ops::RelaxContainer::OPERATION,
             ops::RelaxNetwork::OPERATION,
             ops::ViewSecret::OPERATION,
+            ops::RestoreDatabase::OPERATION,
             ops::ManageServers::OPERATION,
             ops::ManageResources::OPERATION,
             ops::ManageUsers::OPERATION,
@@ -1090,6 +1098,7 @@ mod tests {
                 Operation::RelaxContainer,
                 Operation::RelaxNetwork,
                 Operation::ViewSecret,
+                Operation::RestoreDatabase,
                 Operation::ManageServers,
                 Operation::ManageResources,
                 Operation::ManageUsers,

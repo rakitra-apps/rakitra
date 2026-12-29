@@ -23,6 +23,35 @@ pub const DATABASE_BACKUPS_PATH: &str = "/v1/databases/{id}/backups";
 /// `DELETE`: stop.
 pub const DATABASE_BACKUP_SCHEDULE_PATH: &str = "/v1/databases/{id}/backup-schedule";
 
+/// `POST`: replace what a database holds with a backup
+/// ([`RestoreRequest`], answered with [`RestoreInfo`]).
+pub const DATABASE_RESTORE_PATH: &str = "/v1/databases/{id}/restore";
+
+/// The body of [`DATABASE_RESTORE_PATH`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreRequest {
+    /// The backup to restore.
+    pub backup_id: String,
+}
+
+/// The last restore into a database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RestoreInfo {
+    /// The backup.
+    pub backup_id: String,
+    /// `running`, `done` or `failed`.
+    pub state: String,
+    /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// When it started, in Unix milliseconds.
+    pub started_at_unix_ms: i64,
+    /// When it ended, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_unix_ms: Option<i64>,
+}
+
 /// The storage backups go to. Its secret key is never part of an answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct BackupStorageInfo {
@@ -118,6 +147,9 @@ pub struct DatabaseBackups {
     pub schedule: Option<BackupScheduleInfo>,
     /// The backups, newest first.
     pub backups: Vec<BackupInfo>,
+    /// The last restore into the database, absent when there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<RestoreInfo>,
 }
 
 pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
@@ -175,6 +207,20 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
         ),
         "BackupScheduleInfo",
     );
+    let restore = with_body(
+        change(
+            "restore_database",
+            "Replaces what a database holds with a backup; it runs in the background",
+            Responses::builder()
+                .response("202", json_response("The restore", "RestoreInfo"))
+                .response(
+                    "409",
+                    error("in_use: the database is busy, or conflict: not ready or no storage"),
+                )
+                .response("503", error("unavailable: this server makes no restores")),
+        ),
+        "RestoreRequest",
+    );
     let unschedule = change(
         "remove_backup_schedule",
         "Stops the scheduled backups of a database",
@@ -200,6 +246,12 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             PathItemBuilder::new()
                 .operation(HttpMethod::Get, with_id(signed_in(of_database), database))
                 .operation(HttpMethod::Post, with_id(start, database))
+                .build(),
+        )
+        .path(
+            DATABASE_RESTORE_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Post, with_id(restore, database))
                 .build(),
         )
         .path(
