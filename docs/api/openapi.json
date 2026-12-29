@@ -3706,6 +3706,424 @@
         ]
       }
     },
+    "/v1/databases": {
+      "get": {
+        "summary": "The databases of the environments the caller may see, by name",
+        "operationId": "databases",
+        "responses": {
+          "200": {
+            "description": "The databases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Databases"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/databases/{id}": {
+      "get": {
+        "summary": "One database",
+        "operationId": "database",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The database's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The database",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Deletes a database and its data, once no app is attached",
+        "operationId": "delete_database",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The database's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "description": "bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "in_use, or conflict: it is still starting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable: the server could not remove it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/databases/{id}/apps": {
+      "post": {
+        "summary": "Attaches an app: an env var with the URL and a connection, seen at the next deployment",
+        "operationId": "attach_database",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The database's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachDatabaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The database",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "name_taken, or conflict: not ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/databases/{id}/apps/{app_id}": {
+      "delete": {
+        "summary": "Detaches an app and removes its env var and connection",
+        "operationId": "detach_database",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The database's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Detached"
+          },
+          "400": {
+            "description": "bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/deployments/{id}": {
       "get": {
         "summary": "A deployment",
@@ -4690,6 +5108,113 @@
           },
           "422": {
             "description": "name_invalid, memory_invalid, cpu_invalid, container_image_invalid, container_port_invalid or container_engine_unsupported",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/environments/{id}/databases": {
+      "post": {
+        "summary": "Creates a database; it starts in the background and is ready later",
+        "operationId": "create_database",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The environment's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDatabaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The database",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "name_taken, or conflict: no port is free",
             "content": {
               "application/json": {
                 "schema": {
@@ -12831,6 +13356,45 @@
           }
         }
       },
+      "AttachDatabaseRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/databases/{id}/apps`.",
+        "required": [
+          "app_id"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "description": "The app, of the database's environment."
+          },
+          "env_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The env var to write; [`DEFAULT_DATABASE_ENV`] when absent."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AttachedApp": {
+        "type": "object",
+        "description": "An app attached to a database.",
+        "required": [
+          "app_id",
+          "env_name"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "description": "The app's id."
+          },
+          "env_name": {
+            "type": "string",
+            "description": "The env var it reads the URL from."
+          }
+        }
+      },
       "AuditEventInfo": {
         "type": "object",
         "description": "An event of the audit log.",
@@ -13320,6 +13884,93 @@
           "session": {
             "$ref": "#/components/schemas/SessionInfo",
             "description": "The session."
+          }
+        }
+      },
+      "DatabaseInfo": {
+        "type": "object",
+        "description": "A managed database. Its password is never part of an answer.",
+        "required": [
+          "id",
+          "environment_id",
+          "name",
+          "engine",
+          "runtime",
+          "port",
+          "memory_bytes",
+          "ready",
+          "busy",
+          "created_at_unix_ms",
+          "apps"
+        ],
+        "properties": {
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttachedApp"
+            },
+            "description": "The apps attached to it."
+          },
+          "busy": {
+            "type": "boolean",
+            "description": "Whether the server is still working on it."
+          },
+          "created_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was created, in Unix milliseconds."
+          },
+          "engine": {
+            "type": "string",
+            "description": "`postgres`, `mariadb`, `valkey` or `mongodb`."
+          },
+          "environment_id": {
+            "type": "string",
+            "description": "The environment it belongs to."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "memory_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its memory limit, in bytes.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, unique in the installation."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The loopback port it listens on.",
+            "minimum": 0
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Whether it has started and apps may be attached."
+          },
+          "runtime": {
+            "type": "string",
+            "description": "`container` or `native`."
+          }
+        }
+      },
+      "Databases": {
+        "type": "object",
+        "description": "The answer of `GET /v1/databases`.",
+        "required": [
+          "databases"
+        ],
+        "properties": {
+          "databases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DatabaseInfo"
+            },
+            "description": "The databases, by name."
           }
         }
       },
@@ -14604,6 +15255,36 @@
           "target": {
             "type": "string",
             "description": "The absolute path in the container."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewDatabaseRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/environments/{id}/databases`.",
+        "required": [
+          "name",
+          "engine"
+        ],
+        "properties": {
+          "engine": {
+            "type": "string",
+            "description": "`postgres`, `mariadb`, `valkey` or `mongodb`."
+          },
+          "memory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The memory limit, such as `256M`; a default of the engine when\nabsent."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name: at most 26 characters."
+          },
+          "native": {
+            "type": "boolean",
+            "description": "Run PostgreSQL from the distribution's package instead of a\ncontainer."
           }
         },
         "additionalProperties": false

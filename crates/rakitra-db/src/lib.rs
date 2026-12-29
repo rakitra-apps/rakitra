@@ -63,6 +63,10 @@ mod container_items;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod container_items_tests;
 mod database;
+mod databases;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod databases_tests;
 mod deploys;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -147,6 +151,7 @@ pub use certificates::{
 };
 pub use container_items::ContainerItemsRecord;
 pub use database::{Database, MAX_AUDIT_PAGE};
+pub use databases::{DatabaseApp, ManagedDatabase, NewDatabase};
 pub use deploys::{
     AppCleanup, Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance,
     InstanceRole, KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, ReleaseRun,

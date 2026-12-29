@@ -37,6 +37,7 @@ mod agent_endpoint;
 mod api;
 pub mod app_config;
 mod challenge_relay;
+mod databases;
 mod deploy;
 pub mod deployments;
 mod desired;
@@ -695,6 +696,7 @@ async fn serve(
     });
     let app = api::App::new(database, keys.keyring, Arc::new(now_unix_ms))
         .with_deploys(deploys)
+        .with_databases(databases::DatabaseHost::installed(config.data_dir.clone()))
         .with_routes(routes)
         .with_acme(control);
     let restoring = tokio::spawn(api::keep_containers(app.clone()));
@@ -793,8 +795,19 @@ async fn reseal(database: Database, keyring: Arc<Keyring>) {
     keys::report_rekey(&dns, keyring.active(), keys::DNS_PROVIDERS);
     let items = database.rekey_server_items(&keyring).await;
     keys::report_rekey(&items, keyring.active(), keys::SERVER_ITEMS);
+    let databases = database.rekey_databases(&keyring).await;
+    keys::report_rekey(&databases, keyring.active(), keys::DATABASE_PASSWORDS);
     // Only when all went through; otherwise their warnings stand.
-    if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates, &dns, &items]) {
+    if keys::rotated_fully(&[
+        &env,
+        &totp,
+        &git,
+        &hooks,
+        &certificates,
+        &dns,
+        &items,
+        &databases,
+    ]) {
         info!(key = %keyring.active(), "rotation at start is done");
     }
 }

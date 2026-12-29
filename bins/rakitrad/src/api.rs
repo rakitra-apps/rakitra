@@ -79,6 +79,7 @@ mod account;
 mod acme;
 mod app_config;
 mod audit;
+mod databases;
 mod deployments;
 mod dns_providers;
 mod hooks;
@@ -121,11 +122,12 @@ use rakitra_api::{
     AGENT_JOIN_PATH, API_VERSION, APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_CONTAINER_PATH,
     APP_DEPLOYMENTS_PATH, APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH,
     APP_GIT_TOKEN_PATH, APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH,
-    APP_RELEASES_PATH, APP_STRICT_PATH, APP_USAGE_PATH, APPS_PATH, AUDIT_PATH,
-    DEPLOYMENT_BUILD_LOG_PATH, DEPLOYMENT_PATH, DNS_PROVIDER_PATH, DNS_PROVIDERS_PATH, DOMAIN_PATH,
-    DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_GRANT_PATH, ENVIRONMENT_GRANTS_PATH,
-    ENVIRONMENT_PATH, ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH,
-    HOST_ACME_PATH, HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH, Health, JSON,
+    APP_RELEASES_PATH, APP_STRICT_PATH, APP_USAGE_PATH, APPS_PATH, AUDIT_PATH, DATABASE_APP_PATH,
+    DATABASE_APPS_PATH, DATABASE_PATH, DATABASES_PATH, DEPLOYMENT_BUILD_LOG_PATH, DEPLOYMENT_PATH,
+    DNS_PROVIDER_PATH, DNS_PROVIDERS_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH,
+    ENVIRONMENT_DATABASES_PATH, ENVIRONMENT_GRANT_PATH, ENVIRONMENT_GRANTS_PATH, ENVIRONMENT_PATH,
+    ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, HOST_ACME_PATH,
+    HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH, Health, JSON,
     MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH,
     PANEL_PATH, PASSKEY_CHALLENGE_PATH, PASSKEY_REAUTH_PATH, PASSKEY_SIGN_IN_PATH, PASSWORD_PATH,
     PROJECT_ENVIRONMENTS_PATH, PROJECT_GRANT_PATH, PROJECT_GRANTS_PATH, PROJECT_PATH,
@@ -212,6 +214,8 @@ pub(crate) struct App {
     log_streams: Arc<logs::LogStreams>,
     /// How the host's firewall and hardening are asked of the helper.
     helper: HelperClient,
+    /// The server side of the managed databases.
+    databases: crate::databases::DatabaseHost,
     /// Told when a domain is added or removed, so the proxy follows.
     routes: RoutesChanged,
     /// Whether certificates are ordered, which a domain without one shows.
@@ -237,6 +241,7 @@ impl App {
             join_failures: Arc::default(),
             log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
             helper: HelperClient::default(),
+            databases: crate::databases::DatabaseHost::default(),
             routes: RoutesChanged::default(),
             acme: AcmeControl::default(),
             renewals: Arc::default(),
@@ -266,6 +271,11 @@ impl App {
     /// The same state, talking to the deploy engine through `deploys`.
     pub(crate) fn with_deploys(self, deploys: crate::deploy::Deploys) -> Self {
         Self { deploys, ..self }
+    }
+
+    /// The same state, making databases as `databases` says.
+    pub(crate) fn with_databases(self, databases: crate::databases::DatabaseHost) -> Self {
+        Self { databases, ..self }
     }
 
     /// The same state, asking `helper` to change the host.
@@ -340,8 +350,19 @@ fn routes() -> Router<App> {
         .merge(server_routes())
         .merge(app_routes())
         .merge(host_routes())
+        .merge(database_routes())
         .fallback(page_or_not_found)
         .method_not_allowed_fallback(method_not_allowed)
+}
+
+/// The managed databases.
+fn database_routes() -> Router<App> {
+    Router::new()
+        .route(DATABASES_PATH, get(databases::list))
+        .route(ENVIRONMENT_DATABASES_PATH, post(databases::create))
+        .route(DATABASE_PATH, get(databases::get).delete(databases::delete))
+        .route(DATABASE_APPS_PATH, post(databases::attach))
+        .route(DATABASE_APP_PATH, delete(databases::detach))
 }
 
 /// Health, sessions, the signed-in account and user management.

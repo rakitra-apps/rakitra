@@ -232,6 +232,35 @@ fn refuse_too_large(
     Ok(())
 }
 
+/// Adds the env var `name`, which the app must not have yet, inside the
+/// caller's transaction.
+pub(crate) fn insert(
+    tx: &rusqlite::Connection,
+    keyring: &Keyring,
+    app_id: AppId,
+    name: &EnvVarName,
+    value: &SecretString,
+    now: i64,
+) -> Result<(), DbError> {
+    let app_key = app_id.to_string();
+    let taken = DbError::Duplicate { what: "env var" };
+    if one(tx, sql::ENV_VAR, params![app_key, name.as_str()], env_var)?.is_some() {
+        return Err(taken);
+    }
+    let full = DbError::Full {
+        what: "app",
+        of: "env vars",
+        max: MAX_ENV_VARS_PER_APP,
+    };
+    refuse_if(tx, sql::APP_ENV_VARS_FULL, [&app_key], full)?;
+    refuse_too_large(tx, &app_key, name, value.expose_secret().len())?;
+    let sealed = keyring.seal_env(app_id, name, value)?;
+    let key_id = keyring.active().get();
+    let row = params![app_key, name.as_str(), key_id, sealed, now];
+    tx.execute(sql::INSERT_ENV_VAR, row)?;
+    Ok(())
+}
+
 impl Database {
     /// Sets an env var of an app, creating it or replacing its value. The
     /// value is sealed with the keyring's active key.

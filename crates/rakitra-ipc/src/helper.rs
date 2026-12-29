@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 use crate::network::Network;
 use rakitra_core::{
     AppName, AppPort, Capability, CommandArg, ContainerEngine, ContainerPort, CpuQuota,
-    DeploymentId, EnvVarName, GitBranch, GitUrl, ImageDigest, ImageRef, LogCursor, LogLines,
-    ManagementLevel, MemorySize, PinnedImage, ReleaseId, ReleasePath, RequestId, ServiceName,
-    Services,
+    DatabaseEngine, DatabaseName, DatabasePort, DeploymentId, EnvVarName, GitBranch, GitUrl,
+    ImageDigest, ImageRef, LogCursor, LogLines, ManagementLevel, MemorySize, PinnedImage,
+    ReleaseId, ReleasePath, RequestId, ServiceName, Services,
 };
 use serde::{Deserialize, Serialize};
 
@@ -699,6 +699,39 @@ pub enum HelperRequest {
         /// Which.
         session: RequestId,
     },
+    /// Writes the unit of a container database and reloads systemd
+    /// (ADR 0062). Its user, image and env file, which holds the password,
+    /// come first, through the requests an app uses, under the database's
+    /// identity `db-<name>`.
+    WriteDatabaseUnit {
+        /// What the database runs.
+        spec: DatabaseUnitSpec,
+    },
+    /// Starts, stops or restarts a container database.
+    DatabaseService {
+        /// The database.
+        name: DatabaseName,
+        /// What to do.
+        action: ServiceAction,
+    },
+    /// Stops a container database and removes its unit. Its data stays until
+    /// [`Self::RemoveAppData`].
+    RemoveDatabaseUnit {
+        /// The database.
+        name: DatabaseName,
+    },
+    /// Creates a role and a database in the distribution's `PostgreSQL`,
+    /// with the password in the installed env file of `db-<name>`.
+    CreateNativeDatabase {
+        /// The database.
+        name: DatabaseName,
+    },
+    /// Drops the database and the role of [`Self::CreateNativeDatabase`],
+    /// if they exist.
+    DropNativeDatabase {
+        /// The database.
+        name: DatabaseName,
+    },
 }
 
 impl HelperRequest {
@@ -765,6 +798,11 @@ impl HelperRequest {
             | Self::RemoveSite { .. }
             | Self::WriteContainerUnit { .. }
             | Self::PruneSites { .. }
+            | Self::WriteDatabaseUnit { .. }
+            | Self::DatabaseService { .. }
+            | Self::RemoveDatabaseUnit { .. }
+            | Self::CreateNativeDatabase { .. }
+            | Self::DropNativeDatabase { .. }
             | Self::ApplyConnections { .. } => helper_answer_limits(),
         }
     }
@@ -925,6 +963,23 @@ pub struct ContainerUnitSpec {
     pub writable_root: bool,
     /// The capabilities given back; all others are dropped.
     pub capabilities: BTreeSet<Capability>,
+}
+
+/// What a container database runs. Its image repository, data directory,
+/// variables, capabilities, command and network are fixed by the helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseUnitSpec {
+    /// The database.
+    pub name: DatabaseName,
+    /// The server it runs.
+    pub engine: DatabaseEngine,
+    /// The port on the host's loopback.
+    pub port: DatabasePort,
+    /// The image, by digest, of the engine's repository.
+    pub image: PinnedImage,
+    /// The memory limit.
+    pub memory: MemorySize,
 }
 
 /// The most variables a container app may have.

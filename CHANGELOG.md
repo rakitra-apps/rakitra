@@ -6,6 +6,7 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ### Added
 
+- Managed databases ([ADR 0062](docs/adr/0062-managed-databases.md)): PostgreSQL, MariaDB, Valkey and MongoDB, each in a rootless Podman container, or PostgreSQL from the distribution's package. `rakitra db create|list|attach|detach|delete` manages them; attaching gives an app an encrypted `DATABASE_URL`. On the main server with systemd only. The database moves to schema 35.
 - API tokens can be made and revoked on the Account page of the web panel.
 - A Users page in the web panel to add and remove users, set passwords, remove a second factor and end sessions, and an Access card on projects and environments to give members a role. Members no longer see pages that are for owners only.
 - Roles ([ADR 0058](docs/adr/0058-rbac.md)). A user is an `owner` or a `member`; a member does only what they are granted: `viewer`, `developer` or `admin` on a project or on one environment. `rakitra member add|list|remove` and `/v1/projects/{id}/grants` manage the grants. The database moves to schema 32, which an older Rakitra does not open.

@@ -363,7 +363,7 @@ pub(crate) async fn check_in_use(
 type KindCounts = (&'static str, Vec<(KeyId, u64)>);
 
 /// How many secrets of each kind each key seals.
-async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 7]> {
+async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 8]> {
     let env = database
         .env_key_counts()
         .await
@@ -392,6 +392,10 @@ async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 7]> {
         .server_item_key_counts()
         .await
         .context("counting secrets and configs per key")?;
+    let passwords = database
+        .database_key_counts()
+        .await
+        .context("counting database passwords per key")?;
     Ok([
         (ENV_VARS, env),
         (TOTP_SECRETS, totp),
@@ -400,6 +404,7 @@ async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 7]> {
         (CERTIFICATE_KEYS, certificates),
         (DNS_PROVIDERS, dns),
         (SERVER_ITEMS, items),
+        (DATABASE_PASSWORDS, passwords),
     ])
 }
 
@@ -437,6 +442,10 @@ async fn wrong_keys(
         .server_item_keys_that_fail(keyring)
         .await
         .context("opening up to three secrets or configs per key")?;
+    let passwords = database
+        .database_keys_that_fail(keyring)
+        .await
+        .context("opening up to three database passwords per key")?;
     let kinds = [
         (ENV_VARS, env),
         (TOTP_SECRETS, totp),
@@ -445,6 +454,7 @@ async fn wrong_keys(
         (CERTIFICATE_KEYS, certificates),
         (DNS_PROVIDERS, dns),
         (SERVER_ITEMS, items),
+        (DATABASE_PASSWORDS, passwords),
     ];
     Ok(kinds
         .into_iter()
@@ -532,6 +542,12 @@ async fn check_missing(
                     count,
                     "DNS provider credentials are sealed with a key that is not loaded; wildcard and DNS-01 orders through them fail until the providers are added again"
                 );
+            } else if *what == DATABASE_PASSWORDS {
+                warn!(
+                    key = %id,
+                    count,
+                    "database passwords are sealed with a key that is not loaded; no app can be attached to these databases until they are made again"
+                );
             } else {
                 warn!(
                     key = %id,
@@ -583,6 +599,9 @@ pub(crate) const DNS_PROVIDERS: &str = "DNS provider credentials";
 
 /// Rakitra's own secrets and configs, in messages.
 pub(crate) const SERVER_ITEMS: &str = "secrets and configs";
+
+/// The passwords of managed databases, in messages.
+pub(crate) const DATABASE_PASSWORDS: &str = "database passwords";
 
 /// Logs how a rotation of `what` ended: nothing when there was nothing to
 /// do.

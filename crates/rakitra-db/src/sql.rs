@@ -377,6 +377,78 @@ pub(crate) const SERVER_ITEM_STALE: &str = "SELECT id, sealed FROM server_items 
 pub(crate) const REKEY_SERVER_ITEM: &str = "UPDATE server_items SET key_id = ?3, sealed = ?4 \
      WHERE id = ?1 AND sealed = ?2";
 
+// Managed databases (migration 0035).
+pub(crate) const DATABASE: &str = "SELECT id, environment_id, server_id, name, engine, runtime, port, image, \
+     memory_bytes, ready, created_at \
+     FROM databases WHERE id = ?1";
+
+pub(crate) const DATABASES: &str = "SELECT id, environment_id, server_id, name, engine, runtime, port, image, \
+     memory_bytes, ready, created_at \
+     FROM databases ORDER BY name";
+
+pub(crate) const DATABASE_NAME_TAKEN: &str =
+    "SELECT EXISTS (SELECT 1 FROM databases WHERE name = ?1)";
+
+pub(crate) const ENVIRONMENT_HAS_DATABASES: &str =
+    "SELECT EXISTS (SELECT 1 FROM databases WHERE environment_id = ?1)";
+
+pub(crate) const FREE_DATABASE_PORT: &str = "WITH RECURSIVE range(port) AS ( \
+         VALUES (31000) UNION ALL SELECT port + 1 FROM range WHERE port < 31999 \
+     ) SELECT port FROM range WHERE port NOT IN ( \
+         SELECT port FROM databases WHERE server_id = ?1 AND port IS NOT NULL \
+     ) ORDER BY port LIMIT 1";
+
+pub(crate) const INSERT_DATABASE: &str = "INSERT INTO databases \
+     (id, environment_id, server_id, name, engine, runtime, port, memory_bytes, \
+     sealed, key_id, created_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+
+pub(crate) const SET_DATABASE_READY: &str =
+    "UPDATE databases SET ready = 1, image = ?2 WHERE id = ?1";
+
+pub(crate) const DATABASE_SEALED: &str = "SELECT key_id, sealed FROM databases WHERE id = ?1";
+
+pub(crate) const DELETE_DATABASE: &str = "DELETE FROM databases WHERE id = ?1";
+
+pub(crate) const DATABASE_APPS: &str =
+    "SELECT app_id, env_name FROM database_apps WHERE database_id = ?1 ORDER BY app_id";
+
+pub(crate) const DATABASE_HAS_APPS: &str =
+    "SELECT EXISTS (SELECT 1 FROM database_apps WHERE database_id = ?1)";
+
+pub(crate) const DATABASE_APP_ATTACHED: &str = "SELECT EXISTS \
+     (SELECT 1 FROM database_apps WHERE database_id = ?1 AND app_id = ?2)";
+
+pub(crate) const DATABASE_APP_ENV_NAME: &str =
+    "SELECT env_name FROM database_apps WHERE database_id = ?1 AND app_id = ?2";
+
+pub(crate) const INSERT_DATABASE_APP: &str =
+    "INSERT INTO database_apps (database_id, app_id, env_name) VALUES (?1, ?2, ?3)";
+
+pub(crate) const DELETE_DATABASE_APP: &str =
+    "DELETE FROM database_apps WHERE database_id = ?1 AND app_id = ?2";
+
+pub(crate) const DELETE_APP_DATABASES: &str = "DELETE FROM database_apps WHERE app_id = ?1";
+
+pub(crate) const DATABASE_KEY_COUNTS: &str =
+    "SELECT key_id, count(*) FROM databases GROUP BY key_id ORDER BY key_id";
+
+// Up to three passwords per key that seals any, the lowest rowids.
+pub(crate) const DATABASE_KEY_SAMPLES: &str = "SELECT id, key_id, sealed FROM databases \
+     WHERE rowid IN ( \
+         SELECT rowid FROM ( \
+             SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \
+             FROM databases \
+         ) WHERE n <= 3 \
+     ) ORDER BY key_id";
+
+pub(crate) const DATABASE_STALE: &str = "SELECT id, sealed FROM databases \
+     WHERE key_id <> ?1 AND id > ?2 ORDER BY id LIMIT ?3";
+
+// Re-seals only if the row still holds the bytes that were opened.
+pub(crate) const REKEY_DATABASE: &str = "UPDATE databases SET key_id = ?3, sealed = ?4 \
+     WHERE id = ?1 AND sealed = ?2";
+
 pub(crate) const CERTIFICATE_ATTEMPT: &str = "SELECT failures, next_attempt, last_error \
      FROM certificate_attempts WHERE domain_id = ?1";
 
@@ -1130,6 +1202,19 @@ pub(crate) const WRITES: &[&str] = &[
     COMPOSE_RELEASE,
     APP,
     APP_NAME_TAKEN,
+    DATABASE,
+    DATABASES,
+    DATABASE_NAME_TAKEN,
+    ENVIRONMENT_HAS_DATABASES,
+    FREE_DATABASE_PORT,
+    DATABASE_SEALED,
+    DATABASE_APPS,
+    DATABASE_HAS_APPS,
+    DATABASE_APP_ATTACHED,
+    DATABASE_APP_ENV_NAME,
+    DATABASE_KEY_COUNTS,
+    DATABASE_KEY_SAMPLES,
+    DATABASE_STALE,
     APP_STRICT,
     SERVER_NETWORK_APPS,
     SET_APP_STRICT,
@@ -1206,6 +1291,13 @@ pub(crate) const WRITES: &[&str] = &[
     STOP_CONTAINER_ITEMS,
     DELETE_SERVER_ITEM,
     REKEY_SERVER_ITEM,
+    INSERT_DATABASE,
+    SET_DATABASE_READY,
+    DELETE_DATABASE,
+    INSERT_DATABASE_APP,
+    DELETE_DATABASE_APP,
+    DELETE_APP_DATABASES,
+    REKEY_DATABASE,
     SET_CERTIFICATE_ATTEMPT,
     END_CERTIFICATE_WAIT,
     DELETE_CERTIFICATE_ATTEMPT,

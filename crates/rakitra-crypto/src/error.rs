@@ -49,6 +49,9 @@ pub enum CryptoError {
     /// A secret or config must hold 1 byte to 32 KiB.
     #[error("a secret or config must be 1 to 32768 bytes")]
     InvalidServerItem,
+    /// The password of a database is 64 characters.
+    #[error("a database password must be 64 characters")]
+    InvalidDatabasePassword,
     /// The private key of the CA must hold 1 byte to 16 KiB.
     #[error("the private key of the CA must be 1 to 16384 bytes")]
     InvalidCaKey,

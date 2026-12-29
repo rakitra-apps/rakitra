@@ -30,7 +30,7 @@ use crate::runner::Runner;
 use crate::system::{
     Failure, System, blocking, remove_if_present, remove_temporaries, replace_file,
 };
-use crate::{containers, docker};
+use crate::{containers, databases, docker};
 
 /// The directory in the env directory of the copies Docker units read.
 pub(crate) const DOCKER_DIR: &str = "docker";
@@ -204,7 +204,8 @@ pub(crate) async fn remove_app_data<R: Runner>(
     system: &System<R>,
     app: &AppName,
 ) -> Result<(), Failure> {
-    if system.init.any_left(system, app).await? {
+    let database = system.paths.units.join(databases::unit_of(app));
+    if system.init.any_left(system, app).await? || database.symlink_metadata().is_ok() {
         return Err(Failure::new(
             HelperFailure::InUse,
             format!("app {app} still has a unit"),

@@ -161,6 +161,20 @@ Planned, not available yet: `rakitra db create` (managed databases) and SSO. A p
 - `rakitra setup` asks the same question and takes `--acme-terms-agreed`, `--acme-email` and `--acme-staging`.
 - On a server where nobody is signed in yet, `rakitra setup` cannot read the panel's state (that needs a session). It reports `panel: not checked` with the next command and still finishes.
 
+### Databases
+
+[ADR 0062](adr/0062-managed-databases.md).
+
+- `rakitra db list` lists the databases you may see (`NAME  ENGINE  RUNTIME  STATUS  APPS`). The status is `starting`, `ready` or `failed`.
+- `rakitra db create <name> --engine postgres|mariadb|valkey|mongodb --project <project> --environment <name> [--memory <size>] [--native]` creates a database. It starts in the background; `db list` shows when it is ready. The memory limit is 128M for Valkey, 512M for MongoDB and 256M for the others by default. `--native` uses the `postgresql` package of the server, which the administrator installs. A name has at most 26 characters and cannot be that of an app's identity `db-<name>`.
+- `rakitra db attach <database> <app> [--env <NAME>]` writes the database's URL into the app's env var (`DATABASE_URL` by default) and adds a [connection](adr/0049-app-connections.md). The app sees both at its next deployment. The app must be in the database's environment and be native or a rootless Podman app.
+- `rakitra db detach <database> <app>` removes the env var and the connection.
+- `rakitra db delete <database> [--yes]` deletes a database and its data. It is refused while an app is attached.
+- Reading needs the `viewer` role, creating, attaching and detaching `developer` (on the database and the app), deleting `admin`.
+- A database that stays `failed`, for example because `rakitrad` restarted while it was starting, is deleted and created again.
+
+The API is under `/v1/databases` and `/v1/environments/{id}/databases` ([OpenAPI](api/openapi.json)). Databases run on the main server with systemd only.
+
 ### Server management
 
 [ADR 0048](adr/0048-server-management-security.md), [ADR 0050](adr/0050-server-management-operations.md)

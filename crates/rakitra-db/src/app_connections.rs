@@ -179,7 +179,7 @@ fn app(conn: &Connection, id: AppId) -> Result<App, DbError> {
 }
 
 /// Stores the connection `name` of `source` and returns it.
-fn insert(
+pub(crate) fn insert(
     conn: &Connection,
     source: &App,
     name: &ConnectionName,

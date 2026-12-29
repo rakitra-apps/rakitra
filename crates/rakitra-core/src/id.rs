@@ -156,6 +156,16 @@ define_id! {
 }
 
 define_id! {
+    /// Identifies a managed database (ADR 0062).
+    DatabaseId
+}
+
+define_id! {
+    /// Identifies one backup (ADR 0063).
+    BackupId
+}
+
+define_id! {
     /// Identifies a domain attached to an app.
     DomainId
 }

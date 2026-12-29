@@ -16,9 +16,9 @@ The detailed steps for [Phase 3 of the roadmap](../10-roadmap.md#phase-3-full-au
 ## M2 · Managed databases and backups
 
 - [x] **2.1** ✅ 🔒 📝 Design ([ADR 0062](../adr/0062-managed-databases.md), [ADR 0063](../adr/0063-backups.md)): engines, containers or native packages, credentials, network access, limits, and backups.
-- [ ] **2.2** ⬜ 🔒 PostgreSQL, native and in a container, attached to an app through an encrypted env var.
-- [ ] **2.3** ⬜ 🔒 MariaDB or MySQL, and Valkey or Redis.
-- [ ] **2.4** ⬜ 🔒 MongoDB (containers only).
+- [x] **2.2** ✅ 🔒 PostgreSQL, native and in a container, attached to an app through an encrypted env var.
+- [x] **2.3** ✅ 🔒 MariaDB or MySQL, and Valkey or Redis.
+- [x] **2.4** ✅ 🔒 MongoDB (containers only).
 - [ ] **2.5** ⬜ 🔒 📝 📦 Scheduled database backups to S3 compatible storage, encrypted before upload, with retention.
 - [ ] **2.6** ⬜ 🔒 Restore, tested by restoring into an empty database.
 - [ ] **2.7** ⬜ 🔒 📝 Scheduled backup of Rakitra's own database ([backup](../08-data.md#backup)) and export of the audit log ([ADR 0007](../adr/0007-audit-retention.md)).

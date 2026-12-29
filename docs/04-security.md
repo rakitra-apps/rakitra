@@ -264,6 +264,14 @@ What the rules do **not** cover:
 
 A rootless Podman app pulls its images as its own user, so its rules apply to the pull too, once it is strict or has any connection. Public registries are not affected. A registry that listens on the server or on a private network has to be declared as a connection of the app to its address, or the next deployment fails while pulling. A declared address is therefore open to the app under its own `ip:port` as well as through the connection's port.
 
+## Managed databases
+
+[ADR 0062](adr/0062-managed-databases.md).
+
+- Rakitra makes each password, stores it sealed and returns it through no API. It reaches the database through a root owned environment file and an attached app through its encrypted env var, never through a command line argument.
+- Databases listen on `127.0.0.1` only. A container database runs rootless, as its own Linux user, with all capabilities dropped except those its image needs to hand the data to its own user.
+- **Limits of the protection:** every process on the server can connect to the port; the password is what stands in the way. A strict app reaches it only when attached. Data in the database's directory is not encrypted at rest.
+
 ## Supply chain
 
 - Releases are signed and have SHA-256 checksums. The `release.yml` workflow builds static musl binaries from a tag on `main`, writes `SHA256SUMS`, then signs it with keyless cosign: the certificate names the workflow and tag that made it, so there is no private key to protect. To verify release `vX.Y.Z` (cosign 2.4 or newer):

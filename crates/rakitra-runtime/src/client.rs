@@ -93,7 +93,7 @@ impl HelperClient {
     }
 
     /// Sends a request for an image and gives its digest.
-    pub(crate) async fn image(&self, request: HelperRequest) -> Result<ImageDigest, RuntimeError> {
+    pub async fn image(&self, request: HelperRequest) -> Result<ImageDigest, RuntimeError> {
         match self.ask(request).await? {
             HelperResponse::Image { digest } => Ok(digest),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
@@ -120,7 +120,7 @@ impl HelperClient {
 
     /// Sends a request that changes the system and turns the answer into a
     /// result.
-    pub(crate) async fn carry_out(&self, request: HelperRequest) -> Result<(), RuntimeError> {
+    pub async fn carry_out(&self, request: HelperRequest) -> Result<(), RuntimeError> {
         match self.ask(request).await? {
             HelperResponse::Done => Ok(()),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),

@@ -428,6 +428,11 @@ impl Database {
                     by: "apps",
                 };
                 refuse_if(tx, sql::ENVIRONMENT_HAS_APPS, [&key], used)?;
+                let used = DbError::InUse {
+                    what: "environment",
+                    by: "databases",
+                };
+                refuse_if(tx, sql::ENVIRONMENT_HAS_DATABASES, [&key], used)?;
                 tx.execute(sql::DELETE_ENVIRONMENT, [&key])?;
                 Ok(((), target(environment.name.as_str(), &environment.id)))
             })
@@ -468,6 +473,13 @@ impl Database {
                 // A deleted app of the name is still being cleaned up.
                 let taken = DbError::Duplicate { what: "app name" };
                 refuse_if(tx, sql::APP_NAME_CLEANING, [name], taken)?;
+                // A database holds the identity `db-<name>`.
+                if let Some(database) = name.strip_prefix("db-") {
+                    let taken = DbError::Duplicate {
+                        what: "database of the app's name",
+                    };
+                    refuse_if(tx, sql::DATABASE_NAME_TAKEN, [database], taken)?;
+                }
                 // At most 2^40 bytes, which an i64 holds. Were it ever not,
                 // the CHECK on the column would refuse the saturated value.
                 let memory = app
@@ -657,6 +669,7 @@ impl Database {
                 )?;
                 tx.execute(sql::INSERT_CLEANUP_PORTS, params![&key, app.name.as_str()])?;
                 tx.execute(sql::DELETE_APP_CONNECTIONS, [&key])?;
+                tx.execute(sql::DELETE_APP_DATABASES, [&key])?;
                 tx.execute(sql::DELETE_APP_INSTANCES, [&key])?;
                 tx.execute(sql::DELETE_APP_SITE, [&key])?;
                 tx.execute(sql::DELETE_APP_DEPLOYMENTS, [&key])?;

@@ -201,6 +201,29 @@ define_name! {
 }
 
 define_name! {
+    /// The name of a managed database (ADR 0062).
+    ///
+    /// At most 26 characters, because its identity on the server is
+    /// `db-<name>`, which is at most as long as an app name.
+    DatabaseName,
+    max = 26,
+    reserved = [],
+    expecting = "a database name"
+}
+
+impl DatabaseName {
+    /// What the database is called on its server: the helper builds its
+    /// Linux user and unit from this, as it does for an app.
+    ///
+    /// # Errors
+    ///
+    /// None for a name that parsed; the error is that of [`AppName`].
+    pub fn identity(&self) -> Result<AppName, ParseNameError> {
+        format!("db-{}", self.as_str()).parse()
+    }
+}
+
+define_name! {
     /// The name a user signs in with.
     ///
     /// The same rules as every other name, and at most 32 characters, like

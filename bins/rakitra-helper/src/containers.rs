@@ -45,7 +45,7 @@ use crate::{container_openrc, docker, subids, users};
 pub(crate) const RUN_DIR: &str = "rakitra-containers";
 
 /// The directory under the app's data directory that Podman stores in.
-const STORAGE_DIR: &str = "containers";
+pub(crate) const STORAGE_DIR: &str = "containers";
 
 /// The most processes and threads a pull may have.
 const TASKS_MAX: u32 = 256;

@@ -27,6 +27,7 @@ mod bridge;
 mod call;
 pub mod config;
 mod connections;
+mod databases;
 mod deploys;
 mod dns;
 mod domains;
@@ -336,6 +337,7 @@ where
         Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
         Some(("tui", _)) => tui::tui(context, &options, &mut io),
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
+        Some(("db", sub)) => databases::db(context, &options, sub, &mut io),
         Some(("member", sub)) => members::member(context, &options, sub, &mut io),
         Some(("token", sub)) => tokens::token(context, &options, sub, &mut io),
         Some(("passkey", sub)) => passkeys::passkey(context, &options, sub, &mut io),
@@ -407,6 +409,7 @@ fn command() -> Command {
         .subcommands(engines::commands())
         .subcommand(users::command())
         .subcommand(members::command())
+        .subcommand(databases::command())
         .subcommand(tokens::command())
         .subcommand(passkeys::command())
         .subcommand(account::session_command())

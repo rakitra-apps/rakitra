@@ -20,10 +20,10 @@ use crate::app_dirs::{self, Ids};
 use crate::connections;
 use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
-use crate::runner::{DOCKER, PODMAN, RunError, Runner};
+use crate::runner::{DOCKER, PODMAN, PSQL, RunError, Runner};
 use crate::{
-    build, build_log, containers, env_file, fetch, git_auth, image_build, inventory, logs, manage,
-    openrc, site, subids, unit, usage, users,
+    build, build_log, containers, databases, env_file, fetch, git_auth, image_build, inventory,
+    logs, manage, openrc, site, subids, unit, usage, users,
 };
 
 /// Where the helper reads and writes.
@@ -47,6 +47,8 @@ pub(crate) struct Paths {
     pub(crate) proc: PathBuf,
     /// The file that allows a degraded `rakitra-run`.
     pub(crate) degraded_flag: PathBuf,
+    /// `PostgreSQL`'s client, `/usr/bin/psql`.
+    pub(crate) psql: PathBuf,
     /// The user database, `/etc/passwd`.
     pub(crate) passwd: PathBuf,
     /// The subordinate user IDs of the users, `/etc/subuid`.
@@ -125,6 +127,7 @@ impl Paths {
             host: HostPaths::system(),
             connections: PathBuf::from("/etc/rakitra"),
             podman: PathBuf::from(PODMAN),
+            psql: PathBuf::from(PSQL),
             items: PathBuf::from("/run/rakitra/items"),
             docker: PathBuf::from(DOCKER),
             container_run: Path::new("/run").join(containers::RUN_DIR),
@@ -228,6 +231,11 @@ impl<R: Runner> System<R> {
             | HelperRequest::DeleteAppUser { .. }
             | HelperRequest::AllocateSubIds { .. }
             | HelperRequest::WriteContainerUnit { .. }
+            | HelperRequest::WriteDatabaseUnit { .. }
+            | HelperRequest::DatabaseService { .. }
+            | HelperRequest::RemoveDatabaseUnit { .. }
+            | HelperRequest::CreateNativeDatabase { .. }
+            | HelperRequest::DropNativeDatabase { .. }
             | HelperRequest::WriteUnit { .. }
             | HelperRequest::RemoveUnit { .. }
             | HelperRequest::Service { .. }
@@ -294,6 +302,21 @@ impl<R: Runner> System<R> {
             }),
             HelperRequest::DeleteAppUser { app } => done(users::delete(self, app).await),
             HelperRequest::AllocateSubIds { app } => done(subids::allocate(self, app).await),
+            HelperRequest::WriteDatabaseUnit { spec } => {
+                done(databases::write_unit(self, spec).await)
+            }
+            HelperRequest::DatabaseService { name, action } => {
+                done(databases::service(self, name, *action).await)
+            }
+            HelperRequest::RemoveDatabaseUnit { name } => {
+                done(databases::remove_unit(self, name).await)
+            }
+            HelperRequest::CreateNativeDatabase { name } => {
+                done(databases::create_native(self, name).await)
+            }
+            HelperRequest::DropNativeDatabase { name } => {
+                done(databases::drop_native(self, name).await)
+            }
             HelperRequest::WriteContainerUnit { spec } => {
                 done(containers::write_unit(self, spec).await)
             }
@@ -789,6 +812,7 @@ pub(crate) mod tests {
                 group: root.join("group"),
                 connections: root.join("etc-rakitra"),
                 podman: root.join("podman"),
+                psql: root.join("psql"),
                 items: root.join("run-items"),
                 docker: root.join("docker"),
                 proc: root.join("proc"),
@@ -943,6 +967,7 @@ pub(crate) mod tests {
                 group: PathBuf::from("/etc/group"),
                 items: PathBuf::from("/run/rakitra/items"),
                 podman: PathBuf::from("/usr/bin/podman"),
+                psql: PathBuf::from("/usr/bin/psql"),
                 docker: PathBuf::from("/usr/bin/docker"),
                 proc: PathBuf::from("/proc"),
                 container_run: PathBuf::from("/run/rakitra-containers"),

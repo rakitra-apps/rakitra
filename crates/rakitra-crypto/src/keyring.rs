@@ -53,6 +53,10 @@ pub(crate) const DNS_PROVIDER_CONTEXT: &[u8] = b"rakitra dns-provider v1";
 /// configs, also the start of their associated data (ADR 0052).
 pub(crate) const SERVER_ITEM_CONTEXT: &[u8] = b"rakitra server-item v1";
 
+/// HKDF `info` of the key that seals the passwords of managed databases,
+/// also the start of their associated data (ADR 0062).
+pub(crate) const DATABASE_CONTEXT: &[u8] = b"rakitra database v1";
+
 /// What a derived key seals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -74,6 +78,8 @@ pub(crate) enum Purpose {
     DnsProvider,
     /// Secrets and configs of servers.
     ServerItem,
+    /// Passwords of managed databases.
+    Database,
 }
 
 impl Purpose {
@@ -89,6 +95,7 @@ impl Purpose {
             Self::CaKey => CA_KEY_CONTEXT,
             Self::DnsProvider => DNS_PROVIDER_CONTEXT,
             Self::ServerItem => SERVER_ITEM_CONTEXT,
+            Self::Database => DATABASE_CONTEXT,
         }
     }
 }
@@ -105,6 +112,7 @@ struct Ciphers {
     ca_key: Box<XChaCha20Poly1305>,
     dns_provider: Box<XChaCha20Poly1305>,
     server_item: Box<XChaCha20Poly1305>,
+    database: Box<XChaCha20Poly1305>,
 }
 
 impl Ciphers {
@@ -120,6 +128,7 @@ impl Ciphers {
             ca_key: key.cipher(Purpose::CaKey)?,
             dns_provider: key.cipher(Purpose::DnsProvider)?,
             server_item: key.cipher(Purpose::ServerItem)?,
+            database: key.cipher(Purpose::Database)?,
         })
     }
 
@@ -135,6 +144,7 @@ impl Ciphers {
             Purpose::CaKey => &self.ca_key,
             Purpose::DnsProvider => &self.dns_provider,
             Purpose::ServerItem => &self.server_item,
+            Purpose::Database => &self.database,
         }
     }
 }

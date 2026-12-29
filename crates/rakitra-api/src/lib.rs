@@ -23,6 +23,7 @@
 mod app_config;
 mod audit;
 mod connections;
+mod databases;
 mod deployments;
 mod dns;
 mod hooks;
@@ -64,6 +65,11 @@ pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MA
 pub use connections::{
     APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_STRICT_PATH, AppNetworkInfo, ConnectionInfo,
     NewConnectionRequest, StrictRequest,
+};
+pub use databases::{
+    AttachDatabaseRequest, AttachedApp, DATABASE_APP_PATH, DATABASE_APPS_PATH, DATABASE_PATH,
+    DATABASES_PATH, DEFAULT_DATABASE_ENV, DatabaseInfo, Databases, ENVIRONMENT_DATABASES_PATH,
+    NewDatabaseRequest,
 };
 pub use deployments::{
     APP_DEPLOYMENTS_PATH, APP_RELEASES_PATH, DEFAULT_DEPLOYMENT_LIMIT, DEPLOYMENT_PATH,
@@ -1066,6 +1072,11 @@ impl ErrorCode {
 /// The schemas of every type above.
 #[derive(utoipa::OpenApi)]
 #[openapi(components(schemas(
+    AttachDatabaseRequest,
+    AttachedApp,
+    DatabaseInfo,
+    Databases,
+    NewDatabaseRequest,
     Health,
     HealthStatus,
     VersionInfo,
@@ -1264,6 +1275,7 @@ fn paths() -> utoipa::openapi::Paths {
         apps,
     ))));
     let hosts = servers::add_paths(host::add_paths(panel));
+    let hosts = databases::add_paths(hosts);
     usage::add_paths(server_management::add_paths(dns::add_paths(hosts))).build()
 }
 

@@ -21,11 +21,11 @@ use std::time::Duration;
 use axum::extract::Request;
 use rakitra_api::{ErrorBody, SESSION_COOKIE, openapi};
 use rakitra_auth::SessionToken;
-use rakitra_core::{AppRuntime, SessionId};
+use rakitra_core::{AppRuntime, DatabaseEngine, DatabaseRuntime, SessionId};
 use rakitra_crypto::{KeyId, Keyring, MasterKey};
 use rakitra_db::{
-    Actor, DeploymentKind, GrantRole, NewApp, NewSession, Role, Scope, ServerRole, SignInProof,
-    User, UserAgent,
+    Actor, DeploymentKind, GrantRole, NewApp, NewDatabase, NewSession, Role, Scope, ServerRole,
+    SignInProof, User, UserAgent,
 };
 use secrecy::ExposeSecret;
 
@@ -284,6 +284,23 @@ async fn scoped(server: &Server, member: Member, path: &str) -> String {
         environment.to_string()
     } else if path.starts_with("/v1/apps/") {
         app.to_string()
+    } else if path.starts_with("/v1/databases/") {
+        let keyring =
+            Keyring::new([MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap()])
+                .unwrap();
+        let new = NewDatabase {
+            environment_id: environment,
+            server_id: server.server,
+            name: format!("d{n}").parse().unwrap(),
+            engine: DatabaseEngine::Postgres,
+            runtime: DatabaseRuntime::Container,
+            memory: "256M".parse().unwrap(),
+        };
+        db.create_database(&actor, &keyring, &new)
+            .await
+            .unwrap()
+            .id
+            .to_string()
     } else if path.starts_with("/v1/domains/") {
         let host = format!("a{n}.example.com").parse().unwrap();
         db.add_domain(&actor, app, &host)
@@ -458,6 +475,7 @@ async fn outcome(server: &Server, (method, path): &Operation, caller: Caller) ->
     };
     let target = target
         .replace("{name}", "TOKEN")
+        .replace("{app_id}", &SessionId::generate().to_string())
         .replace("{engine}", "docker")
         .replace("{host}", "registry.example.com")
         .replace("{username}", "nobody-here");

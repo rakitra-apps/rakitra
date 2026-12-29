@@ -42,7 +42,7 @@ SQLite is accessed through `rakitra-db`, which uses `rusqlite` with a bundled SQ
 | Infrastructure | `servers`, `backups` |
 | Trail | `audit_log` (append-only) |
 
-Tables such as `devices`, `vpn_peers`, `databases` and `backups` belong to later phases and do not exist yet.
+Tables such as `devices`, `vpn_peers` and `backups` belong to later phases and do not exist yet.
 
 IDs are UUIDv7 (time ordered) wrapped in Rust newtypes (`AppId`, `UserId`, …) so they cannot be mixed up. The ID types are in `rakitra-core`. There is only one text form: 36 lowercase hexadecimal characters with hyphens (`0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f`). Uppercase, braces, the `urn:uuid:` prefix, missing hyphens, versions other than 7 and variants other than RFC 9562 are rejected when parsing, so an ID never has two spellings.
 
@@ -250,6 +250,12 @@ The design is in [ADR 0011](adr/0011-deployments-and-releases.md).
 
 - `server_container_items` (`server_id`, `engine`, `container`, `container_id`, `pod`, `kind`, `name`, `restarts`, `stopped`) records which container reads which secrets and configs, with names only. The files are in memory, so this is what puts them back after a reboot. Removing the server removes the rows.
 - Operations: `record_container_items` (replaces the rows of one container), `container_items`, `forget_container_items` and `set_container_stopped`. They are bookkeeping and not audited. `remove_server_item` answers `InUse` while a row names the item.
+
+### Managed databases (migration 0035)
+
+- `databases` holds each database of an environment: name (unique in the installation), engine, runtime, loopback port (31000 to 31999 for a container, none for a native one), image digest, memory limit, whether it has started, and its sealed password ([ADR 0062](adr/0062-managed-databases.md)).
+- `database_apps` holds which app reads which database through which env var. A database with rows here cannot be deleted; deleting an app removes its rows.
+- Attaching writes the connection, the env var and the row in one transaction.
 
 ### Certificates (migration 0014)
 
