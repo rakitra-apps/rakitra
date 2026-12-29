@@ -93,6 +93,15 @@ skip = [
     { crate = "rand@0.9", reason = "tungstenite (axum ws); proptest uses 0.10" },
     { crate = "rand_core@0.9", reason = "tungstenite (axum ws), through rand 0.9" },
     { crate = "getrandom@0.3", reason = "tungstenite (axum ws), through rand_core 0.9" },
+    # webauthn-rs (passkeys, ADR 0060) still uses base64 0.21 and thiserror 1,
+    # next to the newer versions in the rest of the tree. These go
+    # away once webauthn-rs moves on.
+    { crate = "base64@0.21", reason = "webauthn-rs-core and webauthn-rs-proto" },
+    { crate = "thiserror@1", reason = "webauthn-rs-core" },
+    { crate = "thiserror-impl@1", reason = "webauthn-rs-core, through thiserror 1; build time only" },
+    { crate = "rand_chacha@0.9", reason = "tungstenite (axum ws), through rand 0.9" },
+    # asn1-rs-derive is one synstructure release behind yoke and zerofrom.
+    { crate = "synstructure@0.13", reason = "asn1-rs-derive; build time only" },
 ]
 
 [sources]
