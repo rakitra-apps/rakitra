@@ -51,8 +51,13 @@
     }
   }
 
+  // The server decides who may do what; this only leaves out what would be refused.
+  const shown = $derived(
+    pages.filter((entry) => !entry.owner || session.current?.user.role === 'owner'),
+  );
+
   const commands = $derived<Command[]>([
-    ...pages.map((entry) => ({
+    ...shown.map((entry) => ({
       id: `page:${entry.href}`,
       label: t('palette.goTo', { page: t(entry.label) }),
       run: () => void goto(entry.href),
@@ -99,7 +104,7 @@
     </a>
     <nav aria-label={t('nav.label')}>
       <ul class="flex flex-col gap-1">
-        {#each pages as entry (entry.href)}
+        {#each shown as entry (entry.href)}
           <li>
             <a
               href={entry.href}

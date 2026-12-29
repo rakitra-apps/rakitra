@@ -3,6 +3,7 @@
   import { settle } from '#lib/api/errors.ts';
   import type { components } from '#lib/api/schema.d.ts';
   import AppTable from '#lib/components/AppTable.svelte';
+  import Grants from '#lib/components/Grants.svelte';
   import Alert from '#lib/components/ui/Alert.svelte';
   import Button from '#lib/components/ui/Button.svelte';
   import Card from '#lib/components/ui/Card.svelte';
@@ -23,6 +24,7 @@
   let apps = $state<components['schemas']['AppInfo'][]>([]);
   let error = $state<string | null>(null);
   let adding = $state(false);
+  let access = $state(false);
   let deleting = $state(false);
 
   async function load(id: string) {
@@ -53,6 +55,7 @@
   <AppTable apps={shown} />
   <div class="flex flex-wrap gap-2">
     <Button onclick={() => (adding = !adding)} aria-expanded={adding}>{t('apps.new')}</Button>
+    <Button onclick={() => (access = !access)} aria-expanded={access}>{t('access.show')}</Button>
     <Button variant="destructive" onclick={() => (deleting = true)}>
       {t('environments.delete')}
     </Button>
@@ -61,6 +64,13 @@
     <NewApp environment={environment.id} />
   {/if}
 </Card>
+{#if access}
+  <Grants
+    scope="environments"
+    id={environment.id}
+    title={t('access.environment', { name: environment.name })}
+  />
+{/if}
 
 <ConfirmDialog
   open={deleting}

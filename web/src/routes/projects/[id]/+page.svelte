@@ -4,6 +4,7 @@
   import { api } from '#lib/api/client.ts';
   import { settle } from '#lib/api/errors.ts';
   import type { components } from '#lib/api/schema.d.ts';
+  import Grants from '#lib/components/Grants.svelte';
   import NameForm from '#lib/components/NameForm.svelte';
   import Alert from '#lib/components/ui/Alert.svelte';
   import Button from '#lib/components/ui/Button.svelte';
@@ -73,6 +74,7 @@
   {:else}
     <EmptyState message={t('environments.empty')} />
   {/each}
+  <Grants scope="projects" {id} title={t('access.title')} hideForbidden />
   <ConfirmDialog
     open={deleting}
     title={t('projects.delete')}
