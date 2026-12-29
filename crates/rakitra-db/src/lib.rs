@@ -126,6 +126,10 @@ mod sessions;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod sessions_tests;
 mod sql;
+mod storage;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod storage_tests;
 mod uploads;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -180,6 +184,7 @@ pub use sessions::{
     Clock, Keep, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Session, SessionTime,
     TOUCH_EVERY_MS, UserAgent,
 };
+pub use storage::{Backup, BackupSchedule, BackupState, BackupSubject, BackupTarget};
 pub use webhooks::{WEBHOOK_DELIVERY_KEPT_MS, WebhookPush};
 pub use workload::{App, AppListing, Domain, Environment, NewApp, Project, Server, ServerRole};
 #[cfg(test)]

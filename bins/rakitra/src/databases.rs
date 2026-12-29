@@ -217,7 +217,10 @@ fn create(run: &mut Run<'_, '_, '_>, sub: &ArgMatches) -> Result<Vec<u8>, Failur
 }
 
 /// The database called `name`.
-async fn database(client: &mut Client, name: &DatabaseName) -> Result<DatabaseInfo, Error> {
+pub(crate) async fn database(
+    client: &mut Client,
+    name: &DatabaseName,
+) -> Result<DatabaseInfo, Error> {
     let found: Databases = client.get(DATABASES_PATH).await?;
     found
         .databases

@@ -52,6 +52,9 @@ pub enum CryptoError {
     /// The password of a database is 64 characters.
     #[error("a database password must be 64 characters")]
     InvalidDatabasePassword,
+    /// The secret key of a backup storage holds 1 byte to 256 bytes.
+    #[error("the secret key of the backup storage must be 1 to 256 bytes")]
+    InvalidBackupSecret,
     /// The private key of the CA must hold 1 byte to 16 KiB.
     #[error("the private key of the CA must be 1 to 16384 bytes")]
     InvalidCaKey,

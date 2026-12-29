@@ -1,0 +1,258 @@
+//! `rakitra backup`: where backups go, the backups and their schedules
+//! ([ADR 0063]). The storage's secret key is asked without echo at a
+//! terminal, else read from stdin, and is never shown.
+//!
+//! [ADR 0063]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0063-backups.md
+
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use rakitra_api::{
+    BACKUP_STORAGE_PATH, BACKUPS_PATH, BackupInfo, BackupScheduleInfo, BackupStorage, Backups,
+    DATABASE_BACKUP_SCHEDULE_PATH, DATABASE_BACKUPS_PATH, DatabaseBackups, Secret,
+    SetBackupStorageRequest,
+};
+use rakitra_core::DatabaseName;
+use secrecy::ExposeSecret as _;
+
+use crate::call::{self, parse, path};
+use crate::databases::database;
+use crate::table::{Table, bytes, utc};
+use crate::workloads::{Run, decode, text};
+use crate::{Context, Failure, Io, Options, sanitize};
+
+/// The subcommand `backup`.
+pub(crate) fn command() -> Command {
+    let name = || Arg::new("database").value_name("DATABASE").required(true);
+    let yes = || {
+        Arg::new("yes")
+            .long("yes")
+            .action(ArgAction::SetTrue)
+            .help("Do not ask")
+    };
+    let required = |long: &'static str| Arg::new(long).long(long).required(true);
+    Command::new("backup")
+        .about("Backups of managed databases in S3 compatible storage")
+        .subcommand_required(true)
+        .subcommand(
+            Command::new("storage")
+                .about("The storage backups go to (owner only)")
+                .subcommand_required(true)
+                .subcommand(Command::new("show").about("Show the storage"))
+                .subcommand(
+                    Command::new("set")
+                        .about("Set the storage; the secret key is asked, or read from stdin")
+                        .arg(
+                            required("endpoint")
+                                .value_name("URL")
+                                .help("https://host[:port]"),
+                        )
+                        .arg(required("region"))
+                        .arg(required("bucket"))
+                        .arg(required("access-key-id").value_name("ID"))
+                        .arg(
+                            Arg::new("prefix")
+                                .long("prefix")
+                                .default_value("")
+                                .help("What object names start with"),
+                        ),
+                )
+                .subcommand(
+                    Command::new("remove")
+                        .about("Forget the storage; what is in it stays")
+                        .arg(yes()),
+                ),
+        )
+        .subcommand(
+            Command::new("list")
+                .about("List the backups of a database, or every backup (owner only)")
+                .arg(Arg::new("database").value_name("DATABASE")),
+        )
+        .subcommand(
+            Command::new("run")
+                .about("Back a database up now")
+                .arg(name()),
+        )
+        .subcommand(
+            Command::new("schedule")
+                .about("Back a database up on a schedule")
+                .arg(name())
+                .arg(
+                    required("every")
+                        .value_name("HOURS")
+                        .value_parser(value_parser!(u32).range(1..=720)),
+                )
+                .arg(
+                    required("keep")
+                        .value_name("COUNT")
+                        .value_parser(value_parser!(u32).range(1..=365))
+                        .help("How many backups stay; older ones are deleted"),
+                ),
+        )
+        .subcommand(
+            Command::new("unschedule")
+                .about("Stop the scheduled backups of a database")
+                .arg(name()),
+        )
+}
+
+/// `rakitra backup ...`.
+pub(crate) fn backup(
+    context: &Context,
+    options: &Options,
+    matches: &ArgMatches,
+    io: &mut Io<'_>,
+) -> Result<Vec<u8>, Failure> {
+    // clap requires a subcommand.
+    let (action, sub) = matches.subcommand().unwrap_or(("list", matches));
+    let mut run = Run::new(context, options, io)?;
+    match action {
+        "storage" => storage(&mut run, sub),
+        "run" => {
+            let name = database_name(sub)?;
+            let raw = run.call(&async |client| {
+                let found = database(client, &name).await?;
+                client
+                    .post_empty_raw(&path(DATABASE_BACKUPS_PATH, &found.id)?)
+                    .await
+            })?;
+            if options.json {
+                return Ok(crate::json_line(&raw));
+            }
+            let started: BackupInfo = decode(&raw)?;
+            Ok(format!(
+                "Backing up {name} as {}. `rakitra backup list {name}` shows how it went.\n",
+                sanitize(&started.id)
+            )
+            .into_bytes())
+        }
+        "schedule" => {
+            let name = database_name(sub)?;
+            let number = |id: &str| sub.get_one::<u32>(id).copied().unwrap_or_default();
+            let body = BackupScheduleInfo {
+                interval_hours: number("every"),
+                keep: number("keep"),
+            };
+            run.call(&async |client| {
+                let found = database(client, &name).await?;
+                client
+                    .put(&path(DATABASE_BACKUP_SCHEDULE_PATH, &found.id)?, &body)
+                    .await
+            })?;
+            Ok(done(
+                options,
+                format!(
+                    "Backing up {name} every {} hours, keeping {}.\n",
+                    body.interval_hours, body.keep
+                ),
+            ))
+        }
+        "unschedule" => {
+            let name = database_name(sub)?;
+            run.call(&async |client| {
+                let found = database(client, &name).await?;
+                client
+                    .delete(&path(DATABASE_BACKUP_SCHEDULE_PATH, &found.id)?)
+                    .await
+            })?;
+            Ok(done(
+                options,
+                format!("Stopped the scheduled backups of {name}.\n"),
+            ))
+        }
+        _ => list(&mut run, sub),
+    }
+}
+
+fn storage(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>, Failure> {
+    // clap requires a subcommand.
+    let (action, sub) = matches.subcommand().unwrap_or(("show", matches));
+    let options = run.options;
+    match action {
+        "set" => {
+            let secret = run
+                .input()
+                .secret("Secret access key: ", "the secret access key")?;
+            let body = SetBackupStorageRequest {
+                endpoint: text(sub, "endpoint").to_owned(),
+                region: text(sub, "region").to_owned(),
+                bucket: text(sub, "bucket").to_owned(),
+                prefix: text(sub, "prefix").to_owned(),
+                access_key_id: text(sub, "access-key-id").to_owned(),
+                secret_access_key: Secret::new(secret.expose_secret().to_owned()),
+            };
+            run.call(&async |client| client.put(BACKUP_STORAGE_PATH, &body).await)?;
+            Ok(done(
+                options,
+                "Set the backup storage. `rakitra backup run` checks that it works.\n".to_owned(),
+            ))
+        }
+        "remove" => {
+            call::confirm(
+                &mut run.input(),
+                sub.get_flag("yes"),
+                "Forget the backup storage? Scheduled backups wait until one is set.",
+            )?;
+            run.call(&async |client| client.delete(BACKUP_STORAGE_PATH).await)?;
+            Ok(done(options, "Removed the backup storage.\n".to_owned()))
+        }
+        _ => {
+            let raw = run.call(&async |client| client.get_raw(BACKUP_STORAGE_PATH).await)?;
+            if options.json {
+                return Ok(crate::json_line(&raw));
+            }
+            let found: BackupStorage = decode(&raw)?;
+            let Some(storage) = found.storage else {
+                return Ok(b"No backup storage is set.\n".to_vec());
+            };
+            let mut table = Table::new(&["FIELD", "VALUE"]);
+            table.row(["endpoint".to_owned(), sanitize(&storage.endpoint)]);
+            table.row(["region".to_owned(), sanitize(&storage.region)]);
+            table.row(["bucket".to_owned(), sanitize(&storage.bucket)]);
+            table.row(["prefix".to_owned(), sanitize(&storage.prefix)]);
+            table.row(["access key id".to_owned(), sanitize(&storage.access_key_id)]);
+            Ok(table.render().into_bytes())
+        }
+    }
+}
+
+fn list(run: &mut Run<'_, '_, '_>, sub: &ArgMatches) -> Result<Vec<u8>, Failure> {
+    let Some(name) = sub.get_one::<String>("database") else {
+        let raw = run.call(&async |client| client.get_raw(BACKUPS_PATH).await)?;
+        return run.list(&raw, |found: Backups| table(found.backups));
+    };
+    let name: DatabaseName = parse(name, "DATABASE")?;
+    let raw = run.call(&async |client| {
+        let found = database(client, &name).await?;
+        client
+            .get_raw(&path(DATABASE_BACKUPS_PATH, &found.id)?)
+            .await
+    })?;
+    run.list(&raw, |found: DatabaseBackups| table(found.backups))
+}
+
+fn table(backups: Vec<BackupInfo>) -> Table {
+    let mut table = Table::new(&["ID", "DATABASE", "STARTED (UTC)", "STATUS", "SIZE", "ERROR"]);
+    for backup in backups {
+        table.row([
+            sanitize(&backup.id),
+            sanitize(&backup.name),
+            utc(backup.created_at_unix_ms),
+            sanitize(&backup.state),
+            backup.size_bytes.map_or_else(|| "-".to_owned(), bytes),
+            backup.error.as_deref().map(sanitize).unwrap_or_default(),
+        ]);
+    }
+    table
+}
+
+fn database_name(sub: &ArgMatches) -> Result<DatabaseName, Failure> {
+    parse(text(sub, "database"), "DATABASE")
+}
+
+/// What a change that answers nothing prints.
+fn done(options: &Options, said: String) -> Vec<u8> {
+    if options.json {
+        Vec::new()
+    } else {
+        said.into_bytes()
+    }
+}

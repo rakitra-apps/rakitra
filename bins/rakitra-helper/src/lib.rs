@@ -25,6 +25,7 @@ mod build_log;
 mod connections;
 mod container_openrc;
 mod containers;
+mod database_dumps;
 mod databases;
 mod docker;
 mod env_file;

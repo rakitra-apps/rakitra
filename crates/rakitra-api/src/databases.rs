@@ -189,7 +189,11 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
 }
 
 /// An operation that changes something, with the answers all of them share.
-fn change(id: &str, summary: &str, responses: utoipa::openapi::ResponsesBuilder) -> Operation {
+pub(super) fn change(
+    id: &str,
+    summary: &str,
+    responses: utoipa::openapi::ResponsesBuilder,
+) -> Operation {
     signed_in(operation(
         id,
         summary,

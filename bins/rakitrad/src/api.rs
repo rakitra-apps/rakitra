@@ -79,6 +79,7 @@ mod account;
 mod acme;
 mod app_config;
 mod audit;
+mod backups;
 mod databases;
 mod deployments;
 mod dns_providers;
@@ -122,28 +123,29 @@ use rakitra_api::{
     AGENT_JOIN_PATH, API_VERSION, APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_CONTAINER_PATH,
     APP_DEPLOYMENTS_PATH, APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH,
     APP_GIT_TOKEN_PATH, APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH,
-    APP_RELEASES_PATH, APP_STRICT_PATH, APP_USAGE_PATH, APPS_PATH, AUDIT_PATH, DATABASE_APP_PATH,
-    DATABASE_APPS_PATH, DATABASE_PATH, DATABASES_PATH, DEPLOYMENT_BUILD_LOG_PATH, DEPLOYMENT_PATH,
-    DNS_PROVIDER_PATH, DNS_PROVIDERS_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH,
-    ENVIRONMENT_DATABASES_PATH, ENVIRONMENT_GRANT_PATH, ENVIRONMENT_GRANTS_PATH, ENVIRONMENT_PATH,
-    ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, HOST_ACME_PATH,
-    HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH, Health, JSON,
-    MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH,
-    PANEL_PATH, PASSKEY_CHALLENGE_PATH, PASSKEY_REAUTH_PATH, PASSKEY_SIGN_IN_PATH, PASSWORD_PATH,
-    PROJECT_ENVIRONMENTS_PATH, PROJECT_GRANT_PATH, PROJECT_GRANTS_PATH, PROJECT_PATH,
-    PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVER_CONFIG_PATH, SERVER_CONFIGS_PATH,
-    SERVER_CONTAINER_ACTIONS_PATH, SERVER_CONTAINER_LOGS_PATH, SERVER_CONTAINER_PATH,
-    SERVER_CONTAINER_TERMINAL_PATH, SERVER_CONTAINER_USAGE_PATH, SERVER_CONTAINERS_PATH,
-    SERVER_IMAGE_BUILD_PATH, SERVER_IMAGE_PRUNE_PATH, SERVER_IMAGE_PULL_PATH,
-    SERVER_IMAGE_PUSH_PATH, SERVER_IMAGE_REMOVE_PATH, SERVER_IMAGE_TAG_PATH, SERVER_INVENTORY_PATH,
-    SERVER_MANAGEMENT_PATH, SERVER_NETWORK_CREATE_PATH, SERVER_NETWORK_PRUNE_PATH,
-    SERVER_NETWORK_REMOVE_PATH, SERVER_PATH, SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH,
-    SERVER_PODS_PATH, SERVER_REGISTRIES_PATH, SERVER_REGISTRY_PATH, SERVER_SECRET_PATH,
-    SERVER_SECRETS_PATH, SERVER_SERVICE_ACTIONS_PATH, SERVER_SERVICE_LOGS_PATH,
-    SERVER_SERVICES_PATH, SERVER_STACKS_PATH, SERVER_USAGE_PATH, SERVER_VOLUME_CREATE_PATH,
-    SERVER_VOLUME_PRUNE_PATH, SERVER_VOLUME_REMOVE_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
-    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
-    VERSION_PATH, VersionInfo,
+    APP_RELEASES_PATH, APP_STRICT_PATH, APP_USAGE_PATH, APPS_PATH, AUDIT_PATH, BACKUP_STORAGE_PATH,
+    BACKUPS_PATH, DATABASE_APP_PATH, DATABASE_APPS_PATH, DATABASE_BACKUP_SCHEDULE_PATH,
+    DATABASE_BACKUPS_PATH, DATABASE_PATH, DATABASES_PATH, DEPLOYMENT_BUILD_LOG_PATH,
+    DEPLOYMENT_PATH, DNS_PROVIDER_PATH, DNS_PROVIDERS_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH,
+    ENVIRONMENT_APPS_PATH, ENVIRONMENT_DATABASES_PATH, ENVIRONMENT_GRANT_PATH,
+    ENVIRONMENT_GRANTS_PATH, ENVIRONMENT_PATH, ErrorBody, ErrorCode, GITHUB_HOOK_PATH,
+    GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, HOST_ACME_PATH, HOST_FIREWALL_CONFIRM_PATH,
+    HOST_FIREWALL_PATH, HOST_HARDEN_PATH, Health, JSON, MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES,
+    PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PASSKEY_CHALLENGE_PATH,
+    PASSKEY_REAUTH_PATH, PASSKEY_SIGN_IN_PATH, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH,
+    PROJECT_GRANT_PATH, PROJECT_GRANTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH,
+    RECOVERY_CODES_PATH, SERVER_CONFIG_PATH, SERVER_CONFIGS_PATH, SERVER_CONTAINER_ACTIONS_PATH,
+    SERVER_CONTAINER_LOGS_PATH, SERVER_CONTAINER_PATH, SERVER_CONTAINER_TERMINAL_PATH,
+    SERVER_CONTAINER_USAGE_PATH, SERVER_CONTAINERS_PATH, SERVER_IMAGE_BUILD_PATH,
+    SERVER_IMAGE_PRUNE_PATH, SERVER_IMAGE_PULL_PATH, SERVER_IMAGE_PUSH_PATH,
+    SERVER_IMAGE_REMOVE_PATH, SERVER_IMAGE_TAG_PATH, SERVER_INVENTORY_PATH, SERVER_MANAGEMENT_PATH,
+    SERVER_NETWORK_CREATE_PATH, SERVER_NETWORK_PRUNE_PATH, SERVER_NETWORK_REMOVE_PATH, SERVER_PATH,
+    SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH, SERVER_PODS_PATH, SERVER_REGISTRIES_PATH,
+    SERVER_REGISTRY_PATH, SERVER_SECRET_PATH, SERVER_SECRETS_PATH, SERVER_SERVICE_ACTIONS_PATH,
+    SERVER_SERVICE_LOGS_PATH, SERVER_SERVICES_PATH, SERVER_STACKS_PATH, SERVER_USAGE_PATH,
+    SERVER_VOLUME_CREATE_PATH, SERVER_VOLUME_PRUNE_PATH, SERVER_VOLUME_REMOVE_PATH, SERVERS_PATH,
+    SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH,
+    USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -216,6 +218,8 @@ pub(crate) struct App {
     helper: HelperClient,
     /// The server side of the managed databases.
     databases: crate::databases::DatabaseHost,
+    /// Where backups are put together.
+    backups: crate::backups::Spool,
     /// Told when a domain is added or removed, so the proxy follows.
     routes: RoutesChanged,
     /// Whether certificates are ordered, which a domain without one shows.
@@ -242,6 +246,7 @@ impl App {
             log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
             helper: HelperClient::default(),
             databases: crate::databases::DatabaseHost::default(),
+            backups: crate::backups::Spool::default(),
             routes: RoutesChanged::default(),
             acme: AcmeControl::default(),
             renewals: Arc::default(),
@@ -271,6 +276,22 @@ impl App {
     /// The same state, talking to the deploy engine through `deploys`.
     pub(crate) fn with_deploys(self, deploys: crate::deploy::Deploys) -> Self {
         Self { deploys, ..self }
+    }
+
+    /// The same state, putting backups together in `spool`.
+    pub(crate) fn with_backups(self, backups: crate::backups::Spool) -> Self {
+        Self { backups, ..self }
+    }
+
+    /// What backups work with.
+    pub(crate) fn backups(&self) -> crate::backups::Backups {
+        crate::backups::Backups {
+            database: self.database.clone(),
+            keyring: Arc::clone(&self.keyring),
+            helper: self.helper.clone(),
+            databases: self.databases.clone(),
+            spool: self.backups.clone(),
+        }
     }
 
     /// The same state, making databases as `databases` says.
@@ -351,6 +372,7 @@ fn routes() -> Router<App> {
         .merge(app_routes())
         .merge(host_routes())
         .merge(database_routes())
+        .merge(backup_routes())
         .fallback(page_or_not_found)
         .method_not_allowed_fallback(method_not_allowed)
 }
@@ -363,6 +385,26 @@ fn database_routes() -> Router<App> {
         .route(DATABASE_PATH, get(databases::get).delete(databases::delete))
         .route(DATABASE_APPS_PATH, post(databases::attach))
         .route(DATABASE_APP_PATH, delete(databases::detach))
+}
+
+/// Where backups go, the backups and their schedules.
+fn backup_routes() -> Router<App> {
+    Router::new()
+        .route(
+            BACKUP_STORAGE_PATH,
+            get(backups::storage)
+                .put(backups::set_storage)
+                .delete(backups::remove_storage),
+        )
+        .route(BACKUPS_PATH, get(backups::all))
+        .route(
+            DATABASE_BACKUPS_PATH,
+            get(backups::list).post(backups::start),
+        )
+        .route(
+            DATABASE_BACKUP_SCHEDULE_PATH,
+            put(backups::set_schedule).delete(backups::remove_schedule),
+        )
 }
 
 /// Health, sessions, the signed-in account and user management.

@@ -272,6 +272,15 @@ A rootless Podman app pulls its images as its own user, so its rules apply to th
 - Databases listen on `127.0.0.1` only. A container database runs rootless, as its own Linux user, with all capabilities dropped except those its image needs to hand the data to its own user.
 - **Limits of the protection:** every process on the server can connect to the port; the password is what stands in the way. A strict app reaches it only when attached. Data in the database's directory is not encrypted at rest.
 
+## Backups
+
+[ADR 0063](adr/0063-backups.md).
+
+- A backup is encrypted on the server, before upload, with a key derived from the master key and a random salt per file. The storage sees only its size, its name (the database's name and an id) and when it was made. A file that was cut, reordered or changed does not open.
+- Only an owner sets the storage. The secret key is sealed and returned through no API. Requests go over verified HTTPS only; redirects are refused.
+- The helper writes a dump into a root owned directory that `rakitrad` can only read. It is removed once it is encrypted. The encrypted copy waits for its upload in `rakitrad`'s data directory.
+- **Limits of the protection:** code execution inside `rakitrad` can delete what the access key can delete, backups included. Give the key access to one bucket only, and keep object versioning or object lock on in the storage if a compromised server must not be able to remove them.
+
 ## Supply chain
 
 - Releases are signed and have SHA-256 checksums. The `release.yml` workflow builds static musl binaries from a tag on `main`, writes `SHA256SUMS`, then signs it with keyless cosign: the certificate names the workflow and tag that made it, so there is no private key to protect. To verify release `vX.Y.Z` (cosign 2.4 or newer):

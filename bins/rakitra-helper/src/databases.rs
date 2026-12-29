@@ -27,7 +27,7 @@ use crate::unit::{APP_LOG_FIELD, ENV_DIR, exec_word, reload, systemctl};
 use crate::{app_dirs, users};
 
 /// The user and the database a container database is made with.
-const INNER_NAME: &str = "rakitra";
+pub(crate) const INNER_NAME: &str = "rakitra";
 
 /// The volume in the database's own storage that holds its data.
 const VOLUME: &str = "rakitra-data";
@@ -134,7 +134,7 @@ fn command_args(engine: DatabaseEngine, memory: u64) -> Vec<String> {
 }
 
 /// The name Podman knows the container by.
-fn container_name(name: &DatabaseName) -> String {
+pub(crate) fn container_name(name: &DatabaseName) -> String {
     format!("rakitra-db-{name}")
 }
 
@@ -143,7 +143,7 @@ pub(crate) fn unit_of(identity: &AppName) -> String {
     format!("rakitra-{identity}.service")
 }
 
-fn identity(name: &DatabaseName) -> Result<AppName, Failure> {
+pub(crate) fn identity(name: &DatabaseName) -> Result<AppName, Failure> {
     name.identity().map_err(|error| {
         Failure::new(
             HelperFailure::CommandFailed,
@@ -153,7 +153,7 @@ fn identity(name: &DatabaseName) -> Result<AppName, Failure> {
 }
 
 /// Refuses outside systemd: databases have no `OpenRC` scripts.
-fn require_systemd<R>(system: &System<R>) -> Result<(), Failure> {
+pub(crate) fn require_systemd<R>(system: &System<R>) -> Result<(), Failure> {
     match system.init {
         Init::Systemd => Ok(()),
         Init::OpenRc => Err(Failure::new(
@@ -360,7 +360,7 @@ pub(crate) async fn remove_unit<R: Runner>(
 }
 
 /// Refuses when the server has no `PostgreSQL` client.
-fn require_postgres<R>(system: &System<R>) -> Result<(), Failure> {
+pub(crate) fn require_postgres<R>(system: &System<R>) -> Result<(), Failure> {
     if system.paths.psql.is_file() {
         Ok(())
     } else {
@@ -412,7 +412,7 @@ fn password_of(text: &str) -> Option<Zeroizing<String>> {
 }
 
 /// The role and database of a native database.
-fn native_name(name: &DatabaseName) -> String {
+pub(crate) fn native_name(name: &DatabaseName) -> String {
     format!("{INNER_NAME}_{name}")
 }
 

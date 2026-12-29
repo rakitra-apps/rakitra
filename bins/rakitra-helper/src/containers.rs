@@ -802,6 +802,21 @@ pub(crate) fn transient(
     memory: u64,
     limit: Duration,
 ) -> SystemCommand {
+    transient_to(user, places, version, unit, args, memory, limit, None)
+}
+
+/// [`transient`] whose output goes to the file `stdout`, opened by systemd
+/// before it drops to `user`, when there is one.
+pub(crate) fn transient_to(
+    user: &str,
+    places: &Places,
+    version: u32,
+    unit: &str,
+    args: &[&str],
+    memory: u64,
+    limit: Duration,
+    stdout: Option<&std::path::Path>,
+) -> SystemCommand {
     let mut words: Vec<String> = [
         "--quiet",
         "--wait",
@@ -831,6 +846,11 @@ pub(crate) fn transient(
             .map(|pair| format!("Environment={pair}")),
     );
     properties.extend(places.sandbox(version));
+    if let Some(path) = stdout {
+        // The output goes to the file, not back to the helper.
+        words.retain(|word| word != "--pipe");
+        properties.push(format!("StandardOutput=file:{}", path.display()));
+    }
     words.extend(
         properties
             .into_iter()

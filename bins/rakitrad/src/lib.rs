@@ -36,6 +36,7 @@ mod agent;
 mod agent_endpoint;
 mod api;
 pub mod app_config;
+mod backups;
 mod challenge_relay;
 mod databases;
 mod deploy;
@@ -694,11 +695,14 @@ async fn serve(
             link_stopped,
         ))
     });
+    let spool = backups::Spool::installed(&config.data_dir)?;
     let app = api::App::new(database, keys.keyring, Arc::new(now_unix_ms))
         .with_deploys(deploys)
         .with_databases(databases::DatabaseHost::installed(config.data_dir.clone()))
         .with_routes(routes)
-        .with_acme(control);
+        .with_acme(control)
+        .with_backups(spool);
+    let backing_up = tokio::spawn(app.backups().keep(Arc::new(now_unix_ms)));
     let restoring = tokio::spawn(api::keep_containers(app.clone()));
     serve_sockets(app, &bound, panel.as_ref(), shutdown).await;
     // A purge or a rotation batch already handed to the writer still
@@ -708,6 +712,8 @@ async fn serve(
     retaining.abort();
     reverting.abort();
     restoring.abort();
+    // A backup cut short here is failed by the next start.
+    backing_up.abort();
     // A deployment cut short here is failed and cleaned up by the next
     // start's recovery.
     deploying.abort();
@@ -797,6 +803,8 @@ async fn reseal(database: Database, keyring: Arc<Keyring>) {
     keys::report_rekey(&items, keyring.active(), keys::SERVER_ITEMS);
     let databases = database.rekey_databases(&keyring).await;
     keys::report_rekey(&databases, keyring.active(), keys::DATABASE_PASSWORDS);
+    let storage = database.rekey_backup_target(&keyring).await;
+    keys::report_rekey(&storage, keyring.active(), keys::BACKUP_STORAGE);
     // Only when all went through; otherwise their warnings stand.
     if keys::rotated_fully(&[
         &env,
@@ -807,6 +815,7 @@ async fn reseal(database: Database, keyring: Arc<Keyring>) {
         &dns,
         &items,
         &databases,
+        &storage,
     ]) {
         info!(key = %keyring.active(), "rotation at start is done");
     }

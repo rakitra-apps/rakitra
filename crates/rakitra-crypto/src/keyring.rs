@@ -57,6 +57,14 @@ pub(crate) const SERVER_ITEM_CONTEXT: &[u8] = b"rakitra server-item v1";
 /// also the start of their associated data (ADR 0062).
 pub(crate) const DATABASE_CONTEXT: &[u8] = b"rakitra database v1";
 
+/// HKDF `info` of the key the key of each backup file is derived from
+/// (ADR 0063).
+pub(crate) const BACKUP_CONTEXT: &[u8] = b"rakitra backup v1";
+
+/// HKDF `info` of the key that seals the secret key of the backup storage,
+/// also the start of its associated data (ADR 0063).
+pub(crate) const BACKUP_TARGET_CONTEXT: &[u8] = b"rakitra backup-target v1";
+
 /// What a derived key seals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -80,6 +88,10 @@ pub(crate) enum Purpose {
     ServerItem,
     /// Passwords of managed databases.
     Database,
+    /// The key backup files get their keys from.
+    Backup,
+    /// The secret key of the backup storage.
+    BackupTarget,
 }
 
 impl Purpose {
@@ -96,6 +108,8 @@ impl Purpose {
             Self::DnsProvider => DNS_PROVIDER_CONTEXT,
             Self::ServerItem => SERVER_ITEM_CONTEXT,
             Self::Database => DATABASE_CONTEXT,
+            Self::Backup => BACKUP_CONTEXT,
+            Self::BackupTarget => BACKUP_TARGET_CONTEXT,
         }
     }
 }
@@ -113,12 +127,19 @@ struct Ciphers {
     dns_provider: Box<XChaCha20Poly1305>,
     server_item: Box<XChaCha20Poly1305>,
     database: Box<XChaCha20Poly1305>,
+    backup_target: Box<XChaCha20Poly1305>,
+    /// Not a cipher: the key of each backup file is derived from it.
+    backup: Box<Zeroizing<[u8; MASTER_KEY_LEN]>>,
 }
 
 impl Ciphers {
     /// Derives every purpose's cipher from `key`.
     fn of(key: &MasterKey) -> Result<Self, CryptoError> {
+        let mut backup = Box::new(Zeroizing::new([0_u8; MASTER_KEY_LEN]));
+        key.derive_key(Purpose::Backup, &mut backup)?;
         Ok(Self {
+            backup,
+            backup_target: key.cipher(Purpose::BackupTarget)?,
             env: key.cipher(Purpose::Env)?,
             totp: key.cipher(Purpose::Totp)?,
             git_token: key.cipher(Purpose::GitToken)?,
@@ -145,6 +166,8 @@ impl Ciphers {
             Purpose::DnsProvider => &self.dns_provider,
             Purpose::ServerItem => &self.server_item,
             Purpose::Database => &self.database,
+            // `Backup` derives keys and never encrypts.
+            Purpose::Backup | Purpose::BackupTarget => &self.backup_target,
         }
     }
 }
@@ -344,6 +367,16 @@ impl Keyring {
     /// The active key and its cipher for `purpose`.
     pub(crate) fn active_cipher(&self, purpose: Purpose) -> (KeyId, &XChaCha20Poly1305) {
         (self.active.0, self.active.1.get(purpose))
+    }
+
+    /// The key of `id` that the keys of backup files are derived from.
+    pub(crate) fn backup_key(&self, id: KeyId) -> Result<&[u8; MASTER_KEY_LEN], CryptoError> {
+        let ciphers = if id == self.active.0 {
+            &self.active.1
+        } else {
+            self.older.get(&id).ok_or(CryptoError::UnknownKey { id })?
+        };
+        Ok(&ciphers.backup)
     }
 
     /// The cipher for `purpose` of key `id`.

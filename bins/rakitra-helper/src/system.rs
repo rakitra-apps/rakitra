@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use rakitra_core::{AppName, LEVEL_FILE};
 use rakitra_ipc::PROTOCOL_VERSION;
-use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
+use rakitra_ipc::helper::{DATABASE_DUMPS_DIR, HelperFailure, HelperRequest, HelperResponse};
 use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
@@ -22,8 +22,8 @@ use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
 use crate::runner::{DOCKER, PODMAN, PSQL, RunError, Runner};
 use crate::{
-    build, build_log, containers, databases, env_file, fetch, git_auth, image_build, inventory,
-    logs, manage, openrc, site, subids, unit, usage, users,
+    build, build_log, containers, database_dumps, databases, env_file, fetch, git_auth,
+    image_build, inventory, logs, manage, openrc, site, subids, unit, usage, users,
 };
 
 /// Where the helper reads and writes.
@@ -79,6 +79,8 @@ pub(crate) struct Paths {
     /// Where the files of static sites are published for the proxy,
     /// `/srv/rakitra/sites`.
     pub(crate) sites: PathBuf,
+    /// Where dumps of databases are written for `rakitrad`.
+    pub(crate) dumps: PathBuf,
     /// The group database, `/etc/group`, which names the proxy's group.
     pub(crate) group: PathBuf,
     /// The files of the host hardening (ADR 0024).
@@ -123,6 +125,7 @@ impl Paths {
             build_cache: Path::new("/var/cache").join(build::CACHE_DIR),
             git_auth: PathBuf::from(git_auth::DIR),
             sites: PathBuf::from(site::SITES_DIR),
+            dumps: PathBuf::from(DATABASE_DUMPS_DIR),
             group: PathBuf::from("/etc/group"),
             host: HostPaths::system(),
             connections: PathBuf::from("/etc/rakitra"),
@@ -236,6 +239,8 @@ impl<R: Runner> System<R> {
             | HelperRequest::RemoveDatabaseUnit { .. }
             | HelperRequest::CreateNativeDatabase { .. }
             | HelperRequest::DropNativeDatabase { .. }
+            | HelperRequest::DumpDatabase { .. }
+            | HelperRequest::RemoveDatabaseDump { .. }
             | HelperRequest::WriteUnit { .. }
             | HelperRequest::RemoveUnit { .. }
             | HelperRequest::Service { .. }
@@ -316,6 +321,14 @@ impl<R: Runner> System<R> {
             }
             HelperRequest::DropNativeDatabase { name } => {
                 done(databases::drop_native(self, name).await)
+            }
+            HelperRequest::DumpDatabase {
+                name,
+                engine,
+                runtime,
+            } => done(database_dumps::dump(self, name, *engine, *runtime).await),
+            HelperRequest::RemoveDatabaseDump { name } => {
+                done(database_dumps::remove(self, name).await)
             }
             HelperRequest::WriteContainerUnit { spec } => {
                 done(containers::write_unit(self, spec).await)
@@ -809,6 +822,7 @@ pub(crate) mod tests {
                 build_cache: root.join("build-cache"),
                 git_auth: root.join("run-helper/git"),
                 sites: root.join("sites"),
+                dumps: root.join("dumps"),
                 group: root.join("group"),
                 connections: root.join("etc-rakitra"),
                 podman: root.join("podman"),
@@ -964,6 +978,7 @@ pub(crate) mod tests {
                 build_cache: PathBuf::from("/var/cache/rakitra-build"),
                 git_auth: PathBuf::from("/run/rakitra-helper/git"),
                 sites: PathBuf::from("/srv/rakitra/sites"),
+                dumps: PathBuf::from("/srv/rakitra/dumps"),
                 group: PathBuf::from("/etc/group"),
                 items: PathBuf::from("/run/rakitra/items"),
                 podman: PathBuf::from("/usr/bin/podman"),

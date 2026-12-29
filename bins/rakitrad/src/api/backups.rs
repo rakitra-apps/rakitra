@@ -1,0 +1,283 @@
+//! Backups (ADR 0063). The storage is the owner's. Reading a database's
+//! backups takes a viewer of its environment, making one a developer, and
+//! the schedule, which removes old backups, an admin.
+
+use axum::Extension;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use rakitra_api::{
+    BackupInfo, BackupScheduleInfo, BackupStorage, BackupStorageInfo, Backups, DatabaseBackups,
+    ErrorCode, SetBackupStorageRequest,
+};
+use rakitra_core::{DatabaseId, S3Endpoint};
+use rakitra_db::{Backup, BackupSchedule, BackupSubject, BackupTarget, DbError};
+use secrecy::SecretString;
+use tracing::error;
+
+use super::{App, answer, failure};
+use crate::access::{Peer, Resource, ops};
+
+/// The longest secret key of a storage, in bytes.
+const MAX_SECRET_LEN: usize = 256;
+
+/// The database a `/v1/databases/{id}/…` path names, or, returned from the
+/// handler, the answer for one that is not there.
+macro_rules! found {
+    ($app:expr, $uri:expr) => {{
+        let id: DatabaseId = id!($uri);
+        match $app.database.managed_database(id).await {
+            Ok(Some(found)) => found,
+            Ok(None) => return failure(ErrorCode::NotFound),
+            Err(cause) => return refused(&cause),
+        }
+    }};
+}
+
+/// `GET /v1/backup-storage`.
+pub(super) async fn storage(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let _permit = permit!(caller, app, ops::Read);
+    match app.database.backup_target().await {
+        Ok(target) => answer(
+            StatusCode::OK,
+            &BackupStorage {
+                storage: target.map(|target| BackupStorageInfo {
+                    endpoint: target.endpoint.to_string(),
+                    region: target.region.as_str().to_owned(),
+                    bucket: target.bucket.as_str().to_owned(),
+                    prefix: target.prefix.as_str().to_owned(),
+                    access_key_id: target.access_key.as_str().to_owned(),
+                }),
+            },
+        ),
+        Err(cause) => refused(&cause),
+    }
+}
+
+/// `PUT /v1/backup-storage`.
+pub(super) async fn set_storage(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::ManageServers);
+    let new = body!(request, SetBackupStorageRequest);
+    let secret = SecretString::from(new.secret_access_key.expose());
+    let (Ok(endpoint), Ok(region), Ok(bucket), Ok(prefix), Ok(access_key)) = (
+        new.endpoint.parse::<S3Endpoint>(),
+        new.region.parse(),
+        new.bucket.parse(),
+        new.prefix.parse(),
+        new.access_key_id.parse(),
+    ) else {
+        return failure(ErrorCode::BadRequest);
+    };
+    if !(1..=MAX_SECRET_LEN).contains(&secrecy::ExposeSecret::expose_secret(&secret).len()) {
+        return failure(ErrorCode::BadRequest);
+    }
+    let target = BackupTarget {
+        endpoint,
+        region,
+        bucket,
+        prefix,
+        access_key,
+    };
+    match app
+        .database
+        .set_backup_target(permit.actor(), &app.keyring, &target, &secret)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(cause) => refused(&cause),
+    }
+}
+
+/// `DELETE /v1/backup-storage`.
+pub(super) async fn remove_storage(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::ManageServers);
+    match app.database.remove_backup_target(permit.actor()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(cause) => refused(&cause),
+    }
+}
+
+/// `GET /v1/backups`.
+pub(super) async fn all(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let _permit = permit!(caller, app, ops::Read);
+    match app.database.backup_records().await {
+        Ok(records) => answer(
+            StatusCode::OK,
+            &Backups {
+                backups: records.into_iter().map(info).collect(),
+            },
+        ),
+        Err(cause) => refused(&cause),
+    }
+}
+
+/// `GET /v1/databases/{id}/backups`.
+pub(super) async fn list(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let record = found!(app, &uri);
+    let on = Resource::Environment(record.environment_id);
+    let _permit = permit_on!(caller, app, ops::Read, on);
+    let subject = BackupSubject::Database(record.id);
+    let found = async {
+        Ok::<_, DbError>((
+            app.database.backup_schedule(subject).await?,
+            app.database.backups_of(subject).await?,
+        ))
+    };
+    match found.await {
+        Ok((schedule, records)) => answer(
+            StatusCode::OK,
+            &DatabaseBackups {
+                schedule: schedule.map(|schedule| BackupScheduleInfo {
+                    interval_hours: schedule.interval_hours,
+                    keep: schedule.keep,
+                }),
+                backups: records.into_iter().map(info).collect(),
+            },
+        ),
+        Err(cause) => refused(&cause),
+    }
+}
+
+/// `POST /v1/databases/{id}/backups`.
+pub(super) async fn start(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let record = found!(app, &uri);
+    let on = Resource::Environment(record.environment_id);
+    let permit = permit_on!(caller, app, ops::Change, on);
+    if !app.backups.can_back_up() || !app.databases.can_provision() {
+        return failure(ErrorCode::Unavailable);
+    }
+    match app.database.backup_target().await {
+        Ok(Some(_)) if record.ready => {}
+        Ok(_) => return failure(ErrorCode::Conflict),
+        Err(cause) => return refused(&cause),
+    }
+    let started = app
+        .database
+        .start_backup(permit.actor(), BackupSubject::Database(record.id))
+        .await;
+    match started {
+        Ok(backup) => {
+            let backups = app.backups();
+            let carried = backup.clone();
+            tokio::spawn(async move { backups.carry_out(carried).await });
+            answer(StatusCode::ACCEPTED, &info(backup))
+        }
+        Err(cause) => refused(&cause),
+    }
+}
+
+/// `PUT /v1/databases/{id}/backup-schedule`.
+pub(super) async fn set_schedule(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let record = found!(app, request.uri());
+    let on = Resource::Environment(record.environment_id);
+    let permit = permit_on!(caller, app, ops::Administer, on);
+    let new = body!(request, BackupScheduleInfo);
+    let schedule = BackupSchedule {
+        interval_hours: new.interval_hours,
+        keep: new.keep,
+    };
+    schedule_as(&app, permit.actor(), record.id, Some(schedule)).await
+}
+
+/// `DELETE /v1/databases/{id}/backup-schedule`.
+pub(super) async fn remove_schedule(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let record = found!(app, &uri);
+    let on = Resource::Environment(record.environment_id);
+    let permit = permit_on!(caller, app, ops::Administer, on);
+    schedule_as(&app, permit.actor(), record.id, None).await
+}
+
+async fn schedule_as(
+    app: &App,
+    actor: &rakitra_db::Actor,
+    id: DatabaseId,
+    schedule: Option<BackupSchedule>,
+) -> Response {
+    let subject = BackupSubject::Database(id);
+    match app
+        .database
+        .set_backup_schedule(actor, subject, schedule)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(cause) => refused(&cause),
+    }
+}
+
+/// `record` as the API shows it: without its name in storage.
+fn info(record: Backup) -> BackupInfo {
+    BackupInfo {
+        id: record.id.to_string(),
+        database_id: record.database_id.map(|id| id.to_string()),
+        name: record.name,
+        engine: record.engine.map(|engine| engine.as_str().to_owned()),
+        state: record.state.as_str().to_owned(),
+        size_bytes: record.size_bytes,
+        error: record.error,
+        created_at_unix_ms: record.created_at_unix_ms,
+        finished_at_unix_ms: record.finished_at_unix_ms,
+    }
+}
+
+/// The answer to what the database refused.
+fn refused(cause: &DbError) -> Response {
+    failure(match cause {
+        DbError::NotFound { .. } => ErrorCode::NotFound,
+        DbError::Invalid { .. } => ErrorCode::BadRequest,
+        DbError::InUse { .. } => ErrorCode::InUse,
+        DbError::SudoEnded => ErrorCode::ReauthRequired,
+        cause => {
+            error!(error = %cause, "a backup operation failed");
+            ErrorCode::Internal
+        }
+    })
+}

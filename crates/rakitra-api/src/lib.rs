@@ -22,6 +22,7 @@
 
 mod app_config;
 mod audit;
+mod backups;
 mod connections;
 mod databases;
 mod deployments;
@@ -62,6 +63,11 @@ pub use app_config::{
     GitSourceRequest, GitTokenRequest, GitWebhookSecret, NewDomainRequest,
 };
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
+pub use backups::{
+    BACKUP_STORAGE_PATH, BACKUPS_PATH, BackupInfo, BackupScheduleInfo, BackupStorage,
+    BackupStorageInfo, Backups, DATABASE_BACKUP_SCHEDULE_PATH, DATABASE_BACKUPS_PATH,
+    DatabaseBackups, SetBackupStorageRequest,
+};
 pub use connections::{
     APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_STRICT_PATH, AppNetworkInfo, ConnectionInfo,
     NewConnectionRequest, StrictRequest,
@@ -1072,6 +1078,13 @@ impl ErrorCode {
 /// The schemas of every type above.
 #[derive(utoipa::OpenApi)]
 #[openapi(components(schemas(
+    BackupInfo,
+    BackupScheduleInfo,
+    BackupStorage,
+    BackupStorageInfo,
+    Backups,
+    DatabaseBackups,
+    SetBackupStorageRequest,
     AttachDatabaseRequest,
     AttachedApp,
     DatabaseInfo,
@@ -1275,7 +1288,7 @@ fn paths() -> utoipa::openapi::Paths {
         apps,
     ))));
     let hosts = servers::add_paths(host::add_paths(panel));
-    let hosts = databases::add_paths(hosts);
+    let hosts = backups::add_paths(databases::add_paths(hosts));
     usage::add_paths(server_management::add_paths(dns::add_paths(hosts))).build()
 }
 

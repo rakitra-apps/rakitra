@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 use crate::network::Network;
 use rakitra_core::{
     AppName, AppPort, Capability, CommandArg, ContainerEngine, ContainerPort, CpuQuota,
-    DatabaseEngine, DatabaseName, DatabasePort, DeploymentId, EnvVarName, GitBranch, GitUrl,
-    ImageDigest, ImageRef, LogCursor, LogLines, ManagementLevel, MemorySize, PinnedImage,
-    ReleaseId, ReleasePath, RequestId, ServiceName, Services,
+    DatabaseEngine, DatabaseName, DatabasePort, DatabaseRuntime, DeploymentId, EnvVarName,
+    GitBranch, GitUrl, ImageDigest, ImageRef, LogCursor, LogLines, ManagementLevel, MemorySize,
+    PinnedImage, ReleaseId, ReleasePath, RequestId, ServiceName, Services,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +56,25 @@ pub const BUILD_ANSWER_TIMEOUT: Duration = Duration::from_secs(
 /// the fetch's own limit, plus the time of an ordinary request.
 pub const FETCH_ANSWER_TIMEOUT: Duration =
     Duration::from_secs(FETCH_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
+
+/// Where the helper writes the dumps of databases for `rakitrad` to read
+/// (ADR 0063). Root's, with `rakitrad`'s group.
+pub const DATABASE_DUMPS_DIR: &str = "/srv/rakitra/dumps";
+
+/// The file in [`DATABASE_DUMPS_DIR`] the dump of `name` is written to.
+#[must_use]
+pub fn database_dump_file(name: &DatabaseName) -> String {
+    format!("{name}.dump")
+}
+
+/// How long one dump of a database may take.
+pub const DUMP_TIME_LIMIT: Duration = Duration::from_secs(1800);
+
+/// How long `rakitrad` waits for the answer to
+/// [`HelperRequest::DumpDatabase`]: the dump's own limit, plus the time of an
+/// ordinary request.
+pub const DUMP_ANSWER_TIMEOUT: Duration =
+    Duration::from_secs(DUMP_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
 
 /// The limits of the helper link.
 ///
@@ -129,6 +148,19 @@ pub fn site_answer_limits() -> Limits {
 #[must_use]
 pub fn fetch_answer_limits() -> Limits {
     match Limits::new(HELPER_MAX_FRAME_LEN, FETCH_ANSWER_TIMEOUT) {
+        Ok(limits) => limits,
+        Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
+    }
+}
+
+/// [`helper_answer_limits`], with [`DUMP_ANSWER_TIMEOUT`].
+///
+/// # Panics
+///
+/// Never: the constants above are valid limits, which a test checks.
+#[must_use]
+pub fn dump_answer_limits() -> Limits {
+    match Limits::new(HELPER_MAX_FRAME_LEN, DUMP_ANSWER_TIMEOUT) {
         Ok(limits) => limits,
         Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
     }
@@ -732,6 +764,22 @@ pub enum HelperRequest {
         /// The database.
         name: DatabaseName,
     },
+    /// Writes the dump of a database to
+    /// [`database_dump_file`] in [`DATABASE_DUMPS_DIR`], with the engine's
+    /// own tool (ADR 0063). A container database must be running.
+    DumpDatabase {
+        /// The database.
+        name: DatabaseName,
+        /// What it runs.
+        engine: DatabaseEngine,
+        /// Where it runs.
+        runtime: DatabaseRuntime,
+    },
+    /// Removes the dump of [`Self::DumpDatabase`], if it is there.
+    RemoveDatabaseDump {
+        /// The database.
+        name: DatabaseName,
+    },
 }
 
 impl HelperRequest {
@@ -743,6 +791,7 @@ impl HelperRequest {
                 build_answer_limits()
             }
             Self::FetchGit { .. } => fetch_answer_limits(),
+            Self::DumpDatabase { .. } => dump_answer_limits(),
             Self::PublishSite { .. } => site_answer_limits(),
             Self::PullImage { .. }
             | Self::RemoveImages { .. }
@@ -803,6 +852,7 @@ impl HelperRequest {
             | Self::RemoveDatabaseUnit { .. }
             | Self::CreateNativeDatabase { .. }
             | Self::DropNativeDatabase { .. }
+            | Self::RemoveDatabaseDump { .. }
             | Self::ApplyConnections { .. } => helper_answer_limits(),
         }
     }

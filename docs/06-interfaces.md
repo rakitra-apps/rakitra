@@ -175,6 +175,19 @@ Planned, not available yet: `rakitra db create` (managed databases) and SSO. A p
 
 The API is under `/v1/databases` and `/v1/environments/{id}/databases` ([OpenAPI](api/openapi.json)). Databases run on the main server with systemd only.
 
+### Backups
+
+[ADR 0063](adr/0063-backups.md).
+
+- `rakitra backup storage set --endpoint <url> --region <region> --bucket <bucket> --access-key-id <id> [--prefix <text>]` sets the one S3 compatible storage of the installation. The secret key is asked without echo, or read from stdin. The bucket must exist. `backup storage show` and `backup storage remove` show and forget it. Only an owner can, with a recent sign-in to change it.
+- `rakitra backup run <database>` backs a database up now, in the background.
+- `rakitra backup schedule <database> --every <hours> --keep <count>` backs it up on a schedule. After each stored backup, the ones beyond the newest `<count>` are deleted from storage. `backup unschedule <database>` stops.
+- `rakitra backup list <database>` lists the backups of a database. Without a name, an owner sees every backup, those of deleted databases too.
+- Listing needs the `viewer` role, `run` needs `developer`, the schedule needs `admin`.
+- Backups are made one at a time. One cut short by a restart of `rakitrad` is `failed`.
+
+The API is under `/v1/backup-storage`, `/v1/backups` and `/v1/databases/{id}/backups`.
+
 ### Server management
 
 [ADR 0048](adr/0048-server-management-security.md), [ADR 0050](adr/0050-server-management-operations.md)

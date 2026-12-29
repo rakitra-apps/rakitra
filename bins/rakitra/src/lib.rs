@@ -23,6 +23,7 @@
 mod account;
 mod acme;
 mod app_config;
+mod backups;
 mod bridge;
 mod call;
 pub mod config;
@@ -338,6 +339,7 @@ where
         Some(("tui", _)) => tui::tui(context, &options, &mut io),
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
         Some(("db", sub)) => databases::db(context, &options, sub, &mut io),
+        Some(("backup", sub)) => backups::backup(context, &options, sub, &mut io),
         Some(("member", sub)) => members::member(context, &options, sub, &mut io),
         Some(("token", sub)) => tokens::token(context, &options, sub, &mut io),
         Some(("passkey", sub)) => passkeys::passkey(context, &options, sub, &mut io),
@@ -410,6 +412,7 @@ fn command() -> Command {
         .subcommand(users::command())
         .subcommand(members::command())
         .subcommand(databases::command())
+        .subcommand(backups::command())
         .subcommand(tokens::command())
         .subcommand(passkeys::command())
         .subcommand(account::session_command())

@@ -3706,6 +3706,262 @@
         ]
       }
     },
+    "/v1/backup-storage": {
+      "get": {
+        "summary": "The storage backups go to",
+        "operationId": "backup_storage",
+        "responses": {
+          "200": {
+            "description": "The storage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupStorage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "put": {
+        "summary": "Sets the storage backups go to",
+        "operationId": "set_backup_storage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetBackupStorageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Set"
+          },
+          "400": {
+            "description": "bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Forgets the storage; what is in it stays",
+        "operationId": "remove_backup_storage",
+        "responses": {
+          "204": {
+            "description": "Forgotten"
+          },
+          "400": {
+            "description": "bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/backups": {
+      "get": {
+        "summary": "Every backup, those of deleted databases included",
+        "operationId": "backups",
+        "responses": {
+          "200": {
+            "description": "The backups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Backups"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/databases": {
       "get": {
         "summary": "The databases of the environments the caller may see, by name",
@@ -4095,6 +4351,346 @@
           },
           "404": {
             "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/databases/{id}/backup-schedule": {
+      "put": {
+        "summary": "Backs a database up on a schedule",
+        "operationId": "set_backup_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The database's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupScheduleInfo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Set"
+          },
+          "400": {
+            "description": "bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Stops the scheduled backups of a database",
+        "operationId": "remove_backup_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The database's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Stopped"
+          },
+          "400": {
+            "description": "bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/databases/{id}/backups": {
+      "get": {
+        "summary": "The backups of a database and its schedule",
+        "operationId": "database_backups",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The database's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The backups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseBackups"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Makes a backup now; it runs in the background",
+        "operationId": "back_up_database",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The database's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The backup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad_request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing there, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "in_use: one is running, or conflict: not ready or no storage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable: this server makes no backups",
             "content": {
               "application/json": {
                 "schema": {
@@ -13459,6 +14055,162 @@
           }
         }
       },
+      "BackupInfo": {
+        "type": "object",
+        "description": "A backup.",
+        "required": [
+          "id",
+          "name",
+          "state",
+          "created_at_unix_ms"
+        ],
+        "properties": {
+          "created_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it started, in Unix milliseconds."
+          },
+          "database_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The database it is of; absent for Rakitra's own."
+          },
+          "engine": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The database's engine; absent for Rakitra's own."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed."
+          },
+          "finished_at_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it ended, in Unix milliseconds."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "name": {
+            "type": "string",
+            "description": "The database's name when it was made."
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The size in storage, once stored.",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "`running`, `stored` or `failed`."
+          }
+        }
+      },
+      "BackupScheduleInfo": {
+        "type": "object",
+        "description": "How often a database is backed up and how many backups stay.",
+        "required": [
+          "interval_hours",
+          "keep"
+        ],
+        "properties": {
+          "interval_hours": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The hours from one backup to the next, 1 to 720.",
+            "minimum": 0
+          },
+          "keep": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many stored backups stay, 1 to 365.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "BackupStorage": {
+        "type": "object",
+        "description": "The answer of `GET /v1/backup-storage`.",
+        "properties": {
+          "storage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BackupStorageInfo",
+                "description": "The storage, absent when none is set."
+              }
+            ]
+          }
+        }
+      },
+      "BackupStorageInfo": {
+        "type": "object",
+        "description": "The storage backups go to. Its secret key is never part of an answer.",
+        "required": [
+          "endpoint",
+          "region",
+          "bucket",
+          "prefix",
+          "access_key_id"
+        ],
+        "properties": {
+          "access_key_id": {
+            "type": "string",
+            "description": "The id of the key that signs requests."
+          },
+          "bucket": {
+            "type": "string",
+            "description": "The bucket."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "Its HTTPS address."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "What object names start with; may be empty."
+          },
+          "region": {
+            "type": "string",
+            "description": "The region requests are signed for."
+          }
+        }
+      },
+      "Backups": {
+        "type": "object",
+        "description": "Backups, newest first, at most a thousand.",
+        "required": [
+          "backups"
+        ],
+        "properties": {
+          "backups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackupInfo"
+            },
+            "description": "The backups."
+          }
+        }
+      },
       "BuildLogChunk": {
         "type": "object",
         "description": "A part of what a build printed.",
@@ -13884,6 +14636,33 @@
           "session": {
             "$ref": "#/components/schemas/SessionInfo",
             "description": "The session."
+          }
+        }
+      },
+      "DatabaseBackups": {
+        "type": "object",
+        "description": "The answer of `GET /v1/databases/{id}/backups`.",
+        "required": [
+          "backups"
+        ],
+        "properties": {
+          "backups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackupInfo"
+            },
+            "description": "The backups, newest first."
+          },
+          "schedule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BackupScheduleInfo",
+                "description": "The schedule, absent when there is none."
+              }
+            ]
           }
         }
       },
@@ -16617,6 +17396,44 @@
             "description": "Every session of the caller's that is still good, the one used last\nfirst."
           }
         }
+      },
+      "SetBackupStorageRequest": {
+        "type": "object",
+        "description": "The body of `PUT /v1/backup-storage`.",
+        "required": [
+          "endpoint",
+          "region",
+          "bucket",
+          "access_key_id",
+          "secret_access_key"
+        ],
+        "properties": {
+          "access_key_id": {
+            "type": "string",
+            "description": "The id of the key that signs requests."
+          },
+          "bucket": {
+            "type": "string",
+            "description": "The bucket, which must exist."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "`https://host` or `https://host:port`."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "What object names start with; may be empty."
+          },
+          "region": {
+            "type": "string",
+            "description": "The region, for example `us-east-1` or `auto`."
+          },
+          "secret_access_key": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "Its secret: 1 to 256 bytes. It is sealed and never shown again."
+          }
+        },
+        "additionalProperties": false
       },
       "SetGrantRequest": {
         "type": "object",

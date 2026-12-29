@@ -363,7 +363,7 @@ pub(crate) async fn check_in_use(
 type KindCounts = (&'static str, Vec<(KeyId, u64)>);
 
 /// How many secrets of each kind each key seals.
-async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 8]> {
+async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 9]> {
     let env = database
         .env_key_counts()
         .await
@@ -396,6 +396,10 @@ async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 8]> {
         .database_key_counts()
         .await
         .context("counting database passwords per key")?;
+    let storage = database
+        .backup_target_key_counts()
+        .await
+        .context("counting the backup storage secret per key")?;
     Ok([
         (ENV_VARS, env),
         (TOTP_SECRETS, totp),
@@ -405,6 +409,7 @@ async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 8]> {
         (DNS_PROVIDERS, dns),
         (SERVER_ITEMS, items),
         (DATABASE_PASSWORDS, passwords),
+        (BACKUP_STORAGE, storage),
     ])
 }
 
@@ -446,6 +451,10 @@ async fn wrong_keys(
         .database_keys_that_fail(keyring)
         .await
         .context("opening up to three database passwords per key")?;
+    let storage = database
+        .backup_target_keys_that_fail(keyring)
+        .await
+        .context("opening the backup storage secret")?;
     let kinds = [
         (ENV_VARS, env),
         (TOTP_SECRETS, totp),
@@ -455,6 +464,7 @@ async fn wrong_keys(
         (DNS_PROVIDERS, dns),
         (SERVER_ITEMS, items),
         (DATABASE_PASSWORDS, passwords),
+        (BACKUP_STORAGE, storage),
     ];
     Ok(kinds
         .into_iter()
@@ -548,6 +558,12 @@ async fn check_missing(
                     count,
                     "database passwords are sealed with a key that is not loaded; no app can be attached to these databases until they are made again"
                 );
+            } else if *what == BACKUP_STORAGE {
+                warn!(
+                    key = %id,
+                    count,
+                    "the secret of the backup storage is sealed with a key that is not loaded; no backup can be made or read until the storage is set again"
+                );
             } else {
                 warn!(
                     key = %id,
@@ -602,6 +618,9 @@ pub(crate) const SERVER_ITEMS: &str = "secrets and configs";
 
 /// The passwords of managed databases, in messages.
 pub(crate) const DATABASE_PASSWORDS: &str = "database passwords";
+
+/// The secret of the storage backups go to, in messages.
+pub(crate) const BACKUP_STORAGE: &str = "backup storage secrets";
 
 /// Logs how a rotation of `what` ended: nothing when there was nothing to
 /// do.

@@ -1153,9 +1153,91 @@ pub(crate) const ENVIRONMENT_ROLES: &str = "SELECT g.role FROM environments AS e
      WHERE g.user_id = ?1 AND e.id = ?2 \
      AND (g.environment_id IS NULL OR g.environment_id = e.id)";
 
+pub(crate) const BACKUP_TARGET: &str =
+    "SELECT endpoint, region, bucket, prefix, access_key FROM backup_target";
+
+pub(crate) const BACKUP_TARGET_SEALED: &str = "SELECT key_id, sealed FROM backup_target";
+
+pub(crate) const SET_BACKUP_TARGET: &str = "INSERT OR REPLACE INTO backup_target \
+     (id, endpoint, region, bucket, prefix, access_key, sealed, key_id, updated_at) \
+     VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+pub(crate) const DELETE_BACKUP_TARGET: &str = "DELETE FROM backup_target";
+
+pub(crate) const REKEY_BACKUP_TARGET: &str =
+    "UPDATE backup_target SET sealed = ?1, key_id = ?2 WHERE sealed = ?3";
+
+pub(crate) const SET_BACKUP_SCHEDULE: &str = "INSERT INTO backup_schedules (subject, interval_hours, keep) VALUES (?1, ?2, ?3) \
+     ON CONFLICT (subject) DO UPDATE SET interval_hours = ?2, keep = ?3";
+
+pub(crate) const DELETE_BACKUP_SCHEDULE: &str = "DELETE FROM backup_schedules WHERE subject = ?1";
+
+pub(crate) const BACKUP_SCHEDULE: &str =
+    "SELECT interval_hours, keep FROM backup_schedules WHERE subject = ?1";
+
+pub(crate) const MARK_BACKUP_SCHEDULE: &str =
+    "UPDATE backup_schedules SET started_at = ?2 WHERE subject = ?1";
+
+pub(crate) const DUE_BACKUPS: &str = "SELECT subject FROM backup_schedules \
+     WHERE started_at IS NULL OR started_at + interval_hours * 3600000 <= ?1 ORDER BY subject";
+
+pub(crate) const DATABASE_NAME_AND_ENGINE: &str =
+    "SELECT name, engine FROM databases WHERE id = ?1";
+
+pub(crate) const BACKUP_RUNNING: &str = "SELECT EXISTS \
+     (SELECT 1 FROM backups WHERE database_id IS ?1 AND state = 'running')";
+
+pub(crate) const INSERT_BACKUP: &str = "INSERT INTO backups (id, database_id, name, engine, state, object_key, created_at) \
+     VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6)";
+
+pub(crate) const FINISH_BACKUP: &str = "UPDATE backups SET state = ?2, size_bytes = ?3, error = ?4, finished_at = ?5 \
+     WHERE id = ?1 AND state = 'running'";
+
+pub(crate) const FAIL_RUNNING_BACKUPS: &str = "UPDATE backups SET state = 'failed', error = 'rakitrad restarted', \
+     finished_at = ?1 WHERE state = 'running'";
+
+pub(crate) const BACKUP_RECORD: &str = "SELECT id, database_id, name, engine, state, object_key, size_bytes, error, \
+     created_at, finished_at FROM backups WHERE id = ?1";
+
+pub(crate) const BACKUP_RECORDS: &str = "SELECT id, database_id, name, engine, state, object_key, size_bytes, error, \
+     created_at, finished_at FROM backups \
+     ORDER BY created_at DESC, id DESC LIMIT ?1";
+
+pub(crate) const EXPIRED_BACKUPS: &str = "SELECT id, database_id, name, engine, state, object_key, size_bytes, error, \
+     created_at, finished_at FROM backups \
+     WHERE database_id IS ?1 AND state = 'stored' \
+     ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?2";
+
+pub(crate) const DATABASE_BACKUP_RECORDS: &str = "SELECT id, database_id, name, engine, state, object_key, size_bytes, error, \
+     created_at, finished_at FROM backups WHERE database_id IS ?1 \
+     ORDER BY created_at DESC, id DESC LIMIT ?2";
+
+pub(crate) const PRUNE_FAILED_BACKUPS: &str = "DELETE FROM backups WHERE id IN \
+     (SELECT id FROM backups WHERE database_id IS ?1 AND state = 'failed' \
+     ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?2)";
+
+pub(crate) const DELETE_BACKUP_RECORD: &str = "DELETE FROM backups WHERE id = ?1";
+
 /// The statements the writer runs.
 #[cfg(test)]
 pub(crate) const WRITES: &[&str] = &[
+    SET_BACKUP_TARGET,
+    DELETE_BACKUP_TARGET,
+    REKEY_BACKUP_TARGET,
+    SET_BACKUP_SCHEDULE,
+    DELETE_BACKUP_SCHEDULE,
+    MARK_BACKUP_SCHEDULE,
+    DATABASE_NAME_AND_ENGINE,
+    BACKUP_RUNNING,
+    INSERT_BACKUP,
+    FINISH_BACKUP,
+    FAIL_RUNNING_BACKUPS,
+    PRUNE_FAILED_BACKUPS,
+    DATABASE_BACKUP_RECORDS,
+    DELETE_BACKUP_RECORD,
+    BACKUP_TARGET,
+    BACKUP_TARGET_SEALED,
+    BACKUP_RECORD,
     INSERT_GRANT,
     DELETE_GRANT,
     SET_SETTING,
@@ -1383,6 +1465,13 @@ pub(crate) const WRITES: &[&str] = &[
 /// The statements the readers run.
 #[cfg(test)]
 pub(crate) const READS: &[&str] = &[
+    BACKUP_TARGET,
+    BACKUP_TARGET_SEALED,
+    BACKUP_SCHEDULE,
+    DUE_BACKUPS,
+    BACKUP_RECORD,
+    BACKUP_RECORDS,
+    EXPIRED_BACKUPS,
     GRANTS_OF_USER,
     GRANTS_OF_PROJECT,
     GRANTS_OF_ENVIRONMENT,

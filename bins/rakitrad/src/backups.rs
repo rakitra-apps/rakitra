@@ -1,0 +1,299 @@
+//! Backups (ADR 0063): the dump, its sealing, the upload, what is kept, and
+//! the schedules. What is stored about them is in `rakitra-db`; the API asks
+//! for the permit before it calls anything here.
+
+use std::fs::{DirBuilder, File};
+use std::io::ErrorKind;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, anyhow, bail};
+use rakitra_crypto::Keyring;
+use rakitra_db::{Actor, Backup, BackupSubject, Database, DbError};
+use rakitra_ipc::helper::{DATABASE_DUMPS_DIR, HelperRequest, database_dump_file};
+use rakitra_runtime::HelperClient;
+use tokio::sync::Semaphore;
+use tracing::{info, warn};
+
+use crate::databases::DatabaseHost;
+
+mod file;
+pub(crate) mod s3;
+mod sigv4;
+
+use s3::{S3, S3Error};
+
+/// How often the schedules are looked at.
+const SCHEDULE_PACE: Duration = Duration::from_secs(60);
+
+/// What backups work with.
+#[derive(Clone)]
+pub(crate) struct Backups {
+    pub(crate) database: Database,
+    pub(crate) keyring: Arc<Keyring>,
+    pub(crate) helper: HelperClient,
+    pub(crate) databases: DatabaseHost,
+    pub(crate) spool: Spool,
+}
+
+/// Where backups are put together, and whose turn it is.
+#[derive(Debug, Clone)]
+pub(crate) struct Spool {
+    /// `rakitrad`'s own directory, mode `0700`; `None` when there is none,
+    /// and then no backup can be made.
+    dir: Option<Arc<Path>>,
+    /// Where the helper leaves dumps.
+    dumps: Arc<Path>,
+    /// One backup or restore at a time: each takes disk and memory.
+    turn: Arc<Semaphore>,
+}
+
+impl Default for Spool {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            dumps: Path::new(DATABASE_DUMPS_DIR).into(),
+            turn: Arc::new(Semaphore::new(1)),
+        }
+    }
+}
+
+impl Spool {
+    /// An empty directory under `data_dir`: what a stop left is removed.
+    pub(crate) fn installed(data_dir: &Path) -> anyhow::Result<Self> {
+        let dir = data_dir.join("backup-spool");
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("emptying {}", dir.display()));
+            }
+        }
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| format!("creating {}", dir.display()))?;
+        Ok(Self {
+            dir: Some(dir.into()),
+            ..Self::default()
+        })
+    }
+
+    /// Whether backups can be made here.
+    pub(crate) const fn can_back_up(&self) -> bool {
+        self.dir.is_some()
+    }
+}
+
+/// A file of the spool, removed when dropped.
+struct Spooled(PathBuf);
+
+impl Drop for Spooled {
+    fn drop(&mut self) {
+        match std::fs::remove_file(&self.0) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => warn!(
+                path = %self.0.display(),
+                %error,
+                "removing a file of a backup failed; the next start removes it"
+            ),
+        }
+    }
+}
+
+/// The actor of what `rakitrad` does by itself.
+fn actor(label: &str) -> Result<Actor, DbError> {
+    Actor::new("rakitrad", label)
+}
+
+impl Backups {
+    /// The storage as it is set now.
+    pub(crate) async fn storage(&self) -> anyhow::Result<S3> {
+        let target = self
+            .database
+            .backup_target()
+            .await?
+            .context("no backup storage is set")?;
+        let secret = self.database.backup_secret(&self.keyring).await?;
+        Ok(S3::new(target, secret)?)
+    }
+
+    /// Makes the backup of `record`, which [`Database::start_backup`]
+    /// started, records how it went and removes what the schedule no longer
+    /// keeps.
+    pub(crate) async fn carry_out(&self, record: Backup) {
+        let subject = record
+            .database_id
+            .map_or(BackupSubject::Rakitra, BackupSubject::Database);
+        let outcome = match self.spool.turn.acquire().await {
+            Ok(_turn) => self.make(&record).await,
+            Err(_) => Err(anyhow!("backups have stopped")),
+        };
+        let outcome = outcome.map_err(|error| format!("{error:#}"));
+        match &outcome {
+            Ok(size) => info!(backup = %record.id, name = %record.name, size, "backup stored"),
+            Err(error) => {
+                warn!(backup = %record.id, name = %record.name, error, "a backup failed");
+            }
+        }
+        let stored = outcome.is_ok();
+        let recorded = async {
+            self.database
+                .finish_backup(&actor("backup")?, record.id, outcome)
+                .await
+        };
+        if let Err(cause) = recorded.await {
+            warn!(backup = %record.id, error = %cause, "recording a backup failed");
+            return;
+        }
+        if stored {
+            if let Err(error) = self.expire(subject).await {
+                warn!(
+                    error = format!("{error:#}"),
+                    "removing old backups failed; the next backup tries again"
+                );
+            }
+        }
+    }
+
+    /// Dumps, seals and uploads; returns the size in storage.
+    async fn make(&self, record: &Backup) -> anyhow::Result<u64> {
+        let dir = self
+            .spool
+            .dir
+            .as_deref()
+            .context("no place to put a backup together")?;
+        let storage = self.storage().await?;
+        let sealed = Spooled(dir.join(format!("{}.rkbk", record.id)));
+        let (size, hash) = match record.database_id {
+            Some(id) => {
+                let found = self
+                    .database
+                    .managed_database(id)
+                    .await?
+                    .context("the database was deleted")?;
+                if !found.ready {
+                    bail!("the database never started");
+                }
+                let _held = self
+                    .databases
+                    .hold(id)
+                    .context("the server is working on the database")?;
+                let name = found.name.clone();
+                self.helper
+                    .carry_out(HelperRequest::DumpDatabase {
+                        name: name.clone(),
+                        engine: found.engine,
+                        runtime: found.runtime,
+                    })
+                    .await?;
+                let dump = self.spool.dumps.join(database_dump_file(&name));
+                let outcome = self.seal(&dump, &sealed.0).await;
+                self.helper
+                    .carry_out(HelperRequest::RemoveDatabaseDump { name })
+                    .await?;
+                outcome?
+            }
+            None => {
+                let copy = Spooled(dir.join(format!("{}.db", record.id)));
+                self.database.backup(&copy.0).await?;
+                self.seal(&copy.0, &sealed.0).await?
+            }
+        };
+        let file = File::open(&sealed.0).context("opening the sealed backup")?;
+        storage
+            .put(&record.object_key, file, size, &hash)
+            .await
+            .context("uploading the backup")?;
+        Ok(size)
+    }
+
+    async fn seal(&self, from: &Path, to: &Path) -> anyhow::Result<(u64, String)> {
+        let keyring = Arc::clone(&self.keyring);
+        let (from, to) = (from.to_owned(), to.to_owned());
+        tokio::task::spawn_blocking(move || file::seal(&keyring, &from, &to))
+            .await
+            .context("sealing the backup")?
+    }
+
+    /// Removes, from storage first, the backups of `subject` its schedule no
+    /// longer keeps.
+    async fn expire(&self, subject: BackupSubject) -> anyhow::Result<()> {
+        let Some(schedule) = self.database.backup_schedule(subject).await? else {
+            return Ok(());
+        };
+        let expired = self
+            .database
+            .expired_backups(subject, schedule.keep)
+            .await?;
+        if expired.is_empty() {
+            return Ok(());
+        }
+        let storage = self.storage().await?;
+        for record in expired {
+            self.remove(&storage, &record, &actor("backup-retention")?)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Removes a backup from storage and then its record.
+    pub(crate) async fn remove(
+        &self,
+        storage: &S3,
+        record: &Backup,
+        actor: &Actor,
+    ) -> anyhow::Result<()> {
+        match storage.delete(&record.object_key).await {
+            Ok(()) => {}
+            // A backup that failed may never have reached the storage.
+            Err(S3Error::Status(_)) if record.size_bytes.is_none() => {}
+            Err(error) => return Err(error).context("removing a backup from storage"),
+        }
+        self.database.delete_backup_record(actor, record.id).await?;
+        Ok(())
+    }
+
+    /// Makes every backup that is due, one after the other.
+    async fn run_due(&self, now_ms: i64) -> anyhow::Result<()> {
+        // Without a storage nothing can be made: the schedules wait.
+        if self.database.backup_target().await?.is_none() {
+            return Ok(());
+        }
+        for subject in self.database.due_backups(now_ms).await? {
+            match self
+                .database
+                .start_backup(&actor("backup-schedule")?, subject)
+                .await
+            {
+                Ok(record) => self.carry_out(record).await,
+                // One asked for by hand is running: the next look tries.
+                Err(DbError::InUse { .. }) => {}
+                Err(cause) => warn!(error = %cause, "starting a scheduled backup failed"),
+            }
+        }
+        Ok(())
+    }
+
+    /// Follows the schedules until the task is stopped. Backups a stop cut
+    /// short are failed first.
+    pub(crate) async fn keep(self, clock: rakitra_db::Clock) {
+        match self.database.fail_running_backups().await {
+            Ok(0) => {}
+            Ok(count) => warn!(count, "backups a stop cut short are marked failed"),
+            Err(cause) => warn!(error = %cause, "failing interrupted backups failed"),
+        }
+        loop {
+            tokio::time::sleep(SCHEDULE_PACE).await;
+            if let Err(error) = self.run_due((*clock)()).await {
+                warn!(
+                    error = format!("{error:#}"),
+                    "following backup schedules failed"
+                );
+            }
+        }
+    }
+}

@@ -7,6 +7,7 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod backup;
 mod command;
 mod compose;
 mod connection;
@@ -30,6 +31,10 @@ mod server_management;
 mod text;
 mod webhook;
 
+pub use backup::{
+    AccessKeyId, BACKUP_INTERVAL_HOURS, BACKUP_KEEP, BackupBucket, BackupPrefix, BackupRegion,
+    ParseBackupError, S3Endpoint,
+};
 pub use command::{CommandArg, MAX_COMMAND_ARG_LEN, ParseCommandArgError};
 pub use compose::{
     MAX_MOUNTS, MAX_SERVICE_ARGS, MAX_SERVICE_VARS, MAX_SERVICES, Mount, MountPath,

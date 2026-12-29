@@ -302,6 +302,8 @@ The design is in [ADR 0020](adr/0020-static-sites.md).
 
 ## Backup
 
+Managed databases are backed up to S3 compatible storage ([ADR 0063](adr/0063-backups.md)). Migration 0036 holds `backup_target` (the one storage, its secret sealed), `backup_schedules` (by database id, or `rakitra`) and `backups`. A backup's row outlives its database. The 20 newest records of failed backups are kept per database.
+
 - Internal backup: scheduled `VACUUM INTO` with optional encrypted upload to S3-compatible storage (scheduling and upload are planned). `Database::backup` accepts only absolute UTF-8 paths, creates the new destination file with mode `0600` (an existing file is never overwritten) and removes it if copying fails. Other writes wait while it copies.
 - Restore is tested in CI: back up, delete, restore, identical contents.
 - `audit_log` cannot be changed through the API; deletion happens only through the retention policy, which is recorded in the log itself.
