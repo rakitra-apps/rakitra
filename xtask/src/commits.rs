@@ -134,6 +134,150 @@ const EXEMPT: &[Exemption] = &[
         reason: "squash merge of #30, merged before its subject was checked; accepted for \
                  release 0.2.0",
     },
+    Exemption {
+        id: "4f59ac65ee7dffba86ca108857bb076bba291d3a",
+        reason: "Phase 2: long subject, no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "c1ff92443125780d94d414f162994fc98c76c2a2",
+        reason: "Phase 2: no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "c5c89c1c072e362a1bd7c2657f0e07627b9096be",
+        reason: "Phase 2: no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "ce8b24a545c2b598af771e1faedb318ae0a3e8c9",
+        reason: "Phase 2: no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "a5524105b6b6d96c4389971f76181ac37cfc72e2",
+        reason: "Phase 2: long subject; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "d14f211af8d5cc730a88718a742ed21beab78772",
+        reason: "Phase 2: long subject; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "be82b86317d67cc5a22f70e6553a3161fb950cfe",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "e5a24cb6e862a42e13bd6c6fa4d82ea97c1340d7",
+        reason: "Phase 2: long subject, unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "52114d854a5efc7b9d04e1193d25c1e5d3d3647c",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "e3cf81adb59cd0916436d6363d733075da903980",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "baee29517aff2e9b4059036c41f23b7ce2d71ff4",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "17011ac4340a02bb772b7050b0257424d070a3f5",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "266e7f90f1b80a917abfad2f11597a3f712d32a4",
+        reason: "Phase 2: long subject, unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "3655ba964868bb639b5b7552c2f33850dc67c910",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "3162688c31e8b599b1c15eb50f0ba0c3fe40af25",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "3f2a58b5bdfe4f5013102d1d049c076cb657fbf8",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "2c7dd73b6b0efb7f8f81b484163ae62ae60699a2",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "cbb435c5105ee2b000c680b419870594f44be2ff",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "cb1aba0bf148c6c93e5f34003c023af4e077b6a6",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "75fd82c53e54f77519be10161d6362024aa9ca72",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "a1333580d447247ef246f170ae4978bf1028f553",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "d57edf52810cd38968ff141d9ac4b8ebe0410bc8",
+        reason: "Phase 2: unknown scope, no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "5c7eaf9867815bfeec51e2d4ed98a9c2e2c9943a",
+        reason: "Phase 2: unknown scope, no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "31d75199bae782dd1cbeed223c86faec758c95ac",
+        reason: "Phase 2: unknown scope, no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "523548342eb711dba9063909d5ae04629bd35316",
+        reason: "Phase 2: no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "61925937b7422a4644ab547486e738e81bfd5e4d",
+        reason: "Phase 2: long subject, no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "55095afa7c52628daaf42d0228ae2c1164b100af",
+        reason: "Phase 2: unknown scope, no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "789b04528e6e7fea9fea4dc9a47aa4f25eac5bf0",
+        reason: "Phase 2: no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "9ead02be165a4fafc1c43fae999dad45b0bf8f39",
+        reason: "Phase 2: no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "b2e8c28377adcde83d91359f11e5566cc8d2f85f",
+        reason: "Phase 2: unknown scope, no sign-off; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "43ecd03464a1bb55a029093b751c598ba484f744",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "63f36ec38580d32766c69bba1ac4f80b16c06ce0",
+        reason: "Phase 2: subject not in the required form; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "47fd4d00da4ab955c3a81b4b75bcd21ec4c02e46",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "54cd8474f60b8c3cc64f6b2fcb4d83316476e123",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "74c72a9e319d4e68350e30d28521b4759a96daf2",
+        reason: "Phase 2: unknown scope; accepted for release 0.3.0",
+    },
+    Exemption {
+        id: "ecec5f40c2610351c42f8d7b946159a040a31868",
+        reason: "Phase 2: subject not in the required form; accepted for release 0.3.0",
+    },
 ];
 
 impl fmt::Display for Violation {
@@ -797,6 +941,42 @@ mod tests {
                 "1042d4b7fcb1b27fda549922e32a2b8a76bdfcf4",
                 "235d2f8a04fced17e6f4c809e5b172678ba0f09f",
                 "ce17aec9379489f75d575f3eafd37752cfa781da",
+                "4f59ac65ee7dffba86ca108857bb076bba291d3a",
+                "c1ff92443125780d94d414f162994fc98c76c2a2",
+                "c5c89c1c072e362a1bd7c2657f0e07627b9096be",
+                "ce8b24a545c2b598af771e1faedb318ae0a3e8c9",
+                "a5524105b6b6d96c4389971f76181ac37cfc72e2",
+                "d14f211af8d5cc730a88718a742ed21beab78772",
+                "be82b86317d67cc5a22f70e6553a3161fb950cfe",
+                "e5a24cb6e862a42e13bd6c6fa4d82ea97c1340d7",
+                "52114d854a5efc7b9d04e1193d25c1e5d3d3647c",
+                "e3cf81adb59cd0916436d6363d733075da903980",
+                "baee29517aff2e9b4059036c41f23b7ce2d71ff4",
+                "17011ac4340a02bb772b7050b0257424d070a3f5",
+                "266e7f90f1b80a917abfad2f11597a3f712d32a4",
+                "3655ba964868bb639b5b7552c2f33850dc67c910",
+                "3162688c31e8b599b1c15eb50f0ba0c3fe40af25",
+                "3f2a58b5bdfe4f5013102d1d049c076cb657fbf8",
+                "2c7dd73b6b0efb7f8f81b484163ae62ae60699a2",
+                "cbb435c5105ee2b000c680b419870594f44be2ff",
+                "cb1aba0bf148c6c93e5f34003c023af4e077b6a6",
+                "75fd82c53e54f77519be10161d6362024aa9ca72",
+                "a1333580d447247ef246f170ae4978bf1028f553",
+                "d57edf52810cd38968ff141d9ac4b8ebe0410bc8",
+                "5c7eaf9867815bfeec51e2d4ed98a9c2e2c9943a",
+                "31d75199bae782dd1cbeed223c86faec758c95ac",
+                "523548342eb711dba9063909d5ae04629bd35316",
+                "61925937b7422a4644ab547486e738e81bfd5e4d",
+                "55095afa7c52628daaf42d0228ae2c1164b100af",
+                "789b04528e6e7fea9fea4dc9a47aa4f25eac5bf0",
+                "9ead02be165a4fafc1c43fae999dad45b0bf8f39",
+                "b2e8c28377adcde83d91359f11e5566cc8d2f85f",
+                "43ecd03464a1bb55a029093b751c598ba484f744",
+                "63f36ec38580d32766c69bba1ac4f80b16c06ce0",
+                "47fd4d00da4ab955c3a81b4b75bcd21ec4c02e46",
+                "54cd8474f60b8c3cc64f6b2fcb4d83316476e123",
+                "74c72a9e319d4e68350e30d28521b4759a96daf2",
+                "ecec5f40c2610351c42f8d7b946159a040a31868",
             ]
         );
     }
