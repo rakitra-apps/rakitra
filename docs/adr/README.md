@@ -84,3 +84,4 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0058](0058-rbac.md) | Roles and project scopes | Accepted |
 | [0059](0059-api-tokens.md) | API tokens | Accepted |
 | [0060](0060-passkeys.md) | Passkeys | Accepted |
+| [0061](0061-required-second-factor.md) | The second factor of owners and admins on a public panel | Accepted |

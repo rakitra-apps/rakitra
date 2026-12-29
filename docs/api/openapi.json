@@ -265,6 +265,16 @@
               }
             }
           },
+          "409": {
+            "description": "second_factor_kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request failed",
             "content": {
@@ -964,7 +974,7 @@
             }
           },
           "409": {
-            "description": "The caller has no TOTP",
+            "description": "The caller has no TOTP, or second_factor_kept",
             "content": {
               "application/json": {
                 "schema": {
@@ -13699,6 +13709,7 @@
           "git_source_changed",
           "panel_is_public",
           "panel_not_ready",
+          "second_factor_kept",
           "container_app",
           "not_container_app",
           "built_from_source",

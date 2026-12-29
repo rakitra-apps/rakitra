@@ -12,6 +12,7 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ### Changed
 
+- While the panel is public, an owner or admin can no longer remove their last second factor ([ADR 0061](docs/adr/0061-required-second-factor.md)). Add another one first, or make the panel private.
 - **Breaking:** `rakitra user create` and `POST /v1/users` now create a `member` without any access, not an owner. Ask for `--role owner` (`"role": "owner"`) for the old behaviour. Users that already exist stay owners.
 
 ## [0.3.0] - 2026-12-28

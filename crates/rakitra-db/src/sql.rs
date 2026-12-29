@@ -816,6 +816,18 @@ macro_rules! passkeys {
     };
 }
 
+/// Whether user ?1 has a factor the panel domain accepts: TOTP, or a passkey
+/// made for that domain.
+pub(crate) const HAS_PANEL_FACTOR: &str = "SELECT EXISTS ( \
+         SELECT 1 FROM credentials WHERE user_id = ?1 AND kind = 'totp') \
+     OR EXISTS (SELECT 1 FROM passkeys p JOIN domains d ON d.host = p.relying_party \
+         WHERE p.user_id = ?1 AND d.app_id IS NULL)";
+
+/// Whether user ?1 is an owner, or an admin of any project or environment.
+pub(crate) const IS_OWNER_OR_ADMIN: &str = "SELECT EXISTS ( \
+         SELECT 1 FROM users WHERE id = ?1 AND role = 'owner') \
+     OR EXISTS (SELECT 1 FROM grants WHERE user_id = ?1 AND role = 'admin')";
+
 pub(crate) const PASSKEYS_OF: &str = passkeys!("user_id = ?1 ORDER BY name");
 
 pub(crate) const PASSKEY: &str = passkeys!("id = ?1 AND user_id = ?2");

@@ -71,6 +71,9 @@ pub enum AccountError {
     PasskeyTaken,
     /// The user has no such passkey.
     NoPasskey,
+    /// An owner or admin's last second factor stays while the panel is
+    /// public.
+    SecondFactorKept,
     /// By the time the change was written, the session making it was gone
     /// or no longer in sudo mode.
     SudoEnded,
@@ -91,6 +94,7 @@ impl std::fmt::Display for AccountError {
             Self::NoRelyingParty => "the panel has no domain for a passkey",
             Self::PasskeyTaken => "the passkey is taken, or there are too many",
             Self::NoPasskey => "no such passkey",
+            Self::SecondFactorKept => "the last second factor stays while the panel is public",
             Self::SudoEnded => "sudo mode ended before the change was written",
             Self::Internal(_) => "changing the credentials failed",
         })
@@ -340,7 +344,8 @@ pub async fn confirm_totp(
 /// # Errors
 ///
 /// [`AccountError::NoTotp`] when there is none,
-/// [`AccountError::SudoEnded`], and [`AccountError::Internal`].
+/// [`AccountError::SecondFactorKept`], [`AccountError::SudoEnded`], and
+/// [`AccountError::Internal`].
 pub async fn remove_totp(
     database: &Database,
     clock: &Clock,
@@ -400,8 +405,8 @@ pub(crate) async fn add_passkey(
 ///
 /// # Errors
 ///
-/// [`AccountError::NoPasskey`], [`AccountError::SudoEnded`], and
-/// [`AccountError::Internal`].
+/// [`AccountError::NoPasskey`], [`AccountError::SecondFactorKept`],
+/// [`AccountError::SudoEnded`], and [`AccountError::Internal`].
 pub async fn remove_passkey(
     database: &Database,
     clock: &Clock,
@@ -414,6 +419,7 @@ pub async fn remove_passkey(
         .await
         .map_err(|error| match error {
             DbError::NotFound { .. } => AccountError::NoPasskey,
+            DbError::SecondFactorKept => AccountError::SecondFactorKept,
             other => written(other),
         })
 }
@@ -476,6 +482,7 @@ fn without_totp(error: DbError) -> AccountError {
         DbError::NotFound {
             what: "TOTP secret" | "second factor",
         } => AccountError::NoTotp,
+        DbError::SecondFactorKept => AccountError::SecondFactorKept,
         other => written(other),
     }
 }

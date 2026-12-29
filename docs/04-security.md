@@ -299,6 +299,10 @@ rakitra panel status            # current mode and available access paths
 
 Also available in the terminal UI and web UI (Settings, Panel access).
 
+**The second factor on a public panel** ([ADR 0061](adr/0061-required-second-factor.md))
+
+The panel domain serves no account without a second factor. While the panel is public, an `owner` or `admin` cannot remove the last factor it accepts from them (TOTP, or a passkey made for the panel domain): the answer is `second_factor_kept`. To replace it, add another factor first or make the panel private. Root's reset of a user's second factor is never refused.
+
 **Safeguards against locking yourself out**
 
 - Changing the mode requires **re-authentication** (password and MFA or passkey) and is recorded in the audit log.

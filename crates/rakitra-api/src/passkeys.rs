@@ -219,7 +219,8 @@ fn add_account_paths(paths: PathsBuilder) -> PathsBuilder {
             .response("204", ResponseBuilder::new().description("Removed").build())
             .response("401", error(NO_SESSION))
             .response("403", error(SUDO))
-            .response("404", error("No such passkey of the caller's")),
+            .response("404", error("No such passkey of the caller's"))
+            .response("409", error("second_factor_kept")),
     ));
     paths
         .path(

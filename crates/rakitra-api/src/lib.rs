@@ -689,6 +689,9 @@ pub enum ErrorCode {
     /// The panel cannot go public yet: it needs a domain with a valid
     /// certificate, and an owner with a second factor (409).
     PanelNotReady,
+    /// An owner or admin's last second factor stays while the panel is
+    /// public (409).
+    SecondFactorKept,
     /// A container app with an image takes no Git source or upload (409).
     ContainerApp,
     /// Only a container app is deployed from an image (409).
@@ -761,7 +764,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 61] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -793,6 +796,7 @@ impl ErrorCode {
         Self::GitSourceChanged,
         Self::PanelIsPublic,
         Self::PanelNotReady,
+        Self::SecondFactorKept,
         Self::ContainerApp,
         Self::NotContainerApp,
         Self::BuiltFromSource,
@@ -852,6 +856,7 @@ impl ErrorCode {
             | Self::GitSourceChanged
             | Self::PanelIsPublic
             | Self::PanelNotReady
+            | Self::SecondFactorKept
             | Self::ContainerApp
             | Self::NotContainerApp
             | Self::BuiltFromSource => 409,
@@ -917,6 +922,7 @@ impl ErrorCode {
             Self::GitSourceChanged => "git_source_changed",
             Self::PanelIsPublic => "panel_is_public",
             Self::PanelNotReady => "panel_not_ready",
+            Self::SecondFactorKept => "second_factor_kept",
             Self::ContainerApp => "container_app",
             Self::NotContainerApp => "not_container_app",
             Self::BuiltFromSource => "built_from_source",
@@ -983,6 +989,9 @@ impl ErrorCode {
                 "the panel is public; make it private before changing its domain"
             }
             Self::PanelNotReady => PANEL_READY_RULE,
+            Self::SecondFactorKept => {
+                "this is the only second factor of an owner or admin and the panel is public; add another one first, or make the panel private"
+            }
             Self::ContainerApp => "a container app is deployed from its image",
             Self::NotContainerApp => "only a container app has an image and container options",
             Self::BuiltFromSource => "the app is built from its source, so it takes no image",
@@ -1629,7 +1638,10 @@ fn totp_item() -> PathItem {
             .response("204", ResponseBuilder::new().description("Removed").build())
             .response("401", error(NO_SESSION))
             .response("403", error(SUDO))
-            .response("409", error("The caller has no TOTP")),
+            .response(
+                "409",
+                error("The caller has no TOTP, or second_factor_kept"),
+            ),
     ));
     PathItemBuilder::new()
         .operation(HttpMethod::Post, start)

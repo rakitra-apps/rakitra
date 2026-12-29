@@ -202,7 +202,8 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::NotFound`] when `user` has no such passkey,
-    /// [`DbError::SudoEnded`], and the errors of writing.
+    /// [`DbError::SecondFactorKept`], [`DbError::SudoEnded`], and the errors
+    /// of writing.
     pub async fn remove_passkey(
         &self,
         actor: &Actor,
@@ -220,8 +221,11 @@ impl Database {
                     record,
                     "passkey",
                 )?;
-                accounts::revoke_others(tx, &user.to_string(), keep)?;
+                let key = user.to_string();
+                accounts::revoke_others(tx, &key, keep)?;
+                let had = accounts::has_panel_factor(tx, &key)?;
                 tx.execute(sql::DELETE_PASSKEY, [id.to_string()])?;
+                accounts::keep_panel_factor(tx, &key, had)?;
                 Ok(((), passkey_target(&found)))
             })
         })

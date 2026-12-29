@@ -1240,6 +1240,10 @@ mod tests {
             panic!("a session was sent");
         };
         let (id, session) = (found.session.user.id, found.session.id);
+        // While the panel is public the factor cannot be removed at all.
+        f.db.set_setting(&panel::MODE_KEY.parse().unwrap(), "private")
+            .await
+            .unwrap();
         f.db.remove_totp(
             &actor("owner", "socket"),
             id,
@@ -1250,6 +1254,9 @@ mod tests {
         )
         .await
         .unwrap();
+        f.db.set_setting(&panel::MODE_KEY.parse().unwrap(), "public")
+            .await
+            .unwrap();
 
         let error = user.refresh(&f.db, NOW + 2).await.unwrap_err();
 

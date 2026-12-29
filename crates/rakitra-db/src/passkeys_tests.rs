@@ -5,8 +5,8 @@ use rakitra_core::PasskeyId;
 
 use crate::accounts_tests::{hash, recovery};
 use crate::{
-    Actor, Database, DbError, Keep, MAX_PASSKEYS, NewPasskey, NewSession, Reauthentication, Role,
-    Session, SessionTime, SignInProof, User,
+    Actor, Database, DbError, GrantRole, Keep, MAX_PASSKEYS, NewPasskey, NewSession,
+    Reauthentication, Role, Scope, Session, SessionTime, SignInProof, User,
 };
 
 const HOUR: i64 = 3_600_000;
@@ -318,4 +318,128 @@ async fn a_passkey_is_found_by_its_credential_and_keeps_what_it_reports() {
     assert_eq!(after.data, "{\"counter\":2}");
     assert!(after.last_used_at_unix_ms.is_some());
     assert!(unknown.is_none());
+}
+
+/// Gives the panel the domain the test passkeys are made for, and opens it.
+async fn publish(db: &Database, public: bool) {
+    db.set_panel_domain(&actor(), &SITE.parse().unwrap())
+        .await
+        .unwrap();
+    db.set_panel_mode(&actor(), public, None).await.unwrap();
+}
+
+/// A user with one passkey made for `relying_party`, and their session.
+async fn with_passkey(db: &Database, user: &User, relying_party: &str) -> (Session, PasskeyId) {
+    let own = open(db, user).await;
+    let passkey = NewPasskey {
+        relying_party: relying_party.to_owned(),
+        ..new(user, "laptop", 1)
+    };
+    add(db, &own, passkey).await.unwrap();
+    let id = db.passkeys(user.id).await.unwrap()[0].id;
+    (own, id)
+}
+
+async fn remove(db: &Database, user: &User, own: &Session, id: PasskeyId) -> Result<(), DbError> {
+    db.remove_passkey(&actor(), user.id, id, Some(keep(own)))
+        .await
+}
+
+#[tokio::test]
+async fn an_owners_last_factor_stays_while_the_panel_is_public() {
+    let (_dir, db, user) = database().await;
+    let (own, id) = with_passkey(&db, &user, SITE).await;
+    publish(&db, true).await;
+
+    let refused = remove(&db, &user, &own, id).await;
+
+    assert!(
+        matches!(refused, Err(DbError::SecondFactorKept)),
+        "{refused:?}"
+    );
+    assert_eq!(db.passkeys(user.id).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn one_of_two_panel_passkeys_may_go_and_the_last_may_not() {
+    let (_dir, db, user) = database().await;
+    let (own, first) = with_passkey(&db, &user, SITE).await;
+    add(&db, &own, new(&user, "phone", 2)).await.unwrap();
+    let second = db.passkeys(user.id).await.unwrap()[1].id;
+    publish(&db, true).await;
+
+    remove(&db, &user, &own, first).await.unwrap();
+    let refused = remove(&db, &user, &own, second).await;
+
+    assert!(
+        matches!(refused, Err(DbError::SecondFactorKept)),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_private_panel_lets_the_last_factor_go() {
+    let (_dir, db, user) = database().await;
+    let (own, id) = with_passkey(&db, &user, SITE).await;
+    publish(&db, false).await;
+
+    remove(&db, &user, &own, id).await.unwrap();
+
+    assert!(!db.has_second_factor(user.id).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_passkey_the_panel_does_not_accept_may_go() {
+    let (_dir, db, user) = database().await;
+    let (own, id) = with_passkey(&db, &user, "localhost").await;
+    publish(&db, true).await;
+
+    remove(&db, &user, &own, id).await.unwrap();
+
+    assert!(db.passkeys(user.id).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_member_keeps_the_last_factor_only_while_an_admin() {
+    let (_dir, db, _owner) = database().await;
+    let member = db
+        .create_user(&actor(), &"mia".parse().unwrap(), Role::Member, &hash())
+        .await
+        .unwrap();
+    let project = db
+        .create_project(&actor(), &"shop".parse().unwrap())
+        .await
+        .unwrap();
+    let scope = Scope::Project(project.id);
+    let (own, id) = with_passkey(&db, &member, SITE).await;
+    publish(&db, true).await;
+    db.set_grant(&actor(), member.id, scope, GrantRole::Admin)
+        .await
+        .unwrap();
+    let own = {
+        // A grant may have ended the session.
+        let found = db
+            .sessions(
+                member.id,
+                SessionTime {
+                    now_unix_ms: now(),
+                    idle_timeout_ms: HOUR,
+                },
+            )
+            .await
+            .unwrap();
+        found.into_iter().next().unwrap_or(own)
+    };
+
+    let as_admin = remove(&db, &member, &own, id).await;
+    db.set_grant(&actor(), member.id, scope, GrantRole::Developer)
+        .await
+        .unwrap();
+    let as_developer = remove(&db, &member, &own, id).await;
+
+    assert!(
+        matches!(as_admin, Err(DbError::SecondFactorKept)),
+        "{as_admin:?}"
+    );
+    as_developer.unwrap();
 }

@@ -23,6 +23,7 @@ use secrecy::ExposeSecret;
 use crate::database::now_unix_ms;
 use crate::env::Rekeyed;
 use crate::model::Actor;
+use crate::panel_mode;
 use crate::passkeys;
 use crate::repository::{change, find, one, refuse_if, rows};
 use crate::sessions::{
@@ -215,6 +216,26 @@ pub(crate) fn replace_recovery(
     tx.execute(sql::DELETE_KIND, params![key, "recovery"])?;
     for (slot, hash) in (0_i64..).zip(hashes) {
         tx.execute(sql::INSERT_RECOVERY, params![key, slot, hash, now])?;
+    }
+    Ok(())
+}
+
+/// Whether user `key` has a second factor the panel domain accepts.
+pub(crate) fn has_panel_factor(tx: &rusqlite::Connection, key: &str) -> Result<bool, DbError> {
+    Ok(tx.query_row(sql::HAS_PANEL_FACTOR, [key], |row| row.get(0))?)
+}
+
+/// Refuses a removal that took the last factor the panel accepts from an
+/// owner or admin while the panel is public (ADR 0061). `had` is what
+/// [`has_panel_factor`] said before it.
+pub(crate) fn keep_panel_factor(
+    tx: &rusqlite::Connection,
+    key: &str,
+    had: bool,
+) -> Result<(), DbError> {
+    let privileged = || tx.query_row(sql::IS_OWNER_OR_ADMIN, [key], |row| row.get(0));
+    if had && !has_panel_factor(tx, key)? && panel_mode::is_public(tx)? && privileged()? {
+        return Err(DbError::SecondFactorKept);
     }
     Ok(())
 }
@@ -864,8 +885,9 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown user or one without TOTP,
-    /// [`DbError::SudoEnded`] for a `keep` no longer in sudo mode, and the
-    /// errors of writing.
+    /// [`DbError::SecondFactorKept`] for an owner or admin's last factor
+    /// while the panel is public, [`DbError::SudoEnded`] for a `keep` no
+    /// longer in sudo mode, and the errors of writing.
     pub async fn remove_totp(
         &self,
         actor: &Actor,
@@ -878,12 +900,14 @@ impl Database {
                 let user = find_user(tx, id)?;
                 let key = id.to_string();
                 revoke_others(tx, &key, keep)?;
+                let had = has_panel_factor(tx, &key)?;
                 let removed = tx.execute(sql::DELETE_KIND, params![key, "totp"])?;
                 if removed == 0 {
                     return Err(DbError::NotFound {
                         what: "TOTP secret",
                     });
                 }
+                keep_panel_factor(tx, &key, had)?;
                 Ok(((), user_target(&user)))
             })
         })

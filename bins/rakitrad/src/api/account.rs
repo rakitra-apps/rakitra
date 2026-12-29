@@ -286,6 +286,7 @@ pub(super) fn refused(error: AccountError) -> Response {
         | AccountError::NoRelyingParty
         | AccountError::PasskeyTaken => failure(ErrorCode::Conflict),
         AccountError::NoPasskey => failure(ErrorCode::NotFound),
+        AccountError::SecondFactorKept => failure(ErrorCode::SecondFactorKept),
         AccountError::CodeRejected => failure(ErrorCode::CodeRejected),
         AccountError::SudoEnded => failure(ErrorCode::ReauthRequired),
         AccountError::Internal(cause) => {
@@ -669,6 +670,12 @@ mod tests {
             (AccountError::NoRelyingParty, 409, None, ErrorCode::Conflict),
             (AccountError::PasskeyTaken, 409, None, ErrorCode::Conflict),
             (AccountError::NoPasskey, 404, None, ErrorCode::NotFound),
+            (
+                AccountError::SecondFactorKept,
+                409,
+                None,
+                ErrorCode::SecondFactorKept,
+            ),
             (
                 AccountError::CodeRejected,
                 422,
