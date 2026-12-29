@@ -25,6 +25,10 @@
 //! beyond their own account, so a handler that forgets the scope refuses
 //! rather than lets through. What a member lists is narrowed by
 //! [`Caller::authorize_listing`].
+//!
+//! An API token (ADR 0059) acts for its user in one project, as a viewer or
+//! at most a developer, never more than the user holds there. It passes only
+//! [`Caller::authorize_on`] and [`Caller::authorize_listing`].
 
 use std::borrow::Cow;
 use std::marker::PhantomData;
@@ -32,20 +36,34 @@ use std::sync::Arc;
 
 use axum::http::{HeaderMap, Method};
 use rakitra_core::{AppId, DeploymentId, DomainId, EnvironmentId, ProjectId, UserId};
-use rakitra_db::{Actor, Clock, Database, DbError, Grant, GrantRole, Keep, Need, Role, Scope};
+use rakitra_db::{
+    Actor, Clock, Database, DbError, Grant, GrantRole, Keep, Need, Role, Scope, TokenAccess,
+    TokenHolder,
+};
 use tracing::error;
 
 use crate::panel::{self, Mode};
 pub use crate::server::Peer;
-use crate::session::{AuthError, Authenticated, authenticate, time};
+use crate::session::{AuthError, Authenticated, api_token, authenticate, time};
 
 /// Who a request comes from.
 #[derive(Debug)]
 pub enum Principal {
     /// A signed-in user, by the session the request carries.
     User(Box<Authenticated>),
+    /// A user's API token.
+    Token(Box<ByToken>),
     /// Root on the socket, without a session: the emergency path only.
     Root,
+}
+
+/// A request made with an API token.
+#[derive(Debug)]
+pub struct ByToken {
+    /// The token and its user.
+    pub holder: TokenHolder,
+    /// What the token is looked up by, to read it again.
+    hash: [u8; 32],
 }
 
 /// A request's principal, and the actor its changes are audited under.
@@ -367,33 +385,49 @@ impl Caller {
         clock: &Clock,
     ) -> Result<Self, AuthError> {
         let source = peer.source();
-        let principal = match authenticate(database, method, headers, clock()).await {
-            Ok(found) => Principal::User(Box::new(found)),
-            Err(AuthError::Missing) if peer.is_root() => Principal::Root,
-            Err(error) => return Err(error),
-        };
-        // Through the panel, only an account with a second factor is served,
-        // however its session was opened (ADR 0022).
-        if let Principal::User(found) = &principal
-            && peer.on_panel_socket()
-            && !database
-                .has_totp(found.session.user.id)
+        let principal = if let Some(token) = api_token(headers)? {
+            let hash = token.hash();
+            let holder = database
+                .api_token_holder(hash, clock(), true)
                 .await
                 .map_err(AuthError::Database)?
+                .ok_or(AuthError::Invalid)?;
+            Principal::Token(Box::new(ByToken { holder, hash }))
+        } else {
+            match authenticate(database, method, headers, clock()).await {
+                Ok(found) => Principal::User(Box::new(found)),
+                Err(AuthError::Missing) if peer.is_root() => Principal::Root,
+                Err(error) => return Err(error),
+            }
+        };
+        let user = match &principal {
+            Principal::User(found) => Some(found.session.user.id),
+            Principal::Token(token) => Some(token.holder.user.id),
+            Principal::Root => None,
+        };
+        // Through the panel, only an account with a second factor is served,
+        // however its session or token was made (ADR 0022).
+        if let Some(user) = user
+            && peer.on_panel_socket()
+            && !database.has_totp(user).await.map_err(AuthError::Database)?
         {
             return Err(AuthError::Invalid);
         }
-        let name = match &principal {
-            Principal::User(found) => found.session.user.username.as_str(),
-            Principal::Root => "root",
-        };
-        let actor = Actor::new(name, &source).map_err(AuthError::Database)?;
+        let actor = match &principal {
+            Principal::User(found) => Actor::new(found.session.user.username.as_str(), &source),
+            Principal::Token(token) => Actor::new(
+                token.holder.user.username.as_str(),
+                &format!("{source} token:{}", token.holder.token.name),
+            ),
+            Principal::Root => Actor::new("root", &source),
+        }
+        .map_err(AuthError::Database)?;
         let sudo_actor = match &principal {
             Principal::User(found) => actor.clone().in_sudo(Keep {
                 session: found.session.id,
                 clock: Arc::clone(clock),
             }),
-            Principal::Root => actor.clone(),
+            Principal::Token(_) | Principal::Root => actor.clone(),
         };
         Ok(Self {
             principal,
@@ -418,24 +452,30 @@ impl Caller {
         database: &Database,
         now_unix_ms: i64,
     ) -> Result<(), AuthError> {
-        let Principal::User(found) = &mut self.principal else {
-            return Ok(());
+        let user = match &mut self.principal {
+            Principal::User(found) => {
+                found.session = database
+                    .session_without_use(found.token.hash(), time(now_unix_ms))
+                    .await
+                    .map_err(AuthError::Database)?
+                    .ok_or(AuthError::Invalid)?;
+                found.session.user.id
+            }
+            Principal::Token(token) => {
+                token.holder = database
+                    .api_token_holder(token.hash, now_unix_ms, false)
+                    .await
+                    .map_err(AuthError::Database)?
+                    .ok_or(AuthError::Invalid)?;
+                token.holder.user.id
+            }
+            Principal::Root => return Ok(()),
         };
-        found.session = database
-            .session_without_use(found.token.hash(), time(now_unix_ms))
-            .await
-            .map_err(AuthError::Database)?
-            .ok_or(AuthError::Invalid)?;
         // An answer under way through the panel ends once the panel is
         // closed or the account lost its second factor.
         if self.on_panel {
             let public = panel::mode(database).await.map_err(AuthError::Database)? == Mode::Public;
-            if !public
-                || !database
-                    .has_totp(found.session.user.id)
-                    .await
-                    .map_err(AuthError::Database)?
-            {
+            if !public || !database.has_totp(user).await.map_err(AuthError::Database)? {
                 return Err(AuthError::Invalid);
             }
         }
@@ -455,10 +495,11 @@ impl Caller {
     /// # Errors
     ///
     /// [`Denied::SignInRequired`] for root without a session, which has
-    /// none.
+    /// none, and [`Denied::Forbidden`] for an API token.
     pub fn session(&self) -> Result<(&Authenticated, &Actor), Denied> {
         match &self.principal {
             Principal::User(found) => Ok((found, &self.actor)),
+            Principal::Token(_) => Err(Denied::Forbidden),
             Principal::Root => Err(Denied::SignInRequired),
         }
     }
@@ -491,6 +532,17 @@ impl Caller {
         resource: Resource,
         now_unix_ms: i64,
     ) -> Result<Authorized<'_, O>, Denied> {
+        if let Principal::Token(token) = &self.principal {
+            let need = self
+                .token_may(database, &token.holder, O::OPERATION, resource)
+                .await?;
+            return Ok(Authorized {
+                actor: need.map_or(Cow::Borrowed(&self.actor), |need| {
+                    Cow::Owned(self.actor.clone().requiring(need))
+                }),
+                operation: PhantomData,
+            });
+        }
         let Some(user) = self.member() else {
             return self.authorize(now_unix_ms);
         };
@@ -523,18 +575,84 @@ impl Caller {
         database: &Database,
         now_unix_ms: i64,
     ) -> Result<(Authorized<'_, ops::Read>, Visibility), Denied> {
-        let Some(user) = self.member() else {
+        let grants = if let Principal::Token(token) = &self.principal {
+            token_grants(database, &token.holder)
+                .await
+                .map_err(|cause| failed(&cause))?
+        } else if let Some(user) = self.member() {
+            database
+                .grants_of_user(user)
+                .await
+                .map_err(|cause| failed(&cause))?
+        } else {
             return Ok((self.authorize(now_unix_ms)?, Visibility::All));
         };
-        let grants = database
-            .grants_of_user(user)
-            .await
-            .map_err(|cause| failed(&cause))?;
         let permit = Authorized {
             actor: Cow::Borrowed(&self.actor),
             operation: PhantomData,
         };
         Ok((permit, Visibility::Granted(grants)))
+    }
+
+    /// Whether the token of `holder` may do `operation` on `resource`, and
+    /// what a member's grant must still give when a change is written.
+    async fn token_may(
+        &self,
+        database: &Database,
+        holder: &TokenHolder,
+        operation: Operation,
+        resource: Resource,
+    ) -> Result<Option<Need>, Denied> {
+        let project = project_of(database, resource)
+            .await
+            .map_err(|cause| failed(&cause))?;
+        // Another project looks like nothing at all.
+        if project != Some(holder.token.project) {
+            return Err(Denied::NotFound);
+        }
+        let user = holder.user.id;
+        let member = match holder.user.role {
+            Role::Owner => false,
+            Role::Member => true,
+            // A role this build does not know may do nothing.
+            _ => return Err(Denied::Forbidden),
+        };
+        let held = if member {
+            Some(
+                held_on(database, user, resource)
+                    .await
+                    .map_err(|cause| failed(&cause))?
+                    .ok_or(Denied::NotFound)?,
+            )
+        } else {
+            None
+        };
+        let need = operation.member_role().ok_or(Denied::Forbidden)?;
+        let ceiling = match holder.token.access {
+            TokenAccess::Write => GrantRole::Developer,
+            _ => GrantRole::Viewer,
+        };
+        if need > ceiling || held.is_some_and(|(_, role)| role < need) {
+            return Err(Denied::Forbidden);
+        }
+        Ok(held.map(|(scope, _)| Need {
+            user,
+            scope,
+            role: need,
+        }))
+    }
+
+    /// Refuses an API token, for what would outlive it, such as making
+    /// another secret.
+    ///
+    /// # Errors
+    ///
+    /// [`Denied::Forbidden`] for an API token.
+    pub fn not_a_token(&self) -> Result<(), Denied> {
+        match self.principal {
+            Principal::Token(_) => Err(Denied::Forbidden),
+            _ => Ok(()),
+        }
     }
 
     /// The user of a signed-in member.
@@ -568,6 +686,8 @@ impl Caller {
         match &self.principal {
             Principal::Root if operation.emergency() => Ok(&self.actor),
             Principal::Root => Err(Denied::SignInRequired),
+            // A token passes only where a resource is named.
+            Principal::Token(_) => Err(Denied::Forbidden),
             Principal::User(_) if operation.root_only() => Err(Denied::Forbidden),
             Principal::User(found) => match found.session.user.role {
                 Role::Owner => self.acting(operation, now_unix_ms),
@@ -636,6 +756,49 @@ async fn held_on(
         .granted_role(user, scope)
         .await?
         .map(|role| (scope, role)))
+}
+
+/// The project `resource` is in; `None` when there is no such resource.
+async fn project_of(database: &Database, resource: Resource) -> Result<Option<ProjectId>, DbError> {
+    let scope = match resource {
+        Resource::Project(id) | Resource::ProjectView(id) => return Ok(Some(id)),
+        Resource::Environment(id) => Some(Scope::Environment(id)),
+        Resource::App(id) => app_scope(database, id).await?,
+        Resource::Domain(id) => match database.domain(id).await?.and_then(|found| found.app_id) {
+            Some(app) => app_scope(database, app).await?,
+            None => None,
+        },
+        Resource::Deployment(id) => match database.deployment(id).await? {
+            Some(deployment) => app_scope(database, deployment.app_id).await?,
+            None => None,
+        },
+    };
+    Ok(match scope {
+        Some(Scope::Project(id)) => Some(id),
+        Some(Scope::Environment(id)) => database
+            .environment(id)
+            .await?
+            .map(|environment| environment.project_id),
+        None => None,
+    })
+}
+
+/// What a token's listings are narrowed to: its project, and in it what its
+/// user may see.
+async fn token_grants(database: &Database, holder: &TokenHolder) -> Result<Vec<Grant>, DbError> {
+    let project = holder.token.project;
+    if holder.user.role == Role::Owner {
+        return Ok(vec![Grant {
+            user: holder.user.id,
+            username: holder.user.username.clone(),
+            project,
+            environment: None,
+            role: GrantRole::Admin,
+        }]);
+    }
+    let mut grants = database.grants_of_user(holder.user.id).await?;
+    grants.retain(|grant| grant.project == project);
+    Ok(grants)
 }
 
 /// The environment of the app `id`.

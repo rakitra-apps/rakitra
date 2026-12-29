@@ -805,6 +805,44 @@ pub(crate) const IN_SUDO: &str = "SELECT EXISTS (SELECT 1 FROM sessions \
 pub(crate) const HAS_TOTP: &str =
     "SELECT EXISTS (SELECT 1 FROM credentials WHERE user_id = ?1 AND kind = 'totp')";
 
+macro_rules! api_tokens {
+    ($filter:literal) => {
+        concat!(
+            "SELECT id, user_id, project_id, name, access, created_at, expires_at, last_used_at \
+             FROM api_tokens WHERE ",
+            $filter
+        )
+    };
+}
+
+pub(crate) const API_TOKENS_OF: &str = api_tokens!("user_id = ?1 ORDER BY name");
+
+pub(crate) const API_TOKEN: &str = api_tokens!("id = ?1 AND user_id = ?2");
+
+// The token with hash ?1 that has not expired at ?2.
+pub(crate) const API_TOKEN_BY_HASH: &str = api_tokens!("token_hash = ?1 AND expires_at > ?2");
+
+pub(crate) const INSERT_API_TOKEN: &str = "INSERT INTO api_tokens \
+     (id, user_id, project_id, name, access, token_hash, created_at, expires_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+pub(crate) const DELETE_API_TOKEN: &str = "DELETE FROM api_tokens WHERE id = ?1";
+
+pub(crate) const DELETE_API_TOKENS_OF: &str = "DELETE FROM api_tokens WHERE user_id = ?1";
+
+pub(crate) const DELETE_EXPIRED_API_TOKENS_OF: &str =
+    "DELETE FROM api_tokens WHERE user_id = ?1 AND expires_at <= ?2";
+
+pub(crate) const API_TOKEN_NAMED: &str =
+    "SELECT EXISTS (SELECT 1 FROM api_tokens WHERE user_id = ?1 AND name = ?2)";
+
+pub(crate) const API_TOKEN_COUNT: &str = "SELECT count(*) FROM api_tokens WHERE user_id = ?1";
+
+// Recorded at most once a minute, so a busy pipeline does not write on
+// every request.
+pub(crate) const TOUCH_API_TOKEN: &str = "UPDATE api_tokens SET last_used_at = ?2 \
+     WHERE id = ?1 AND (last_used_at IS NULL OR last_used_at <= ?2 - 60000)";
+
 // Every session of user ?1 but ?2 (NULL keeps none).
 pub(crate) const DELETE_SESSIONS_OF: &str =
     "DELETE FROM sessions WHERE user_id = ?1 AND id IS NOT ?2";
@@ -1172,6 +1210,16 @@ pub(crate) const WRITES: &[&str] = &[
     INSERT_ROTATED_SESSION,
     DELETE_SESSION,
     DELETE_SESSIONS_OF,
+    API_TOKENS_OF,
+    API_TOKEN,
+    API_TOKEN_BY_HASH,
+    INSERT_API_TOKEN,
+    DELETE_API_TOKEN,
+    DELETE_API_TOKENS_OF,
+    DELETE_EXPIRED_API_TOKENS_OF,
+    API_TOKEN_NAMED,
+    API_TOKEN_COUNT,
+    TOUCH_API_TOKEN,
     PURGE_SESSIONS,
     SUDO_SESSION,
     DELETE_GOOD_SESSION,

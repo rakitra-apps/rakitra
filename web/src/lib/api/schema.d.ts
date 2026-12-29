@@ -72,6 +72,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/account/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own API tokens */
+        get: operations["own_tokens"];
+        put?: never;
+        /** Makes an API token for one project, in sudo mode */
+        post: operations["create_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/account/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes one of the caller's own API tokens */
+        delete: operations["delete_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/account/totp": {
         parameters: {
             query?: never;
@@ -1662,6 +1697,37 @@ export interface components {
              */
             set_by_flag: boolean;
         };
+        /** @description One API token, without its secret. */
+        ApiTokenInfo: {
+            /** @description What it may do there. */
+            access: components["schemas"]["TokenAccess"];
+            /**
+             * Format: int64
+             * @description When it was made, in Unix milliseconds.
+             */
+            created_at_unix_ms: number;
+            /**
+             * Format: int64
+             * @description When it stops working, in Unix milliseconds.
+             */
+            expires_at_unix_ms: number;
+            /** @description Its id. */
+            id: string;
+            /**
+             * Format: int64
+             * @description When it was last used, to the minute, or `null` when never.
+             */
+            last_used_at_unix_ms: number | null;
+            /** @description What its user calls it. */
+            name: string;
+            /** @description The one project it may act in. */
+            project_id: string;
+        };
+        /** @description The answer of `GET /v1/account/tokens`. */
+        ApiTokens: {
+            /** @description The tokens, by name. */
+            tokens: components["schemas"]["ApiTokenInfo"][];
+        };
         /** @description What a container app runs. */
         AppContainer: {
             /** @description The capabilities it gets on top of none, sorted. */
@@ -1964,6 +2030,13 @@ export interface components {
             network: string;
             /** @description How many processes it has. */
             processes: string;
+        };
+        /** @description A token just made. */
+        CreatedApiToken: {
+            /** @description What was made. */
+            info: components["schemas"]["ApiTokenInfo"];
+            /** @description The token, to send as `Authorization: Bearer`. Shown this once. */
+            token: components["schemas"]["Secret"];
         };
         /** @description A container or pod that was made. */
         CreatedResource: {
@@ -2444,6 +2517,23 @@ export interface components {
              *     server raises it, with `rakitra server-management`.
              */
             level: components["schemas"]["ManagementLevelName"];
+        };
+        /** @description The body of `POST /v1/account/tokens`. */
+        NewApiTokenRequest: {
+            /** @description What it may do there. */
+            access: components["schemas"]["TokenAccess"];
+            /**
+             * Format: int32
+             * @description Days until it stops working, 1 to 365; 90 when left out.
+             */
+            expires_in_days?: number | null;
+            /**
+             * @description 1 to 63 lowercase letters, digits and single hyphens, unique among
+             *     the caller's tokens.
+             */
+            name: string;
+            /** @description The one project it may act in. */
+            project_id: string;
         };
         /** @description The body of `POST /v1/environments/{id}/apps`. */
         NewAppRequest: {
@@ -3121,6 +3211,11 @@ export interface components {
             /** @description Whether strict mode is on. */
             strict: boolean;
         };
+        /**
+         * @description What a token may do in its project, never more than its user may.
+         * @enum {string}
+         */
+        TokenAccess: "read" | "write";
         /** @description The body of `PUT /v1/account/totp`. */
         TotpConfirmation: {
             /** @description A code the authenticator app shows for the new secret. */
@@ -3411,6 +3506,188 @@ export interface operations {
                 };
             };
             /** @description No such session of the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    own_tokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tokens */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiTokens"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden: an API token lists no tokens */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewApiTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description The token */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedApiToken"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: the name is taken, or too many tokens */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The CSRF token is missing or wrong */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such token of the caller's */
             404: {
                 headers: {
                     [name: string]: unknown;

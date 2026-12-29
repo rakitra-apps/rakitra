@@ -399,6 +399,10 @@ pub(super) async fn create_git_webhook(
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
     let id = id!(&uri);
+    // The secret would outlive the token.
+    if let Err(why) = caller.not_a_token() {
+        return super::denied(why);
+    }
     let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     match app_config::create_git_webhook(&app.database, &app.keyring, permit, id).await {
         Ok(secret) => answer(

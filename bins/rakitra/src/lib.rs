@@ -48,6 +48,7 @@ mod terminal;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod testing;
+mod tokens;
 mod transport;
 mod tui;
 #[cfg(test)]
@@ -66,6 +67,7 @@ use std::time::Duration;
 use clap::{Arg, ArgAction, Command};
 use rakitra_api::{ErrorCode, VersionInfo};
 use rakitra_client::SOCKET_PATH;
+use secrecy::SecretString;
 use serde::Serialize;
 
 use crate::config::{Config, LOCAL, Remote};
@@ -92,7 +94,7 @@ pub const EXIT_INTERRUPTED: u8 = 130;
 
 /// Where a run reaches rakitrad and keeps its config. Tests point each at
 /// their own.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Context {
     /// rakitrad's API socket.
     pub socket: PathBuf,
@@ -114,6 +116,8 @@ pub struct Context {
     pub stdout_check: Duration,
     /// What an `https://` remote is trusted with.
     pub tls: Tls,
+    /// An API token sent in place of the stored session: `RAKITRA_TOKEN`.
+    pub api_token: Option<SecretString>,
 }
 
 /// [`Context::stdout_check`] by default.
@@ -141,6 +145,11 @@ impl Default for Context {
             log_reopen: LOG_REOPEN,
             stdout_check: STDOUT_CHECK,
             tls: Tls::default(),
+            // Bytes that are not UTF-8 are no token, and are refused as
+            // any other: never a silent fallback to the session.
+            api_token: std::env::var_os("RAKITRA_TOKEN")
+                .filter(|value| !value.is_empty())
+                .map(|value| SecretString::from(value.to_string_lossy().into_owned())),
         }
     }
 }
@@ -327,6 +336,7 @@ where
         Some(("tui", _)) => tui::tui(context, &options, &mut io),
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
         Some(("member", sub)) => members::member(context, &options, sub, &mut io),
+        Some(("token", sub)) => tokens::token(context, &options, sub, &mut io),
         Some(("session", sub)) => account::session(context, &options, sub, &mut io),
         Some(("audit", sub)) => account::audit(context, &options, sub, &mut io),
         Some(("bridge", _)) => run_bridge(context, io.stdout),
@@ -395,6 +405,7 @@ fn command() -> Command {
         .subcommands(engines::commands())
         .subcommand(users::command())
         .subcommand(members::command())
+        .subcommand(tokens::command())
         .subcommand(account::session_command())
         .subcommand(account::audit_command())
         .subcommand(Command::new("version").about("Show the version of rakitrad"))

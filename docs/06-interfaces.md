@@ -234,6 +234,14 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 - `rakitra member add <project> <username> --role viewer|developer|admin [--environment <name>]` gives the role, in place of the one held on the same place. `rakitra member remove <project> <username> [--environment <name>]` takes it back. Both need sudo mode, so the CLI asks for the caller's password again.
 - These take an owner or an admin of the place. With `--json`, `list` and `add` print the API response as it is, and `remove` prints nothing.
 
+### API tokens
+
+[ADR 0059](adr/0059-api-tokens.md).
+
+- `rakitra token create <name> --project <project> [--access read|write] [--expires <days>]` makes a token (`read` and 90 days by default) and prints it once. It needs sudo mode, so the CLI asks for the password again. With `--json` it prints the API response, token included.
+- `rakitra token list` lists your tokens (`NAME  PROJECT  ACCESS  EXPIRES (UTC)  LAST USED (UTC)`). `rakitra token delete <name>` removes one at once.
+- When `RAKITRA_TOKEN` is set and not empty, every command that calls the API sends it in place of the stored session, to the remote the command would use. A value that is not an API token is refused (code 2), never skipped in favour of the session. `login`, `logout` and `remote` do not use it.
+
 ### Sessions
 
 [ADR 0009](adr/0009-api-authentication.md)

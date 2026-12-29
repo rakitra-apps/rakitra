@@ -110,7 +110,10 @@ const HOST: &str = "rakitra";
 /// The prefix of a session token.
 const TOKEN_PREFIX: &str = "rks1_";
 
-/// The hex digits after [`TOKEN_PREFIX`].
+/// How an API token starts.
+const API_TOKEN_PREFIX: &str = "rkt1_";
+
+/// The hex digits after the prefix of a token.
 const TOKEN_DIGITS: usize = 64;
 
 /// Why a request got no answer the caller can use.
@@ -180,9 +183,13 @@ impl SessionToken {
     /// [`InvalidToken`] when `text` is not `rks1_` and 64 lowercase hex
     /// digits.
     pub fn new(text: SecretString) -> Result<Self, InvalidToken> {
+        Self::with_prefix(text, TOKEN_PREFIX)
+    }
+
+    fn with_prefix(text: SecretString, prefix: &str) -> Result<Self, InvalidToken> {
         let valid = text
             .expose_secret()
-            .strip_prefix(TOKEN_PREFIX)
+            .strip_prefix(prefix)
             .is_some_and(|digits| {
                 digits.len() == TOKEN_DIGITS
                     && digits
@@ -196,6 +203,17 @@ impl SessionToken {
             .ok_or(InvalidToken)?;
         header.set_sensitive(true);
         Ok(Self { text, header })
+    }
+
+    /// Checks `text` as an API token (ADR 0059), which is sent the same
+    /// way. A script brings one; it is never stored.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidToken`] when `text` is not `rkt1_` and 64 lowercase hex
+    /// digits.
+    pub fn api(text: SecretString) -> Result<Self, InvalidToken> {
+        Self::with_prefix(text, API_TOKEN_PREFIX)
     }
 
     /// The token, to store it.

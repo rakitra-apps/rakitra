@@ -150,6 +150,14 @@ macro_rules! define_name {
 }
 
 define_name! {
+    /// The name a user gives an API token, to tell their tokens apart.
+    TokenName,
+    max = 63,
+    reserved = [],
+    expecting = "a token name"
+}
+
+define_name! {
     /// The name of a project, which groups environments and apps.
     ProjectName,
     max = 63,

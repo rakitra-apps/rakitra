@@ -82,3 +82,4 @@ The initial concept decisions (licence, multi-server, DNS-01, distributions, dom
 | [0056](0056-browser-terminal.md) | The terminal in the browser | Proposed |
 | [0057](0057-terminal-ui.md) | The terminal UI | Proposed |
 | [0058](0058-rbac.md) | Roles and project scopes | Accepted |
+| [0059](0059-api-tokens.md) | API tokens | Accepted |

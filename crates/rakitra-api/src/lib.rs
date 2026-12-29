@@ -32,6 +32,7 @@ mod members;
 mod panel;
 mod server_management;
 mod servers;
+mod tokens;
 mod usage;
 mod workloads;
 
@@ -112,6 +113,10 @@ pub use server_management::{
 pub use servers::{
     AGENT_JOIN_PATH, JoinRequest, JoinResponse, NewServerRequest, SERVER_PATH, WorkerInvite,
 };
+pub use tokens::{
+    ACCOUNT_TOKEN_PATH, ACCOUNT_TOKENS_PATH, ApiTokenInfo, ApiTokens, CreatedApiToken,
+    NewApiTokenRequest, TokenAccess,
+};
 pub use usage::{
     APP_USAGE_PATH, AppUsageInfo, BuildLogChunk, DEPLOYMENT_BUILD_LOG_PATH, SERVER_USAGE_PATH,
     ServerUsage,
@@ -184,6 +189,8 @@ pub const PATHS: &[&str] = &[
     RECOVERY_CODES_PATH,
     ACCOUNT_SESSIONS_PATH,
     ACCOUNT_SESSION_PATH,
+    ACCOUNT_TOKENS_PATH,
+    ACCOUNT_TOKEN_PATH,
     TOTP_PATH,
     AGENT_JOIN_PATH,
     APPS_PATH,
@@ -1059,6 +1066,11 @@ impl ErrorCode {
     GrantInfo,
     Grants,
     SetGrantRequest,
+    TokenAccess,
+    ApiTokenInfo,
+    ApiTokens,
+    NewApiTokenRequest,
+    CreatedApiToken,
     ProjectInfo,
     Projects,
     NewProjectRequest,
@@ -1213,7 +1225,7 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    let accounts = members::add_paths(workloads::add_paths(account_paths()));
+    let accounts = tokens::add_paths(members::add_paths(workloads::add_paths(account_paths())));
     let apps = audit::add_paths(app_config::add_paths(connections::add_paths(accounts)));
     let panel = logs::add_paths(panel::add_paths(hooks::add_paths(deployments::add_paths(
         apps,
@@ -2267,6 +2279,8 @@ mod tests {
             (RECOVERY_CODES_PATH.to_owned(), set(&["post"])),
             (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
             (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
+            (ACCOUNT_TOKENS_PATH.to_owned(), set(&["get", "post"])),
+            (ACCOUNT_TOKEN_PATH.to_owned(), set(&["delete"])),
             (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
             (AGENT_JOIN_PATH.to_owned(), set(&["post"])),
             (APPS_PATH.to_owned(), set(&["get"])),
@@ -2481,7 +2495,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (103, 12));
+        assert_eq!((signed, by_root), (106, 12));
     }
 
     #[test]
@@ -2490,6 +2504,7 @@ mod tests {
 
         for (path, method) in [
             (ACCOUNT_SESSION_PATH, "delete"),
+            (ACCOUNT_TOKEN_PATH, "delete"),
             (USER_PATH, "delete"),
             (PROJECT_PATH, "get"),
             (PROJECT_PATH, "delete"),
@@ -2636,6 +2651,7 @@ mod tests {
             (APP_STRICT_PATH, "put", "StrictRequest"),
             (PROJECT_GRANTS_PATH, "put", "SetGrantRequest"),
             (ENVIRONMENT_GRANTS_PATH, "put", "SetGrantRequest"),
+            (ACCOUNT_TOKENS_PATH, "post", "NewApiTokenRequest"),
             (APP_DOMAINS_PATH, "post", "NewDomainRequest"),
             (APP_ENV_VAR_PATH, "put", "EnvValueRequest"),
             (APP_GIT_PATH, "put", "GitSourceRequest"),

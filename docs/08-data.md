@@ -42,7 +42,7 @@ SQLite is accessed through `rakitra-db`, which uses `rusqlite` with a bundled SQ
 | Infrastructure | `servers`, `backups` |
 | Trail | `audit_log` (append-only) |
 
-Tables such as `api_tokens`, `devices`, `vpn_peers`, `databases` and `backups` belong to later phases and do not exist yet.
+Tables such as `devices`, `vpn_peers`, `databases` and `backups` belong to later phases and do not exist yet.
 
 IDs are UUIDv7 (time ordered) wrapped in Rust newtypes (`AppId`, `UserId`, …) so they cannot be mixed up. The ID types are in `rakitra-core`. There is only one text form: 36 lowercase hexadecimal characters with hyphens (`0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f`). Uppercase, braces, the `urn:uuid:` prefix, missing hyphens, versions other than 7 and variants other than RFC 9562 are rejected when parsing, so an ID never has two spellings.
 
@@ -124,6 +124,7 @@ Env var values are sealed by `rakitra-crypto` ([ADR 0008](adr/0008-secret-encryp
 | `users` | `id`, `username` | UUIDv7. Username follows the name rules, 1 to 32 characters, unique. |
 | `users` | `role` | `owner` or `member`. What a member may do is in `grants` (migration 0032, [ADR 0058](adr/0058-rbac.md)). |
 | `grants` | `user_id`, `project_id`, `environment_id`, `role`, `created_at` | `role` is `viewer`, `developer` or `admin`; `environment_id` is NULL for the whole project. One grant per user and scope. Rows go with their user, project or environment. |
+| `api_tokens` | `id`, `user_id`, `project_id`, `name`, `access`, `token_hash`, `created_at`, `expires_at`, `last_used_at` | Migration 0033 ([ADR 0059](adr/0059-api-tokens.md)). `access` is `read` or `write`; `token_hash` is a labelled SHA-256, 32 bytes, unique. `name` is unique per user, at most 32 tokens each. `last_used_at` is kept to the minute. Rows go with their user or project. |
 | `credentials` | `user_id`, `kind`, `slot` | Primary key. `kind` is `password`, `totp` or `recovery`. Slot 0 for password and TOTP, 0 to 9 for recovery codes. |
 | `credentials` | `value` | Password: version 1 hash, exactly 49 bytes. TOTP: sealed secret format version 1, exactly 65 bytes. Recovery: SHA-256, 32 bytes. |
 | `credentials` | `key_id` | TOTP only, equal to the key id in the sealed header, as for `env_vars`. |

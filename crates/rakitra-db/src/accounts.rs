@@ -232,6 +232,7 @@ fn revoke_others(tx: &rusqlite::Connection, key: &str, keep: Option<Keep>) -> Re
         None => None,
     };
     tx.execute(sql::DELETE_SESSIONS_OF, params![key, kept])?;
+    tx.execute(sql::DELETE_API_TOKENS_OF, [key])?;
     Ok(())
 }
 

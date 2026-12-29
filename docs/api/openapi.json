@@ -281,6 +281,226 @@
         ]
       }
     },
+    "/v1/account/tokens": {
+      "get": {
+        "summary": "The caller's own API tokens",
+        "operationId": "own_tokens",
+        "responses": {
+          "200": {
+            "description": "The tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiTokens"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: an API token lists no tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Makes an API token for one project, in sudo mode",
+        "operationId": "create_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewApiTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedApiToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such project, or no grant there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "conflict: the name is taken, or too many tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/account/tokens/{id}": {
+      "delete": {
+        "summary": "Deletes one of the caller's own API tokens",
+        "operationId": "delete_token",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The token's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The CSRF token is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such token of the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/account/totp": {
       "put": {
         "summary": "Confirms the secret started with a code, turning TOTP on with new recovery codes; every other session of the caller's is revoked",
@@ -11833,6 +12053,71 @@
         },
         "additionalProperties": false
       },
+      "ApiTokenInfo": {
+        "type": "object",
+        "description": "One API token, without its secret.",
+        "required": [
+          "id",
+          "name",
+          "project_id",
+          "access",
+          "created_at_unix_ms",
+          "expires_at_unix_ms",
+          "last_used_at_unix_ms"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/TokenAccess",
+            "description": "What it may do there."
+          },
+          "created_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was made, in Unix milliseconds."
+          },
+          "expires_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it stops working, in Unix milliseconds."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "last_used_at_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was last used, to the minute, or `null` when never."
+          },
+          "name": {
+            "type": "string",
+            "description": "What its user calls it."
+          },
+          "project_id": {
+            "type": "string",
+            "description": "The one project it may act in."
+          }
+        }
+      },
+      "ApiTokens": {
+        "type": "object",
+        "description": "The answer of `GET /v1/account/tokens`.",
+        "required": [
+          "tokens"
+        ],
+        "properties": {
+          "tokens": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiTokenInfo"
+            },
+            "description": "The tokens, by name."
+          }
+        }
+      },
       "AppContainer": {
         "type": "object",
         "description": "What a container app runs.",
@@ -12464,6 +12749,24 @@
           }
         },
         "additionalProperties": false
+      },
+      "CreatedApiToken": {
+        "type": "object",
+        "description": "A token just made.",
+        "required": [
+          "token",
+          "info"
+        ],
+        "properties": {
+          "info": {
+            "$ref": "#/components/schemas/ApiTokenInfo",
+            "description": "What was made."
+          },
+          "token": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "The token, to send as `Authorization: Bearer`. Shown this once."
+          }
+        }
       },
       "CreatedResource": {
         "type": "object",
@@ -13585,6 +13888,39 @@
           "level": {
             "$ref": "#/components/schemas/ManagementLevelName",
             "description": "The new level. It may not be above the current one: only root on the\nserver raises it, with `rakitra server-management`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewApiTokenRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/account/tokens`.",
+        "required": [
+          "name",
+          "project_id",
+          "access"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/TokenAccess",
+            "description": "What it may do there."
+          },
+          "expires_in_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Days until it stops working, 1 to 365; 90 when left out.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 63 lowercase letters, digits and single hyphens, unique among\nthe caller's tokens."
+          },
+          "project_id": {
+            "type": "string",
+            "description": "The one project it may act in."
           }
         },
         "additionalProperties": false
@@ -15057,6 +15393,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "TokenAccess": {
+        "type": "string",
+        "description": "What a token may do in its project, never more than its user may.",
+        "enum": [
+          "read",
+          "write"
+        ]
       },
       "TotpConfirmation": {
         "type": "object",

@@ -153,6 +153,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 32,
         sql: include_str!("../migrations/0032_roles.sql"),
     },
+    Migration {
+        version: 33,
+        sql: include_str!("../migrations/0033_api_tokens.sql"),
+    },
 ];
 
 /// The migrations that rebuild a table other tables point at. SQLite cannot

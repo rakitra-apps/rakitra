@@ -18,6 +18,8 @@ Worker join (`POST /v1/agent/join`) does not use a session either. The proof is 
 
 `POST /v1/apps/{id}/connections` needs sudo mode when the body names an address, and `PUT /v1/apps/{id}/strict` when it turns strict mode off ([ADR 0049](../adr/0049-app-connections.md)). This test sends the body `{}`, so both rows are `ok` outside sudo mode.
 
+No column sends an API token ([ADR 0059](../adr/0059-api-tokens.md)). A token passes only the operations on a resource in its project that a `viewer` (read) or a `developer` (write) may call, never more than its user may, except making a webhook secret; the `api::tokens` and `access` tests check this.
+
 `GET /v1/servers/{id}/containers/{engine}/{name}/terminal` opens a WebSocket. A browser always sends `Origin` with one, so a cookie request without it is `forbidden`, as the test sends it.
 
 Columns. The test reads the table by its header row, which is currently written in Indonesian, so the headings are listed here with their meaning:
@@ -44,6 +46,7 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | DELETE | `/v1/account/sessions/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | ok | ok | ok | ok |
 | DELETE | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
+| DELETE | `/v1/account/tokens/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | ok | ok | ok | ok |
 | DELETE | `/v1/apps/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | forbidden | ok | not_found |
 | DELETE | `/v1/apps/{id}/connections/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | ok | ok | not_found |
 | DELETE | `/v1/apps/{id}/env/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | ok | ok | not_found |
@@ -67,6 +70,7 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | DELETE | `/v1/projects/{id}/grants/{username}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | ok | not_found |
 | DELETE | `/v1/environments/{id}/grants/{username}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | ok | not_found |
 | GET | `/v1/account/sessions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | ok |
+| GET | `/v1/account/tokens` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | ok |
 | GET | `/v1/apps` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
 | GET | `/v1/apps/{id}/connections` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
@@ -110,6 +114,7 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | GET | `/v1/version` | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |
 | POST | `/v1/account/recovery-codes` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
 | POST | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
+| POST | `/v1/account/tokens` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
 | POST | `/v1/agent/join` | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |
 | POST | `/v1/apps/{id}/connections` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | ok | ok | not_found |
 | POST | `/v1/apps/{id}/deployments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | ok | ok | not_found |

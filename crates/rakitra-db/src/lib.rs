@@ -45,6 +45,9 @@ mod acme_consent_tests;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod acme_tests;
+mod api_tokens;
+#[cfg(test)]
+mod api_tokens_tests;
 mod app_connections;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -131,6 +134,7 @@ pub use acme::{
     MAX_ATTEMPT_ERROR_LEN, MAX_ATTEMPT_FAILURES,
 };
 pub use acme_consent::{AcmeCa, AcmeConsent};
+pub use api_tokens::{ApiTokenRecord, MAX_API_TOKENS, NewApiToken, TokenAccess, TokenHolder};
 pub use app_connections::{
     AppConnection, AppNetwork, ConnectionTarget, NetworkedApp, NewTarget, ServerNetwork,
 };

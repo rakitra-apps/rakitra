@@ -182,6 +182,11 @@ define_id! {
 }
 
 define_id! {
+    /// Identifies an API token, to list and delete it. Never the token.
+    ApiTokenId
+}
+
+define_id! {
     /// Identifies a release: one build of an app, kept in its own directory.
     ReleaseId
 }
