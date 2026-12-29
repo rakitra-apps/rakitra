@@ -15,7 +15,7 @@ The detailed steps for [Phase 3 of the roadmap](../10-roadmap.md#phase-3-full-au
 
 ## M2 · Managed databases and backups
 
-- [ ] **2.1** ⬜ 🔒 📝 Design: engines, native packages or containers, credentials, network access, resource limits, workers, and the `databases` and `backups` tables.
+- [x] **2.1** ✅ 🔒 📝 Design ([ADR 0062](../adr/0062-managed-databases.md), [ADR 0063](../adr/0063-backups.md)): engines, containers or native packages, credentials, network access, limits, and backups.
 - [ ] **2.2** ⬜ 🔒 PostgreSQL, native and in a container, attached to an app through an encrypted env var.
 - [ ] **2.3** ⬜ 🔒 MariaDB or MySQL, and Valkey or Redis.
 - [ ] **2.4** ⬜ 🔒 MongoDB (containers only).
