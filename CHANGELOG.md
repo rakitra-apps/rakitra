@@ -4,6 +4,8 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
 ### Added
 
 - An app can declare connections to other apps of its server or to a loopback or private address (`rakitra app connect`), and can be made strict (`rakitra app strict <app> on`) so it reaches only the internet, DNS and its connections ([ADR 0049](docs/adr/0049-app-connections.md)). A source finds a target in `RAKITRA_CONNECT_<NAME>`; redeploy it after adding a connection. The rules are `nftables` rules, loaded at boot by the new `rakitra-connections` service. They cover native, Podman and Docker apps. (55095af, 6192593, 5235483)
@@ -166,7 +168,8 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 - Cara melaporkan kerentanan secara privat di `SECURITY.md`. (deea72f)
 - Setiap rilis menyertakan binary static `rakitrad` dan `rakitra-helper` untuk x86_64 dan aarch64, dengan `SHA256SUMS` yang ditandatangani cosign. Cara memeriksanya ada di [docs/04-security.md](docs/04-security.md#supply-chain). (#17)
 
-[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/rakitra-apps/rakitra/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/rakitra-apps/rakitra/compare/fd021f6...v0.2.2
 [0.2.1]: https://github.com/rakitra-apps/rakitra/compare/v0.2.0...fd021f6
 [0.2.0]: https://github.com/rakitra-apps/rakitra/compare/v0.1.0...v0.2.0

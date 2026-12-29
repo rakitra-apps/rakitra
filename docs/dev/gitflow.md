@@ -46,7 +46,7 @@ All work, including documentation changes, uses Gitflow. Collaborators (external
 - A commit may not contain secrets, large binaries or build output.
 - The body explains **why**, not what the diff already shows.
 
-**Exceptions.** The history of `main` and `develop` is never rewritten. Commits that break the rules and have already been merged are listed one by one, with full id and reason, in the `EXEMPT` list in `xtask/src/commits.rs`. `cargo xtask commits` still shows them with their reason but does not fail on them. Adding an entry needs the owner's approval. They are `c2f6682` (#7), whose subject is 77 characters long because of the ` (#7)` suffix from the squash merge, and 16 commits merged before the gate first ran on them, accepted for release 0.2.0 (owner decision, 2026-12-26).
+**Exceptions.** The history of `main` and `develop` is never rewritten. Commits that break the rules and have already been merged are listed one by one, with full id and reason, in the `EXEMPT` list in `xtask/src/commits.rs`. `cargo xtask commits` still shows them with their reason but does not fail on them. Adding an entry needs the owner's approval. They are `c2f6682` (#7), whose subject is 77 characters long because of the ` (#7)` suffix from the squash merge, and 16 commits merged before the gate first ran on them, accepted for release 0.2.0 (owner decision, 2026-12-26). Release 0.3.0 adds 36 Phase 2 commits, found by the release check after they had reached `develop` (owner decision, 2026-12-29).
 
 ## Feature and bugfix flow
 
