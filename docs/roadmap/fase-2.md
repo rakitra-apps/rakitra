@@ -118,7 +118,7 @@ VPN devices belong to Phase 3.
 - [x] **6.2** ✅ 🔒 Self review, `/code-review` and `/security-review` of the whole phase diff.
 - [x] **6.3** ✅ Acceptance test of the final goal on a 1 vCPU / 512 MB VM, with memory measurements against the budgets.
 - [x] **6.4** ✅ User documentation: containers, connections, server management, web UI and terminal UI ([guides](../guides/containers.md)).
-- [ ] **6.5** ⬜ Release `v0.3.0`.
+- [x] **6.5** ✅ Release `v0.3.0` (2026-12-29).
 
 ## Owner decisions
 
