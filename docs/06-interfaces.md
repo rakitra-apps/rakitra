@@ -365,6 +365,8 @@ In development (Phase 2). `rakitra tui` runs in the terminal, on the server (ove
 | Apps | start | Every app with status, CPU, memory and last deployment. `d` deploys. |
 | App | `enter` on an app | Tabs for the log, deployments, releases, domains, env vars and connections. `enter` on a deployment follows its build output, on a release rolls back to it, on an env var shows its value. |
 | Panel | `p` | The panel's address and whether it is public or private; switches both. |
+| Databases | `b` | Every managed database with its engine, runtime, state and attached apps. `x` deletes one. |
+| Backups | `enter` on a database, or `o` on Databases | The backups, the schedule and the last restore. `b` backs up now; `enter` on a stored backup of a database restores it. `o` shows every backup and Rakitra's own database (owner). |
 | Members | `m` on an app | Who holds a role in the app's project or one of its environments; gives and takes roles. |
 | Users | `u` | For an owner: add and remove users, set a password, sign a user out everywhere and reset a second factor. |
 | Account | `a` | Your API tokens (make and delete; a new token is shown once) and passkeys (remove; they are added in the web panel). |
@@ -373,7 +375,7 @@ In development (Phase 2). `rakitra tui` runs in the terminal, on the server (ove
 
 The keys of the page shown are listed at the bottom. Whatever stops or removes something asks first. What the server management level does not allow is refused by the server, and the answer is shown.
 
-Creating projects, apps, containers, pods and stacks, building and pushing images, registry logins, Git sources, DNS providers, manual certificates, your own sessions and the audit log stay in the CLI and the web UI. A shell in a container is `rakitra terminal`.
+Creating projects, apps, containers, pods and stacks, building and pushing images, registry logins, Git sources, DNS providers, manual certificates, your own sessions, the audit log, creating and attaching databases, backup schedules and the backup storage stay in the CLI and the web UI. A shell in a container is `rakitra terminal`.
 
 The TUI uses the same semantic tokens as the web UI ([07-web-ui-design](07-web-ui-design.md#tui)): status is always shown as label plus colour and stays readable on a 16 colour terminal.
 
@@ -388,6 +390,8 @@ ssh -L 127.0.0.1:8080:/run/rakitra/rakitrad/api.sock user@server
 ```
 
 The SSH user must be in the `rakitra` group. `api.sock` answers only to local names in `Host` and `Origin`.
+
+The Databases page lists, creates, attaches and deletes databases, and on one database it backs up, schedules and restores. The Backups page (owner) sets the storage, backs up Rakitra's own database and lists every backup.
 
 Pages: server overview, projects with apps and databases, deployments (live build logs), domains and SSL, env and secrets, backups, servers, users and access, VPN devices, audit log and settings.
 

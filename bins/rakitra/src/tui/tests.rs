@@ -7,7 +7,8 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::screen::{Command, Page, Tab, Tone};
+use super::modal::Modal;
+use super::screen::{Command, Content, DatabaseRef, Item, Page, Row, Tab, Tone};
 use super::server::{self, Engine, Kind};
 use super::state::State;
 use super::view::{self, Theme};
@@ -326,4 +327,60 @@ fn a_failed_load_takes_loading_off() {
     assert!(screen(&mut state, Theme::Plain).contains("Loading…"));
     state.give_up_loading();
     assert!(screen(&mut state, Theme::Plain).contains("Nothing to show."));
+}
+
+#[test]
+fn b_opens_the_databases_and_a_restore_asks_first() {
+    let mut state = listed(&["web"]);
+    press(&mut state, &[KeyCode::Char('b')]);
+    assert_eq!(state.page, Page::Databases);
+    let database = DatabaseRef {
+        id: "0199".to_owned(),
+        name: "shop".to_owned(),
+    };
+    state.replace(Page::Backups(Some(database)), None);
+    state.show(Content {
+        lines: Vec::new(),
+        header: &["STARTED"],
+        rows: vec![Row {
+            cells: vec![("now".to_owned(), Tone::Plain)],
+            item: Item::Backup {
+                id: "0200".to_owned(),
+                stored: true,
+            },
+        }],
+    });
+    assert!(matches!(
+        press(&mut state, &[KeyCode::Enter]),
+        Command::None
+    ));
+    assert!(matches!(state.modal, Some(Modal::Confirm { .. })));
+    assert!(matches!(
+        press(&mut state, &[KeyCode::Char('n')]),
+        Command::None
+    ));
+    assert!(state.modal.is_none());
+}
+
+#[test]
+fn a_backup_that_is_not_stored_cannot_be_restored() {
+    let mut state = listed(&["web"]);
+    state.replace(Page::Backups(None), None);
+    state.show(Content {
+        lines: Vec::new(),
+        header: &["STARTED"],
+        rows: vec![Row {
+            cells: vec![("now".to_owned(), Tone::Plain)],
+            item: Item::Backup {
+                id: "0200".to_owned(),
+                stored: false,
+            },
+        }],
+    });
+    press(&mut state, &[KeyCode::Enter]);
+    assert!(state.modal.is_none());
+    assert!(matches!(
+        press(&mut state, &[KeyCode::Char('b')]),
+        Command::Act(_)
+    ));
 }

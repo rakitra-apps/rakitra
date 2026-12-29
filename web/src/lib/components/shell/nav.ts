@@ -7,6 +7,8 @@ import type { MessageKey } from '../../i18n/index.ts';
 export const pages: { href: string; label: MessageKey; mark: string; owner?: boolean }[] = [
   { href: '/', label: 'nav.overview', mark: '◉' },
   { href: '/projects', label: 'projects.title', mark: '▤' },
+  { href: '/databases', label: 'databases.title', mark: '◫' },
+  { href: '/backups', label: 'backups.title', mark: '↥', owner: true },
   { href: '/dns-providers', label: 'dns.title', mark: '◇', owner: true },
   { href: '/containers', label: 'docker.title', mark: '▦', owner: true },
   { href: '/services', label: 'services.title', mark: '▥', owner: true },

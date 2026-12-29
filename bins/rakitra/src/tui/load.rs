@@ -8,11 +8,16 @@ use rakitra_api::{
     BuildLogChunk, DEPLOYMENT_BUILD_LOG_PATH, Deployments, Domains, EnvVars, Logs, PANEL_PATH,
     PanelStatus, Releases,
 };
+use rakitra_api::{
+    BACKUP_SCHEDULE_PATH, BACKUPS_PATH, Backups, DATABASE_BACKUPS_PATH, DATABASES_PATH,
+    DatabaseBackups, Databases, OwnBackupSchedule,
+};
 use rakitra_client::{Client, Error};
 
 use super::access;
 use super::app::{self, LOG_LINES};
 use super::apps;
+use super::databases;
 use super::screen::{AccountTab, Content, Page, Tab, Tone};
 use super::server::{self, Engine, Kind, ServerRef};
 use super::settings;
@@ -147,6 +152,21 @@ pub(super) async fn load(client: &mut Client, state: &mut State) -> Result<(), E
             let content = settings::panel(&status);
             state.panel = Some(status);
             content
+        }
+        Page::Databases => {
+            let found: Databases = client.get(DATABASES_PATH).await?;
+            databases::databases(&found.databases)
+        }
+        Page::Backups(Some(database)) => {
+            let found: DatabaseBackups = client
+                .get(&path(DATABASE_BACKUPS_PATH, &database.id)?)
+                .await?;
+            databases::backups(&found.backups, found.schedule, found.restore.as_ref())
+        }
+        Page::Backups(None) => {
+            let found: Backups = client.get(BACKUPS_PATH).await?;
+            let own: OwnBackupSchedule = client.get(BACKUP_SCHEDULE_PATH).await?;
+            databases::backups(&found.backups, own.schedule, None)
         }
         Page::Users => {
             let found: Users = client.get(USERS_PATH).await?;

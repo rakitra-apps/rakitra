@@ -11,6 +11,7 @@ use super::access::{self, Named};
 use super::act::Action;
 use super::app::{self, Build};
 use super::apps::Stats;
+use super::databases;
 use super::modal::{Form, Modal};
 use super::screen::{AccountTab, AppRef, Command, Content, Item, Page, ProjectRef, Tab, Tone};
 use super::server::{self, Engine, Kind};
@@ -130,6 +131,8 @@ impl State {
             Page::Apps
             | Page::Panel
             | Page::Servers
+            | Page::Databases
+            | Page::Backups(..)
             | Page::Server(..)
             | Page::Users
             | Page::Members(..)
@@ -198,6 +201,14 @@ impl State {
                 self.open(Page::Server(server, Kind::Containers, Engine::Podman))
             }
             (Some(Item::Resource { name, .. }), _) => self.enter_resource(&name),
+            (Some(Item::Database(database)), _) => self.open(Page::Backups(Some(database))),
+            (Some(Item::Backup { id, stored: true }), _) => {
+                if let Page::Backups(Some(database)) = &self.page {
+                    let asked = databases::restore(database, &id);
+                    self.confirm(asked);
+                }
+                Command::None
+            }
             _ => Command::None,
         }
     }
@@ -276,6 +287,7 @@ impl State {
             }
             (Page::Apps, KeyCode::Char('p'), _) => return self.open(Page::Panel),
             (Page::Apps, KeyCode::Char('v'), _) => return self.open(Page::Servers),
+            (Page::Apps, KeyCode::Char('b'), _) => return self.open(Page::Databases),
             (Page::Apps, KeyCode::Char('u'), _) => return self.open(Page::Users),
             (Page::Apps, KeyCode::Char('a'), _) => {
                 return self.open(Page::Account(AccountTab::Tokens));
@@ -389,6 +401,23 @@ impl State {
         }
     }
 
+    /// The keys of the database and backup pages.
+    fn database_key(&mut self, code: KeyCode) -> Command {
+        let selected = self.selected().cloned();
+        match (&self.page, code, selected) {
+            (Page::Databases, KeyCode::Char('o'), _) => return self.open(Page::Backups(None)),
+            (Page::Databases, KeyCode::Char('x'), Some(Item::Database(database))) => {
+                self.confirm(databases::remove(&database));
+            }
+            (Page::Backups(database), KeyCode::Char('b'), _) => {
+                let action = databases::back_up(database.as_ref());
+                return self.send(action);
+            }
+            _ => {}
+        }
+        Command::None
+    }
+
     /// The keys of a page of a server.
     fn server_key(&mut self, code: KeyCode) -> Command {
         let Page::Server(server, kind, engine) = self.page.clone() else {
@@ -494,6 +523,9 @@ impl State {
                 Command::None
             }
             code if matches!(self.page, Page::Server(..)) => self.server_key(code),
+            code if matches!(self.page, Page::Databases | Page::Backups(..)) => {
+                self.database_key(code)
+            }
             code if matches!(
                 self.page,
                 Page::Users | Page::Members(..) | Page::Account(..)

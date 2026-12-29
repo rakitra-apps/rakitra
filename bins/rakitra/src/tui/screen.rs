@@ -78,6 +78,13 @@ impl Tab {
     }
 }
 
+/// The database a page is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DatabaseRef {
+    pub(super) id: String,
+    pub(super) name: String,
+}
+
 /// A project, as the page of its members names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ProjectRef {
@@ -128,6 +135,10 @@ pub(super) enum Page {
     Server(ServerRef, Kind, Engine),
     /// The log of a container or service of a server, at this path.
     ServerLog(ServerRef, String, String),
+    /// Every managed database.
+    Databases,
+    /// The backups of a database, or else every backup.
+    Backups(Option<DatabaseRef>),
     /// Every user.
     Users,
     /// Who holds a role in a project.
@@ -156,6 +167,11 @@ pub(super) enum Item {
     Resource {
         name: String,
         id: String,
+    },
+    Database(DatabaseRef),
+    Backup {
+        id: String,
+        stored: bool,
     },
     User {
         id: String,

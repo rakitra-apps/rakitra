@@ -12,6 +12,8 @@ for (const [path, heading] of [
   ['/audit', 'Audit log'],
   ['/settings', 'Settings'],
   ['/projects', 'Projects'],
+  ['/databases', 'Databases'],
+  ['/backups', 'Backups'],
 ] as const) {
   test(`${path} has no accessibility violation`, async ({ page }) => {
     await serve(page);

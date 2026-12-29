@@ -8,6 +8,7 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 - Managed databases ([ADR 0062](docs/adr/0062-managed-databases.md)): PostgreSQL, MariaDB, Valkey and MongoDB, each in a rootless Podman container, or PostgreSQL from the distribution's package. `rakitra db create|list|attach|detach|delete` manages them; attaching gives an app an encrypted `DATABASE_URL`. On the main server with systemd only. The database moves to schema 35.
 - Backups of managed databases to S3 compatible storage, encrypted before upload, on demand or on a schedule that keeps a number of them ([ADR 0063](docs/adr/0063-backups.md)): `rakitra backup storage|list|run|schedule|unschedule`. Keep a copy of the master key apart from the storage; a backup cannot be opened without it. The database moves to schema 36.
+- Databases and Backups pages in the web panel, and in `rakitra tui` (`b` from the app list) listing, deletion, backup now and restore.
 - Restoring a backup into a database of the same engine: `rakitra backup restore`. PostgreSQL keeps its old content when a restore fails.
 - Backups of Rakitra's own database, on demand or on a schedule: `rakitra backup run|schedule|unschedule --rakitra`. `rakitrad open-backup` decrypts a downloaded backup with a copy of the master key, for restoring by hand.
 - Export of the audit log as JSON lines: `rakitra audit export`.
