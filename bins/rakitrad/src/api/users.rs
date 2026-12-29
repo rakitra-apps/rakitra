@@ -9,7 +9,7 @@ use axum::extract::{Request, State};
 use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use rakitra_api::{ErrorCode, NewPasswordRequest, NewUserRequest, Users};
+use rakitra_api::{ErrorCode, NewPasswordRequest, NewUserRequest, Role, Users};
 use rakitra_core::UserId;
 use secrecy::SecretString;
 use tracing::error;
@@ -67,6 +67,9 @@ pub(super) async fn create(
             Ok(new) => new,
             Err(refused) => return refused,
         };
+        if new.role.is_some_and(|role| role != Role::Owner) {
+            return failure(ErrorCode::BadRequest);
+        }
         let password = SecretString::from(new.password.expose());
         users::create_first_owner(&app.database, permit, &new.username, &password).await
     } else {
@@ -78,8 +81,14 @@ pub(super) async fn create(
             Ok(new) => new,
             Err(refused) => return refused,
         };
+        let role = match new.role {
+            None | Some(Role::Member) => rakitra_db::Role::Member,
+            Some(Role::Owner) => rakitra_db::Role::Owner,
+            // A role this build cannot name.
+            Some(_) => return failure(ErrorCode::BadRequest),
+        };
         let password = SecretString::from(new.password.expose());
-        users::create(&app.database, permit, &new.username, &password).await
+        users::create(&app.database, permit, &new.username, role, &password).await
     };
     match made {
         Ok(user) => answer(StatusCode::CREATED, &user_info(&user)),
@@ -316,7 +325,7 @@ mod tests {
 
         assert_eq!(made.status, 201, "{made:?}");
         assert_eq!(made.json()["username"], "dev");
-        assert_eq!(made.json()["role"], "owner");
+        assert_eq!(made.json()["role"], "member");
         let body = listed.json();
         let names: Vec<&str> = body["users"]
             .as_array()
@@ -372,7 +381,7 @@ mod tests {
                 "POST",
                 USERS_PATH,
                 &auth,
-                Some(&json!({"username": "dev", "password": PASSWORD, "role": "owner"})),
+                Some(&json!({"username": "dev", "password": PASSWORD, "role": "auditor"})),
             )
             .await;
 

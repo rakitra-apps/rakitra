@@ -74,6 +74,8 @@ pub enum Operation {
     /// Create or delete environments and delete apps: what an admin of the
     /// scope may do and a developer may not.
     Administer,
+    /// Give and take roles in a project or an environment (ADR 0058).
+    ManageMembers,
     /// Delete a project.
     DeleteProject,
     /// Relax the defaults of a container app (ADR 0045).
@@ -118,6 +120,7 @@ impl Operation {
         matches!(
             self,
             Self::DeleteProject
+                | Self::ManageMembers
                 | Self::RelaxContainer
                 | Self::RelaxNetwork
                 | Self::ViewSecret
@@ -158,7 +161,9 @@ impl Operation {
         match self {
             Self::Read => Some(GrantRole::Viewer),
             Self::Change => Some(GrantRole::Developer),
-            Self::Administer | Self::DeleteProject | Self::ViewSecret => Some(GrantRole::Admin),
+            Self::Administer | Self::ManageMembers | Self::DeleteProject | Self::ViewSecret => {
+                Some(GrantRole::Admin)
+            }
             _ => None,
         }
     }
@@ -205,6 +210,7 @@ ops!(
     Read,
     Change,
     Administer,
+    ManageMembers,
     DeleteProject,
     RelaxContainer,
     RelaxNetwork,
@@ -653,10 +659,11 @@ mod tests {
     use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
     const NOW: i64 = 1_796_947_200_000;
-    const ALL: [Operation; 20] = [
+    const ALL: [Operation; 21] = [
         Operation::Read,
         Operation::Change,
         Operation::Administer,
+        Operation::ManageMembers,
         Operation::DeleteProject,
         Operation::RelaxContainer,
         Operation::RelaxNetwork,
@@ -877,6 +884,7 @@ mod tests {
             ops::Read::OPERATION,
             ops::Change::OPERATION,
             ops::Administer::OPERATION,
+            ops::ManageMembers::OPERATION,
             ops::DeleteProject::OPERATION,
             ops::RelaxContainer::OPERATION,
             ops::RelaxNetwork::OPERATION,
@@ -906,6 +914,7 @@ mod tests {
         assert_eq!(
             sudo,
             [
+                Operation::ManageMembers,
                 Operation::DeleteProject,
                 Operation::RelaxContainer,
                 Operation::RelaxNetwork,

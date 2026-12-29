@@ -459,7 +459,8 @@ async fn outcome(server: &Server, (method, path): &Operation, caller: Caller) ->
     let target = target
         .replace("{name}", "TOKEN")
         .replace("{engine}", "docker")
-        .replace("{host}", "registry.example.com");
+        .replace("{host}", "registry.example.com")
+        .replace("{username}", "nobody-here");
     let headers = headers(server, caller).await;
     let answer = send(server, method, &target, &headers).await;
     match answer.status {

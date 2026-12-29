@@ -111,7 +111,7 @@ All of them act on the user of the request's session, so root without a session 
 
 The caller and their permission are checked before the id in the path or the body is read, so a caller who is not allowed gets no hint from the response.
 
-- `GET /v1/users` lists all users. `POST /v1/users` creates a user, always an owner until RBAC arrives. Usernames follow the name rules (1 to 32 lowercase letters, digits and single hyphens, starting with a letter), and `root` and `rakitrad` are not allowed because Rakitra writes them as audit actors. A taken username gets `409 username_taken`.
+- `GET /v1/users` lists all users. `POST /v1/users` creates a user: a `member`, unless `"role": "owner"` is asked for. The first user is always an owner. Usernames follow the name rules (1 to 32 lowercase letters, digits and single hyphens, starting with a letter), and `root` and `rakitrad` are not allowed because Rakitra writes them as audit actors. A taken username gets `409 username_taken`.
 - Root without a session uses the same endpoints for the emergency path below. `POST /v1/users` from root creates only the first owner and gets `409 conflict` once a user exists.
 - `DELETE /v1/users/{id}` removes a user with their credentials and sessions. The last owner cannot be removed (`409 last_owner`), because no one could log in any more.
 - `PUT /v1/users/{id}/password` and `DELETE /v1/users/{id}/second-factor` (resets TOTP and recovery codes) revoke all that user's sessions in the same transaction. `DELETE /v1/users/{id}/sessions` revokes them all. If the change ends the caller's own cookie session, the cookie is removed too.
@@ -167,6 +167,8 @@ A user is an `owner`, who may do everything, or a `member`, who may do what thei
 | `admin` | also read env var values, delete apps and environments, delete the project, and create environments (the last two need a grant on the project) |
 
 Everything else is the owner's: projects (creating them), users, servers, DNS providers, server resources, container and network relaxations, the panel, the host and the audit log. A member manages their own account, and may list the servers by id, name and role.
+
+`GET`, `PUT` and `DELETE` on `/v1/projects/{id}/grants` and `/v1/environments/{id}/grants` list, give and take back roles; `PUT` and `DELETE` need sudo mode. An owner or an admin of that place may use them. A project admin cannot list all users: they add a member by exact username. An owner holds no grant (`409 conflict`), because their role already covers everything.
 
 Authorization happens in the service layer (`rakitrad::access`), not only in HTTP handlers, so the local command line over the socket follows the same rules ([ADR 0009](adr/0009-api-authentication.md)). The module exists since 2.4, and endpoints that use it arrived step by step from 2.5a.
 

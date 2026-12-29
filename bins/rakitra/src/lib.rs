@@ -35,6 +35,7 @@ pub mod framing;
 mod join;
 mod logs;
 mod management;
+mod members;
 mod pack;
 mod panel;
 pub mod prompt;
@@ -325,6 +326,7 @@ where
         Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
         Some(("tui", _)) => tui::tui(context, &options, &mut io),
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
+        Some(("member", sub)) => members::member(context, &options, sub, &mut io),
         Some(("session", sub)) => account::session(context, &options, sub, &mut io),
         Some(("audit", sub)) => account::audit(context, &options, sub, &mut io),
         Some(("bridge", _)) => run_bridge(context, io.stdout),
@@ -392,6 +394,7 @@ fn command() -> Command {
         .subcommand(management::command())
         .subcommands(engines::commands())
         .subcommand(users::command())
+        .subcommand(members::command())
         .subcommand(account::session_command())
         .subcommand(account::audit_command())
         .subcommand(Command::new("version").about("Show the version of rakitrad"))

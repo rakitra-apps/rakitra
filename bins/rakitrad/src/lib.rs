@@ -52,6 +52,7 @@ pub mod fuzzing;
 mod hooks;
 mod keys;
 pub mod login;
+mod members;
 mod panel;
 mod proxy_routes;
 mod renewals;

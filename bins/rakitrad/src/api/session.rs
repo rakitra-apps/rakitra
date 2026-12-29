@@ -247,6 +247,7 @@ pub(super) fn user_info(user: &rakitra_db::User) -> UserInfo {
         username: user.username.as_str().to_owned(),
         role: match user.role {
             rakitra_db::Role::Owner => Role::Owner,
+            rakitra_db::Role::Member => Role::Member,
             // Not sendable: the answer becomes an internal error.
             _ => Role::Unknown,
         },

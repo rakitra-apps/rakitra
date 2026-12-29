@@ -494,6 +494,7 @@ fn owner(
     };
     let password = crate::users::new_password(&mut run.input(), &username)?;
     let body = NewUserRequest {
+        role: None,
         username: username.to_string(),
         password: Secret::new(password.expose_secret().to_owned()),
     };

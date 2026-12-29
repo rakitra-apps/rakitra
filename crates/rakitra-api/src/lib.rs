@@ -28,6 +28,7 @@ mod dns;
 mod hooks;
 mod host;
 mod logs;
+mod members;
 mod panel;
 mod server_management;
 mod servers;
@@ -79,6 +80,10 @@ pub use host::{
 pub use logs::{
     APP_LOG_STREAM_PATH, APP_LOGS_PATH, DEFAULT_LOG_LINES, EVENT_STREAM, LogEntryInfo, Logs,
     MAX_LOG_LINES, MAX_LOG_STREAM_SECS, MAX_LOG_STREAMS,
+};
+pub use members::{
+    ENVIRONMENT_GRANT_PATH, ENVIRONMENT_GRANTS_PATH, GrantInfo, GrantRole, Grants,
+    PROJECT_GRANT_PATH, PROJECT_GRANTS_PATH, SetGrantRequest,
 };
 pub use panel::{
     PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PanelDomain,
@@ -438,7 +443,7 @@ pub struct Users {
     pub users: Vec<UserInfo>,
 }
 
-/// The body of `POST /v1/users`. Every user is an owner until roles come.
+/// The body of `POST /v1/users`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewUserRequest {
@@ -448,6 +453,10 @@ pub struct NewUserRequest {
     pub username: String,
     /// The password, by the rules of [`NewPasswordRequest`].
     pub password: Secret,
+    /// What the user may do: `member` when left out. The first user is
+    /// always an `owner`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
 }
 
 /// The body of `PUT /v1/account/password`.
@@ -529,6 +538,8 @@ pub struct UserInfo {
 pub enum Role {
     /// Everything.
     Owner,
+    /// What their grants give them in a project or an environment.
+    Member,
     /// A role this build does not know, sent by a later server.
     /// Never sent: serializing it fails.
     #[serde(other, skip_serializing)]
@@ -1044,6 +1055,10 @@ impl ErrorCode {
     SessionInfo,
     UserInfo,
     Role,
+    GrantRole,
+    GrantInfo,
+    Grants,
+    SetGrantRequest,
     ProjectInfo,
     Projects,
     NewProjectRequest,
@@ -1198,7 +1213,7 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    let accounts = workloads::add_paths(account_paths());
+    let accounts = members::add_paths(workloads::add_paths(account_paths()));
     let apps = audit::add_paths(app_config::add_paths(connections::add_paths(accounts)));
     let panel = logs::add_paths(panel::add_paths(hooks::add_paths(deployments::add_paths(
         apps,
@@ -1306,8 +1321,8 @@ fn users_item() -> PathItem {
     let create = emergency(with_body(
         operation(
             "create_user",
-            "Creates a user, an owner. Root without a session may create only \
-             the first owner, while there is no user",
+            "Creates a user, a member unless an owner is asked for. Root \
+             without a session may create only the first owner, while there is no user",
             Responses::builder()
                 .response("201", json_response("The new user", "UserInfo"))
                 .response("401", error(NO_SESSION))
@@ -2270,6 +2285,10 @@ mod tests {
             (APP_LOG_STREAM_PATH.to_owned(), set(&["get"])),
             (APP_RELEASES_PATH.to_owned(), set(&["get"])),
             (APP_STRICT_PATH.to_owned(), set(&["put"])),
+            (PROJECT_GRANTS_PATH.to_owned(), set(&["get", "put"])),
+            (PROJECT_GRANT_PATH.to_owned(), set(&["delete"])),
+            (ENVIRONMENT_GRANTS_PATH.to_owned(), set(&["get", "put"])),
+            (ENVIRONMENT_GRANT_PATH.to_owned(), set(&["delete"])),
             (APP_USAGE_PATH.to_owned(), set(&["get"])),
             (AUDIT_PATH.to_owned(), set(&["get"])),
             (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
@@ -2487,6 +2506,12 @@ mod tests {
             (APP_CONNECTIONS_PATH, "post"),
             (APP_CONNECTION_PATH, "delete"),
             (APP_STRICT_PATH, "put"),
+            (PROJECT_GRANTS_PATH, "get"),
+            (PROJECT_GRANTS_PATH, "put"),
+            (PROJECT_GRANT_PATH, "delete"),
+            (ENVIRONMENT_GRANTS_PATH, "get"),
+            (ENVIRONMENT_GRANTS_PATH, "put"),
+            (ENVIRONMENT_GRANT_PATH, "delete"),
             (APP_DOMAINS_PATH, "get"),
             (APP_DOMAINS_PATH, "post"),
             (DOMAIN_PATH, "get"),
@@ -2510,7 +2535,12 @@ mod tests {
             assert_eq!(parameters[0]["required"], true);
             assert_eq!(parameters[0]["schema"]["type"], "string");
             // A connection is also named in the path.
-            let count = if path == APP_CONNECTION_PATH { 2 } else { 1 };
+            let two = [
+                APP_CONNECTION_PATH,
+                PROJECT_GRANT_PATH,
+                ENVIRONMENT_GRANT_PATH,
+            ];
+            let count = if two.contains(&path) { 2 } else { 1 };
             assert_eq!(parameters.as_array().unwrap().len(), count);
         }
     }
@@ -2533,7 +2563,7 @@ mod tests {
             ("dev", "a long password")
         );
         for refused in [
-            json!({"username": "dev", "password": "p", "role": "owner"}),
+            json!({"username": "dev", "password": "p", "admin": true}),
             json!({"username": "dev"}),
             json!({"password": "p"}),
         ] {
@@ -2550,9 +2580,13 @@ mod tests {
         assert_eq!((names.clone(), required), (set(&["users"]), names));
         let (names, required) = properties("NewUserRequest");
         assert_eq!(
-            (names.clone(), required),
-            (set(&["username", "password"]), names)
+            (names, required),
+            (
+                set(&["username", "password", "role"]),
+                set(&["username", "password"])
+            )
         );
+        assert_eq!(new.role, None);
     }
 
     #[test]
@@ -2600,6 +2634,8 @@ mod tests {
             ),
             (APP_CONNECTIONS_PATH, "post", "NewConnectionRequest"),
             (APP_STRICT_PATH, "put", "StrictRequest"),
+            (PROJECT_GRANTS_PATH, "put", "SetGrantRequest"),
+            (ENVIRONMENT_GRANTS_PATH, "put", "SetGrantRequest"),
             (APP_DOMAINS_PATH, "post", "NewDomainRequest"),
             (APP_ENV_VAR_PATH, "put", "EnvValueRequest"),
             (APP_GIT_PATH, "put", "GitSourceRequest"),
@@ -2795,11 +2831,11 @@ mod tests {
             let (names, required) = properties(name);
             assert_eq!((names.clone(), required), (keys(value), names), "{name}");
         }
-        assert_eq!(enum_values("Role"), ["owner"]);
+        assert_eq!(enum_values("Role"), ["owner", "member"]);
         let back: SessionInfo = serde_json::from_value(signed["session"].clone()).unwrap();
         assert_eq!(back, session_info());
         let later: UserInfo = serde_json::from_value(
-            json!({"id": "1", "username": "a", "role": "viewer", "email": "x"}),
+            json!({"id": "1", "username": "a", "role": "auditor", "email": "x"}),
         )
         .unwrap();
         assert_eq!(later.role, Role::Unknown);

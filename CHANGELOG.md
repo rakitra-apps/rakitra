@@ -4,6 +4,14 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+### Added
+
+- Roles ([ADR 0058](docs/adr/0058-rbac.md)). A user is an `owner` or a `member`; a member does only what they are granted: `viewer`, `developer` or `admin` on a project or on one environment. `rakitra member add|list|remove` and `/v1/projects/{id}/grants` manage the grants. The database moves to schema 32, which an older Rakitra does not open.
+
+### Changed
+
+- **Breaking:** `rakitra user create` and `POST /v1/users` now create a `member` without any access, not an owner. Ask for `--role owner` (`"role": "owner"`) for the old behaviour. Users that already exist stay owners.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added

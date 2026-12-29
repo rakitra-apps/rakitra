@@ -64,6 +64,8 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | DELETE | `/v1/users/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | DELETE | `/v1/users/{id}/second-factor` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | DELETE | `/v1/users/{id}/sessions` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
+| DELETE | `/v1/projects/{id}/grants/{username}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | ok | not_found |
+| DELETE | `/v1/environments/{id}/grants/{username}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | ok | not_found |
 | GET | `/v1/account/sessions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | ok |
 | GET | `/v1/apps` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
@@ -138,6 +140,8 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | GET | `/v1/servers/{id}/services` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | forbidden | forbidden | forbidden | forbidden |
 | POST | `/v1/servers/{id}/services/{name}/actions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | GET | `/v1/servers/{id}/services/{name}/logs` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | forbidden | forbidden | forbidden | forbidden |
+| GET | `/v1/projects/{id}/grants` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | forbidden | forbidden | ok | not_found |
+| GET | `/v1/environments/{id}/grants` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | forbidden | forbidden | ok | not_found |
 | POST | `/v1/servers/{id}/pods/{name}/actions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | POST | `/v1/servers/{id}/networks/{engine}/create` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | POST | `/v1/servers/{id}/networks/{engine}/prune` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
@@ -163,3 +167,5 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | PUT | `/v1/servers/{id}/registries/{host}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | PUT | `/v1/servers/{id}/secrets/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | PUT | `/v1/users/{id}/password` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
+| PUT | `/v1/projects/{id}/grants` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | ok | not_found |
+| PUT | `/v1/environments/{id}/grants` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | ok | not_found |

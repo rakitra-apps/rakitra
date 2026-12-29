@@ -564,6 +564,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/environments/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who holds a role there. Takes the admin role there */
+        get: operations["environment_grants"];
+        /** Gives a member a role there, in sudo mode */
+        put: operations["set_environment_grant"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/environments/{id}/grants/{username}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Takes a member's role there back, in sudo mode */
+        delete: operations["remove_environment_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/health": {
         parameters: {
             query?: never;
@@ -802,6 +837,41 @@ export interface paths {
         /** Creates an environment in a project */
         post: operations["create_environment"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who holds a role there. Takes the admin role there */
+        get: operations["project_grants"];
+        /** Gives a member a role there, in sudo mode */
+        put: operations["set_project_grant"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/grants/{username}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Takes a member's role there back, in sudo mode */
+        delete: operations["remove_project_grant"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1472,7 +1542,7 @@ export interface paths {
         /** Every user, by username */
         get: operations["users"];
         put?: never;
-        /** Creates a user, an owner. Root without a session may create only the first owner, while there is no user */
+        /** Creates a user, a member unless an owner is asked for. Root without a session may create only the first owner, while there is no user */
         post: operations["create_user"];
         delete?: never;
         options?: never;
@@ -2155,6 +2225,28 @@ export interface components {
             /** @description `rkh1_` and 64 lowercase hex digits. */
             secret: components["schemas"]["Secret"];
         };
+        /** @description One user's role in a project or in one of its environments. */
+        GrantInfo: {
+            /** @description The environment, or `null` for the whole project. */
+            environment_id: string | null;
+            /** @description The project. */
+            project_id: string;
+            /** @description What they may do there. */
+            role: components["schemas"]["GrantRole"];
+            /** @description Whose it is. */
+            username: string;
+        };
+        /**
+         * @description What a member may do where a grant applies, each role also everything
+         *     the ones before it may.
+         * @enum {string}
+         */
+        GrantRole: "viewer" | "developer" | "admin";
+        /** @description The answer of `GET` on a project's or an environment's grants. */
+        Grants: {
+            /** @description The grants, by username. */
+            grants: components["schemas"]["GrantInfo"][];
+        };
         /** @description The body of `POST /v1/host/harden`. */
         HardenRequest: {
             /** @description The step to apply; applying it again changes nothing. */
@@ -2600,10 +2692,11 @@ export interface components {
              */
             name: string;
         };
-        /** @description The body of `POST /v1/users`. Every user is an owner until roles come. */
+        /** @description The body of `POST /v1/users`. */
         NewUserRequest: {
             /** @description The password, by the rules of [`NewPasswordRequest`]. */
             password: components["schemas"]["Secret"];
+            role?: null | components["schemas"]["Role"];
             /**
              * @description The name to sign in with: 1 to 32 lowercase letters, digits and
              *     single hyphens, starting with a letter and not ending with a hyphen.
@@ -2743,7 +2836,7 @@ export interface components {
          * @description What a user may do.
          * @enum {string}
          */
-        Role: "owner";
+        Role: "owner" | "member";
         /** @description The second factor of a sign-in: one of the two. */
         SecondFactor: {
             /** @description A code from the authenticator app. */
@@ -2992,6 +3085,16 @@ export interface components {
              *     first.
              */
             sessions: components["schemas"]["SessionInfo"][];
+        };
+        /**
+         * @description The body of `PUT` on a project's or an environment's grants. It takes the
+         *     place of the role the user holds on that very scope.
+         */
+        SetGrantRequest: {
+            /** @description The role to give. */
+            role: components["schemas"]["GrantRole"];
+            /** @description The member's exact username. */
+            username: string;
         };
         /** @description The body of `POST /v1/session`: signing in. */
         SignInRequest: {
@@ -6384,6 +6487,205 @@ export interface operations {
             };
         };
     };
+    environment_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grants"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_environment_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetGrantRequest"];
+            };
+        };
+        responses: {
+            /** @description The grant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantInfo"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no such user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: an owner needs no grant */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_environment_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment's id */
+                id: string;
+                /** @description The member's username */
+                username: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no such grant */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     health: {
         parameters: {
             query?: never;
@@ -7599,6 +7901,205 @@ export interface operations {
             };
             /** @description name_invalid */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    project_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grants"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_project_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetGrantRequest"];
+            };
+        };
+        responses: {
+            /** @description The grant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantInfo"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no such user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: an owner needs no grant */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_project_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's id */
+                id: string;
+                /** @description The member's username */
+                username: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no such grant */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

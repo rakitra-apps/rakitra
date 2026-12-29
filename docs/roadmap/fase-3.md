@@ -4,10 +4,10 @@ The detailed steps for [Phase 3 of the roadmap](../10-roadmap.md#phase-3-full-au
 
 ## M1 · Full authentication
 
-- [ ] **1.1** 🔄 🔒 📝 RBAC ([ADR 0058](../adr/0058-rbac.md)): the roles `owner`, `admin`, `developer` and `viewer`, scoped per project or environment, through the existing check points ([authorization](../04-security.md#authorization)). Includes the migration, member management in the CLI, and the new columns of the [authorization matrix](../api/authorization.md).
+- [x] **1.1** ✅ 🔒 📝 RBAC ([ADR 0058](../adr/0058-rbac.md)): the roles `owner`, `admin`, `developer` and `viewer`, scoped per project or environment, through the existing check points ([authorization](../04-security.md#authorization)). Includes the migration, member management in the CLI, and the new columns of the [authorization matrix](../api/authorization.md).
   - [x] **1.1a** ✅ Migration (`users.role`, `grants`) and the types in `rakitra-db`.
   - [x] **1.1b** ✅ 🔒 Scoped permits in `rakitrad::access`, every service, and the authorization matrix.
-  - [ ] **1.1c** ⬜ 🔒 API for grants, `rakitra member`, and the documents.
+  - [x] **1.1c** ✅ 🔒 API for grants, `rakitra member`, and the documents.
 - [ ] **1.2** ⬜ 🔒 📝 API tokens: scoped per project, read or write, with an expiry, stored as hashes. API and CLI.
 - [ ] **1.3** ⬜ 🔒 📝 📦 Passkeys (`webauthn-rs`), as the primary or the second factor. The server side is built here; the browser side arrives with the web pages of 1.4.
 - [ ] **1.4** ⬜ 🔒 A second factor (TOTP or passkey) is required for `owner` and `admin` while the panel is public ([panel modes](../04-security.md#panel-modes-public-and-private)).

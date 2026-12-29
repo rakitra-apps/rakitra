@@ -219,12 +219,20 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 [ADR 0009](adr/0009-api-authentication.md)
 
 - `rakitra user list` lists users (`USERNAME  ROLE  ID`); a role this CLI version does not know is written `unknown`.
-- `rakitra user create <username>` creates a user (owner). `rakitra user reset-password <username>` sets a new password and ends all of that user's sessions. On a terminal the new password is asked for twice without echo and must match, otherwise nothing is sent (code 2); without a terminal or with `--no-input`, it is read from one line of stdin. `rakitrad` checks the password rules (code 2 if rejected).
+- `rakitra user create <username>` creates a user: a member, unless `--role owner`. The first user is always an owner. `rakitra user reset-password <username>` sets a new password and ends all of that user's sessions. On a terminal the new password is asked for twice without echo and must match, otherwise nothing is sent (code 2); without a terminal or with `--no-input`, it is read from one line of stdin. `rakitrad` checks the password rules (code 2 if rejected).
 - `rakitra user delete <username>` deletes a user with their sessions, and `rakitra user reset-second-factor <username>` removes TOTP and recovery codes and ends all sessions; both ask for confirmation. `rakitra user revoke-sessions <username>` ends all the user's sessions without confirmation. If one of these hits the caller's own account (checked with `GET /v1/session`), `rakitrad` ends the caller's session too, so the CLI forgets its stored token and says the caller is logged out.
 - Usernames are checked against the [username rules](#name-and-value-rules) before anything is asked or sent (code 2), including the names `root` and `rakitrad` that Rakitra uses itself. The CLI looks up the user id with `GET /v1/users`; an unknown username exits with code 5 and names `rakitra user list`.
 - Apart from `list`, all these commands need sudo mode for a logged-in user, so the CLI asks for the caller's password again like other sensitive commands. With `--json`, `list` and `create` print the API response as it is, and the others print nothing on success.
 - **Root emergency path**: on the server, root without a login can run `rakitra user list`, `user create` (first owner only, while there is no user), `user reset-password`, `user reset-second-factor` and `user revoke-sessions` through the local socket, or with `ssh root@host rakitra bridge`. The CLI sends these without a token and `rakitrad` recognises root by the socket uid. Other commands from root without a login get `401` with a `rakitra login` hint. Root with a session token in its own config acts as that session's user; `rakitra logout` returns it to the emergency path. If that token no longer works, the `401` hint of `rakitra user` also names `rakitra logout`.
 - Run it as root with root's own home (`sudo -i`, or the default `sudo` of Debian and Ubuntu, which replaces `HOME`). If `HOME` still points to the home of the user running `sudo`, the config file there belongs to that user and is rejected with `config_invalid` and this hint, so root never uses another user's session. If the config does not exist yet, root also refuses to create the config directory under another user's directory (for example during `rakitra login`), with the same hint, so no root-owned file is left in that home.
+
+### Members
+
+[ADR 0058](adr/0058-rbac.md). What the roles allow is in [authorization](04-security.md#authorization).
+
+- `rakitra member list <project>` lists who holds a role in the project or one of its environments (`USERNAME  ROLE  ENVIRONMENT`, `all` for the whole project). With `--environment <name>` it lists that environment's only.
+- `rakitra member add <project> <username> --role viewer|developer|admin [--environment <name>]` gives the role, in place of the one held on the same place. `rakitra member remove <project> <username> [--environment <name>]` takes it back. Both need sudo mode, so the CLI asks for the caller's password again.
+- These take an owner or an admin of the place. With `--json`, `list` and `add` print the API response as it is, and `remove` prints nothing.
 
 ### Sessions
 
