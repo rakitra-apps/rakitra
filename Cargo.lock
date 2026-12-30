@@ -2345,7 +2345,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rakitra"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "flate2",
@@ -2374,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-api"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-auth"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "blake2",
@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-budget"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "rakitra",
@@ -2423,7 +2423,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-build"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "libc",
@@ -2442,7 +2442,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "futures-util",
  "http-body-util",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "rakitra-testkit",
@@ -2473,7 +2473,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-crypto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "chacha20poly1305",
@@ -2489,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-db"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "rakitra-auth",
@@ -2507,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-dns"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -2529,7 +2529,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-helper"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2549,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-ipc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ctutils",
  "proptest",
@@ -2564,7 +2564,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-link"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.4.3",
  "rakitra-core",
@@ -2580,7 +2580,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-pki"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.4.3",
  "rakitra-core",
@@ -2594,7 +2594,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-proxy"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2621,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-run"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "landlock",
@@ -2640,7 +2640,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-runtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rakitra-core",
  "rakitra-ipc",
@@ -2652,7 +2652,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-testkit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "tempfile",
@@ -2662,11 +2662,11 @@ dependencies = [
 
 [[package]]
 name = "rakitra-tokens"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "rakitra-vm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "rakitra-testkit",
@@ -2676,7 +2676,7 @@ dependencies = [
 
 [[package]]
 name = "rakitrad"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -4465,7 +4465,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rakitra-api",
  "serde",

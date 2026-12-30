@@ -4,6 +4,8 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
 ### Added
 
 - Managed databases ([ADR 0062](docs/adr/0062-managed-databases.md)): PostgreSQL, MariaDB, Valkey and MongoDB, each in a rootless Podman container, or PostgreSQL from the distribution's package. `rakitra db create|list|attach|detach|delete` manages them; attaching gives an app an encrypted `DATABASE_URL`. On the main server with systemd only. The database moves to schema 35. (e84f88b)
@@ -192,7 +194,8 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 - Cara melaporkan kerentanan secara privat di `SECURITY.md`. (deea72f)
 - Setiap rilis menyertakan binary static `rakitrad` dan `rakitra-helper` untuk x86_64 dan aarch64, dengan `SHA256SUMS` yang ditandatangani cosign. Cara memeriksanya ada di [docs/04-security.md](docs/04-security.md#supply-chain). (#17)
 
-[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/rakitra-apps/rakitra/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rakitra-apps/rakitra/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/rakitra-apps/rakitra/compare/fd021f6...v0.2.2
 [0.2.1]: https://github.com/rakitra-apps/rakitra/compare/v0.2.0...fd021f6
