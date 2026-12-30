@@ -1,6 +1,6 @@
 # Phase 3: work plan and checklist
 
-The detailed steps for [Phase 3 of the roadmap](../10-roadmap.md#phase-3-full-authentication-and-databases). Moved out of [Phase 2](fase-2.md) on 2026-12-27. Release `v0.4.0`. Markers and status are those of the [Phase 2 plan](fase-2.md#how-to-read-this). The owner approved this plan on 2026-12-29.
+The detailed steps for [Phase 3 of the roadmap](../10-roadmap.md#phase-3-full-authentication-and-databases). Moved out of [Phase 2](fase-2.md) on 2026-12-27. Released as `v0.4.0` on 2026-12-30. Markers and status are those of the [Phase 2 plan](fase-2.md#how-to-read-this). The owner approved this plan on 2026-12-29.
 
 ## M1 · Full authentication
 

@@ -37,7 +37,7 @@ Steps and progress: [roadmap/fase-1.md](roadmap/fase-1.md).
 
 ## Phase 2: Containers, server management, basic web UI
 
-**Status:** in progress. Containers come first (owner decision, 2026-12-27). Steps and progress: [roadmap/fase-2.md](roadmap/fase-2.md).
+**Status:** released as `v0.3.0` on 2026-12-29. Containers come first (owner decision, 2026-12-27). Steps and progress: [roadmap/fase-2.md](roadmap/fase-2.md).
 
 - Podman and Docker drivers, Dockerfile, Compose
 - Connections between apps: declared app to app connections for native, Podman and Docker apps, with strict rules per app (optional, off by default)
