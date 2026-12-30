@@ -500,3 +500,44 @@ fn removing_a_user_token_or_passkey_asks_first() {
         ));
     }
 }
+
+#[test]
+fn a_row_the_page_cannot_act_on_opens_nothing() {
+    let backup = Item::Backup {
+        id: ID.to_owned(),
+        stored: true,
+    };
+    for (page, item, code) in [
+        // A backup of no database in particular has none to restore into.
+        (Page::Backups(None), backup, KeyCode::Enter),
+        // A resource is only read on a page of a server.
+        (Page::Apps, resource("web"), KeyCode::Enter),
+        // An app that is in no listed project has no members to show.
+        (
+            Page::Apps,
+            Item::App(AppRef::from(&app("gone"))),
+            KeyCode::Char('m'),
+        ),
+    ] {
+        let mut state = on(page, item);
+        state.apps.clear();
+
+        let command = state.key(key(code));
+
+        assert!(matches!(command, Command::None));
+        assert!(state.modal.is_none());
+    }
+}
+
+#[test]
+fn a_paste_over_a_question_is_dropped() {
+    let mut state = on(Page::Apps, resource("web"));
+    state.modal = Some(Modal::Reveal(super::super::act::Shown {
+        title: "value".to_owned(),
+        text: String::new().into(),
+    }));
+
+    state.paste("y");
+
+    assert!(matches!(state.modal, Some(Modal::Reveal(_))));
+}
