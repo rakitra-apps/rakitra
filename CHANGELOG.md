@@ -26,7 +26,7 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ### Fixed
 
-- A container app whose name is longer than 18 characters can now start; Podman refused its runtime directory. (0ca0e31)
+- A container app whose name is longer than 18 characters can now start; Podman refused its runtime directory. (8564405)
 
 ## [0.3.0] - 2026-12-28
 
