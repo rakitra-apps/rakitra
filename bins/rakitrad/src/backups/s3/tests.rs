@@ -85,3 +85,50 @@ async fn a_delete_of_an_object_that_is_gone_succeeds() {
             .starts_with("DELETE /backups/k HTTP/1.1\r\n")
     );
 }
+
+#[tokio::test]
+async fn what_cannot_be_stored_or_fetched_is_an_error_that_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let hash = sigv4::sha256_hex(b"");
+    let file = || tempfile::tempfile().unwrap();
+
+    let (s3, _seen) = storage("", b"").await;
+    assert_eq!(
+        s3.put("k", file(), u64::MAX, &hash).await,
+        Err(S3Error::TooLarge)
+    );
+
+    let (s3, _seen) = storage("HTTP/1.1 500 X\r\ncontent-length: 0\r\n\r\n", b"").await;
+    assert_eq!(
+        s3.put("k", file(), 0, &hash).await,
+        Err(S3Error::Status(500))
+    );
+
+    // A file that cannot be read ends the request, long before the body
+    // the storage waits for.
+    let unreadable = File::create(dir.path().join("written")).unwrap();
+    let (s3, _seen) = storage("", b"never sent").await;
+    assert!(s3.put("k", unreadable, 4, &hash).await.is_err());
+
+    let (s3, _seen) = storage("HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\ncut", b"").await;
+    let cut = s3.get("k", &dir.path().join("cut")).await;
+    assert_eq!(cut, Err(S3Error::Connect));
+
+    let (s3, _seen) = storage("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n", b"").await;
+    let taken = s3.get("k", &dir.path().join("written")).await;
+    assert_eq!(taken, Err(S3Error::File));
+
+    // Without TLS on the other end there is no connection.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let _plain = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.write_all(b"HTTP/1.1 400 X\r\n\r\n").await.unwrap();
+        // Closes once the other end has seen it is not TLS.
+        let _ = stream.read_to_end(&mut Vec::new()).await;
+    });
+    let (mut s3, _seen) = storage("", b"").await;
+    s3.target.endpoint = format!("https://127.0.0.1:{port}").parse().unwrap();
+    s3.plain = false;
+    assert_eq!(s3.delete("k").await, Err(S3Error::Connect));
+}

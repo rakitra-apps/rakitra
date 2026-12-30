@@ -93,7 +93,7 @@ type TokenRow = (
 );
 
 fn record(
-    (id, user, project, name, access, created, expires, used): TokenRow,
+    (id, user, project, name, access, created, expires, last_use): TokenRow,
 ) -> Result<ApiTokenRecord, DbError> {
     Ok(ApiTokenRecord {
         id: parse(&id, "token id")?,
@@ -111,7 +111,7 @@ fn record(
         },
         created_at_unix_ms: created,
         expires_at_unix_ms: expires,
-        last_used_at_unix_ms: used,
+        last_used_at_unix_ms: last_use,
     })
 }
 

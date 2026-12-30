@@ -75,7 +75,7 @@ pub fn database_dump_file(name: &DatabaseName) -> String {
 }
 
 /// How long one dump of a database may take.
-pub const DUMP_TIME_LIMIT: Duration = Duration::from_secs(1800);
+pub const DUMP_TIME_LIMIT: Duration = Duration::from_mins(30);
 
 /// How long `rakitrad` waits for the answer to
 /// [`HelperRequest::DumpDatabase`]: the dump's own limit, plus the time of an
@@ -1139,6 +1139,25 @@ pub struct JobSpec {
 /// Where the runtime state of each container app lives, one directory per
 /// app.
 pub const CONTAINER_RUN_ROOT: &str = "/run/rakitra-containers";
+
+/// The same for an app whose name leaves no room under
+/// [`CONTAINER_RUN_ROOT`].
+pub const SHORT_CONTAINER_RUN_ROOT: &str = "/run/rkc";
+
+/// The longest `--runroot` Podman accepts.
+const MAX_RUNROOT_LEN: usize = 50;
+
+/// The directory that holds the runtime directory of the container app `app`,
+/// whose `runroot` is in that one.
+#[must_use]
+pub fn container_run_root(app: &AppName) -> &'static str {
+    let runroot = [CONTAINER_RUN_ROOT, app.as_str(), "runroot"].join("/");
+    if runroot.len() <= MAX_RUNROOT_LEN {
+        CONTAINER_RUN_ROOT
+    } else {
+        SHORT_CONTAINER_RUN_ROOT
+    }
+}
 
 /// The named pipe in an app's runtime directory that the container logs of
 /// one instance are written to, on a host without systemd.

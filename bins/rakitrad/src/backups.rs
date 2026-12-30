@@ -24,7 +24,7 @@ use crate::databases::{Busy, DatabaseHost};
 use crate::keys::{self, KeyDir};
 use crate::socket;
 
-mod file;
+pub(crate) mod file;
 pub(crate) mod s3;
 mod sigv4;
 
@@ -124,6 +124,22 @@ impl Spool {
         })
     }
 
+    /// No turn is given from now on, as when the server is stopping.
+    #[cfg(test)]
+    pub(crate) fn close(&self) {
+        self.turn.close();
+    }
+
+    /// Backups put together in `dir` from the dumps left in `dumps`.
+    #[cfg(test)]
+    pub(crate) fn at(dir: &Path, dumps: &Path) -> Self {
+        Self {
+            dir: Some(dir.into()),
+            dumps: dumps.into(),
+            ..Self::default()
+        }
+    }
+
     /// Whether backups can be made here.
     pub(crate) const fn can_back_up(&self) -> bool {
         self.dir.is_some()
@@ -192,13 +208,11 @@ impl Backups {
             warn!(backup = %record.id, error = %cause, "recording a backup failed");
             return;
         }
-        if stored {
-            if let Err(error) = self.expire(subject).await {
-                warn!(
-                    error = format!("{error:#}"),
-                    "removing old backups failed; the next backup tries again"
-                );
-            }
+        if stored && let Err(error) = self.expire(subject).await {
+            warn!(
+                error = format!("{error:#}"),
+                "removing old backups failed; the next backup tries again"
+            );
         }
     }
 
@@ -211,40 +225,37 @@ impl Backups {
             .context("no place to put a backup together")?;
         let storage = self.storage().await?;
         let sealed = Spooled(dir.join(format!("{}.rkbk", record.id)));
-        let (size, hash) = match record.database_id {
-            Some(id) => {
-                let found = self
-                    .database
-                    .managed_database(id)
-                    .await?
-                    .context("the database was deleted")?;
-                if !found.ready {
-                    bail!("the database never started");
-                }
-                let _held = self
-                    .databases
-                    .hold(id)
-                    .context("the server is working on the database")?;
-                let name = found.name.clone();
-                self.helper
-                    .carry_out(HelperRequest::DumpDatabase {
-                        name: name.clone(),
-                        engine: found.engine,
-                        runtime: found.runtime,
-                    })
-                    .await?;
-                let dump = self.spool.dumps.join(database_dump_file(&name));
-                let outcome = self.seal(&dump, &sealed.0).await;
-                self.helper
-                    .carry_out(HelperRequest::RemoveDatabaseDump { name })
-                    .await?;
-                outcome?
+        let (size, hash) = if let Some(id) = record.database_id {
+            let found = self
+                .database
+                .managed_database(id)
+                .await?
+                .context("the database was deleted")?;
+            if !found.ready {
+                bail!("the database never started");
             }
-            None => {
-                let copy = Spooled(dir.join(format!("{}.db", record.id)));
-                self.database.backup(&copy.0).await?;
-                self.seal(&copy.0, &sealed.0).await?
-            }
+            let _held = self
+                .databases
+                .hold(id)
+                .context("the server is working on the database")?;
+            let name = found.name.clone();
+            self.helper
+                .carry_out(HelperRequest::DumpDatabase {
+                    name: name.clone(),
+                    engine: found.engine,
+                    runtime: found.runtime,
+                })
+                .await?;
+            let dump = self.spool.dumps.join(database_dump_file(&name));
+            let outcome = self.seal(&dump, &sealed.0).await;
+            self.helper
+                .carry_out(HelperRequest::RemoveDatabaseDump { name })
+                .await?;
+            outcome?
+        } else {
+            let copy = Spooled(dir.join(format!("{}.db", record.id)));
+            self.database.backup(&copy.0).await?;
+            self.seal(&copy.0, &sealed.0).await?
         };
         let file = File::open(&sealed.0).context("opening the sealed backup")?;
         storage
@@ -358,7 +369,7 @@ impl Backups {
     }
 
     /// Makes every backup that is due, one after the other.
-    async fn run_due(&self, now_ms: i64) -> anyhow::Result<()> {
+    pub(crate) async fn run_due(&self, now_ms: i64) -> anyhow::Result<()> {
         // Without a storage nothing can be made: the schedules wait.
         if self.database.backup_target().await?.is_none() {
             return Ok(());
@@ -422,10 +433,18 @@ mod tests {
         open_backup(&open_command().try_get_matches_from(args)?)
     }
 
+    /// Key directories are refused below one that others may change, which a
+    /// temporary directory is under a umask of 002.
+    fn owner_only(dir: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
     #[test]
     fn a_backup_opens_offline_with_a_copy_of_its_key_only() {
         rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
+        owner_only(dir.path());
         let keys = key_dir(dir.path(), &[1]);
         let owner = socket::own_uid().unwrap();
         let keyring = keys::load(&KeyDir::given(&keys).unwrap(), owner).unwrap();
@@ -444,9 +463,24 @@ mod tests {
         assert_eq!(std::fs::read(&opened).unwrap(), b"kept");
 
         let other = tempfile::tempdir().unwrap();
+        owner_only(other.path());
         let wrong = key_dir(other.path(), &[2]);
         let refused = other.path().join("refused");
         assert!(run(&wrong, &sealed, &refused).is_err());
         assert!(!refused.exists());
+    }
+
+    #[test]
+    fn a_spool_that_cannot_be_emptied_or_tidied_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("backup-spool"), b"a file").unwrap();
+        let error = Spool::installed(dir.path()).unwrap_err();
+        assert!(format!("{error:#}").starts_with("emptying "), "{error:#}");
+
+        let held = dir.path().join("held");
+        std::fs::create_dir(&held).unwrap();
+        let log = rakitra_testkit::log::capture();
+        drop(Spooled(held));
+        assert!(log.text().contains("removing a file of a backup failed"));
     }
 }

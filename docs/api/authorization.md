@@ -88,13 +88,13 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | GET | `/v1/apps/{id}/env` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
 | GET | `/v1/apps/{id}/env/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | ok | forbidden | forbidden | ok | not_found |
 | GET | `/v1/apps/{id}/git` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
-| GET | `/v1/apps/{id}/logs` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
-| GET | `/v1/apps/{id}/logs/stream` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
+| GET | `/v1/apps/{id}/logs` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | unavailable | unavailable | unavailable | not_found |
+| GET | `/v1/apps/{id}/logs/stream` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | unavailable | unavailable | unavailable | not_found |
 | GET | `/v1/apps/{id}/releases` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
-| GET | `/v1/apps/{id}/usage` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
+| GET | `/v1/apps/{id}/usage` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | unavailable | unavailable | unavailable | not_found |
 | GET | `/v1/audit` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | forbidden | forbidden | forbidden | forbidden |
 | GET | `/v1/deployments/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
-| GET | `/v1/deployments/{id}/build-log` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
+| GET | `/v1/deployments/{id}/build-log` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | unavailable | unavailable | unavailable | not_found |
 | GET | `/v1/dns-providers` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | forbidden | forbidden | forbidden | forbidden |
 | GET | `/v1/domains/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
 | GET | `/v1/environments/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok | ok | ok | ok | not_found |
@@ -181,7 +181,7 @@ The last four columns are RBAC ([ADR 0058](../adr/0058-rbac.md)). Their ids are 
 | POST | `/v1/environments/{id}/databases` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | ok | ok | not_found |
 | POST | `/v1/databases/{id}/restore` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | forbidden | unavailable | not_found |
 | POST | `/v1/databases/{id}/backups` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed | forbidden | unavailable | unavailable | not_found |
-| POST | `/v1/backups` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |
+| POST | `/v1/backups` | unauthorized | unauthorized | unauthorized | unauthorized | unavailable | reauth_required | unavailable | csrf_failed | forbidden | forbidden | forbidden | forbidden |
 | PUT | `/v1/account/password` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
 | PUT | `/v1/account/totp` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | ok | ok | ok | ok |
 | PUT | `/v1/apps/{id}/container` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | csrf_failed | forbidden | forbidden | forbidden | forbidden |

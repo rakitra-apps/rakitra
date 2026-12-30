@@ -112,6 +112,27 @@ async fn held(
     Ok(content)
 }
 
+/// The databases, or the backups of one of them or of all of them.
+async fn stored(client: &mut Client, page: Page) -> Result<Content, Error> {
+    Ok(match page {
+        Page::Backups(Some(database)) => {
+            let found: DatabaseBackups = client
+                .get(&path(DATABASE_BACKUPS_PATH, &database.id)?)
+                .await?;
+            databases::backups(&found.backups, found.schedule, found.restore.as_ref())
+        }
+        Page::Backups(None) => {
+            let found: Backups = client.get(BACKUPS_PATH).await?;
+            let own: OwnBackupSchedule = client.get(BACKUP_SCHEDULE_PATH).await?;
+            databases::backups(&found.backups, own.schedule, None)
+        }
+        _ => {
+            let found: Databases = client.get(DATABASES_PATH).await?;
+            databases::databases(&found.databases)
+        }
+    })
+}
+
 pub(super) async fn load(client: &mut Client, state: &mut State) -> Result<(), Error> {
     state.loaded = Instant::now();
     let content = match state.page.clone() {
@@ -153,21 +174,7 @@ pub(super) async fn load(client: &mut Client, state: &mut State) -> Result<(), E
             state.panel = Some(status);
             content
         }
-        Page::Databases => {
-            let found: Databases = client.get(DATABASES_PATH).await?;
-            databases::databases(&found.databases)
-        }
-        Page::Backups(Some(database)) => {
-            let found: DatabaseBackups = client
-                .get(&path(DATABASE_BACKUPS_PATH, &database.id)?)
-                .await?;
-            databases::backups(&found.backups, found.schedule, found.restore.as_ref())
-        }
-        Page::Backups(None) => {
-            let found: Backups = client.get(BACKUPS_PATH).await?;
-            let own: OwnBackupSchedule = client.get(BACKUP_SCHEDULE_PATH).await?;
-            databases::backups(&found.backups, own.schedule, None)
-        }
+        page @ (Page::Databases | Page::Backups(_)) => stored(client, page).await?,
         Page::Users => {
             let found: Users = client.get(USERS_PATH).await?;
             access::users(&found)

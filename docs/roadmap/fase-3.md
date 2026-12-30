@@ -20,6 +20,6 @@ The detailed steps for [Phase 3 of the roadmap](../10-roadmap.md#phase-3-full-au
 - [x] **2.3** ✅ 🔒 MariaDB or MySQL, and Valkey or Redis.
 - [x] **2.4** ✅ 🔒 MongoDB (containers only).
 - [x] **2.5** ✅ 🔒 📝 📦 Scheduled database backups to S3 compatible storage, encrypted before upload, with retention.
-- [ ] **2.6** 🔄 🔒 Restore, tested by restoring into an empty database. Built; the restore into an empty database runs with the tests at the end of the phase.
+- [x] **2.6** ✅ 🔒 Restore, tested by restoring into an empty database: PostgreSQL (container and native), MariaDB, Valkey and MongoDB, on a Debian VM with a local S3 server.
 - [x] **2.7** ✅ 🔒 📝 Scheduled backup of Rakitra's own database ([backup](../08-data.md#backup)) and export of the audit log ([ADR 0007](../adr/0007-audit-retention.md)).
 - [x] **2.8** ✅ 🔒 Databases and backups in the web UI and terminal UI. The terminal UI lists, deletes, backs up and restores; creating, attaching, schedules and storage are in the web UI and CLI.

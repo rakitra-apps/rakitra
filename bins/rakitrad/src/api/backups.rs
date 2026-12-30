@@ -11,7 +11,9 @@ use rakitra_api::{
     ErrorCode, OwnBackupSchedule, RestoreInfo, RestoreRequest, SetBackupStorageRequest,
 };
 use rakitra_core::{BackupId, DatabaseId, S3Endpoint};
-use rakitra_db::{Backup, BackupSchedule, BackupSubject, BackupTarget, DbError, Restore};
+use rakitra_db::{
+    Backup, BackupSchedule, BackupSubject, BackupTarget, DbError, Restore, RestoreState,
+};
 use secrecy::SecretString;
 use tracing::error;
 
@@ -24,7 +26,10 @@ const MAX_SECRET_LEN: usize = 256;
 /// The database a `/v1/databases/{id}/…` path names, or, returned from the
 /// handler, the answer for one that is not there.
 macro_rules! found {
-    ($app:expr, $uri:expr) => {{
+    ($caller:expr, $app:expr, $uri:expr) => {{
+        if let Err(why) = $caller.not_bare_root() {
+            return $crate::api::denied(why);
+        }
         let id: DatabaseId = id!($uri);
         match $app.database.managed_database(id).await {
             Ok(Some(found)) => found,
@@ -231,7 +236,7 @@ pub(super) async fn list(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let record = found!(app, &uri);
+    let record = found!(caller, app, &uri);
     let on = Resource::Environment(record.environment_id);
     let _permit = permit_on!(caller, app, ops::Read, on);
     let subject = BackupSubject::Database(record.id);
@@ -264,7 +269,7 @@ pub(super) async fn start(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let record = found!(app, &uri);
+    let record = found!(caller, app, &uri);
     let on = Resource::Environment(record.environment_id);
     let permit = permit_on!(caller, app, ops::Change, on);
     if !app.backups.can_back_up() || !app.databases.can_provision() {
@@ -297,7 +302,7 @@ pub(super) async fn restore(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let record = found!(app, request.uri());
+    let record = found!(caller, app, request.uri());
     let on = Resource::Environment(record.environment_id);
     let permit = permit_on!(caller, app, ops::RestoreDatabase, on);
     if !app.backups.can_back_up() || !app.databases.can_provision() {
@@ -330,20 +335,33 @@ pub(super) async fn restore(
             .database
             .start_restore(permit.actor(), record.id, backup.id)
             .await?;
-        let restore = app.database.restore_of(record.id).await?;
-        Ok::<_, DbError>((backup, restore))
+        Ok::<_, DbError>(backup)
     };
-    match started.await {
-        Ok((backup, restore)) => {
-            let backups = app.backups();
-            tokio::spawn(async move { backups.restore(record, backup, held).await });
-            match restore {
-                Some(restore) => answer(StatusCode::ACCEPTED, &restore_info(restore)),
-                None => failure(ErrorCode::Internal),
-            }
+    let backup = match started.await {
+        Ok(backup) => backup,
+        Err(cause) => return refused(&cause),
+    };
+    // Once the restore is recorded it has to run, whatever reading it back
+    // gives: nothing else would end it before the next start.
+    let running = RestoreInfo {
+        backup_id: backup.id.to_string(),
+        state: RestoreState::Running.as_str().to_owned(),
+        error: None,
+        started_at_unix_ms: crate::now_unix_ms(),
+        finished_at_unix_ms: None,
+    };
+    // An error here would say that nothing happens while the database is
+    // being replaced, so what was just recorded is answered instead.
+    let info = match app.database.restore_of(record.id).await {
+        Ok(Some(restore)) => restore_info(restore),
+        unread => {
+            error!(?unread, "a restore that started could not be read back");
+            running
         }
-        Err(cause) => refused(&cause),
-    }
+    };
+    let backups = app.backups();
+    tokio::spawn(async move { backups.restore(record, backup, held).await });
+    answer(StatusCode::ACCEPTED, &info)
 }
 
 /// `PUT /v1/databases/{id}/backup-schedule`.
@@ -353,7 +371,7 @@ pub(super) async fn set_schedule(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let record = found!(app, request.uri());
+    let record = found!(caller, app, request.uri());
     let on = Resource::Environment(record.environment_id);
     let permit = permit_on!(caller, app, ops::Administer, on);
     let new = body!(request, BackupScheduleInfo);
@@ -374,7 +392,7 @@ pub(super) async fn remove_schedule(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let record = found!(app, &uri);
+    let record = found!(caller, app, &uri);
     let on = Resource::Environment(record.environment_id);
     let permit = permit_on!(caller, app, ops::Administer, on);
     let subject = BackupSubject::Database(record.id);

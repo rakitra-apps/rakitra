@@ -86,7 +86,9 @@ impl Body for Chunks {
         self.from.poll_recv(context).map(|next| {
             next.map(|chunk| {
                 chunk.map(|bytes| {
-                    self.left = self.left.saturating_sub(bytes.len() as u64);
+                    self.left = self
+                        .left
+                        .saturating_sub(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
                     Frame::data(bytes)
                 })
             })
@@ -167,11 +169,12 @@ impl S3 {
             .with_no_client_auth();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Self {
+            // A test's storage listens on the loopback without TLS.
+            #[cfg(test)]
+            plain: target.endpoint.host() == "127.0.0.1",
             target,
             secret,
             tls: Arc::new(config),
-            #[cfg(test)]
-            plain: false,
         })
     }
 
@@ -187,7 +190,7 @@ impl S3 {
         if len > OBJECT_MAX {
             return Err(S3Error::TooLarge);
         }
-        let wait = STEP_WAIT + Duration::from_secs(len / SLOWEST);
+        let wait = STEP_WAIT.saturating_add(Duration::from_secs(len / SLOWEST));
         let sent = self.send("PUT", key, sha256, read_body(file, len));
         let (status, _) = tokio::time::timeout(wait, sent)
             .await
@@ -215,7 +218,7 @@ impl S3 {
             .map_err(|_| S3Error::File)?;
         let mut size = 0_u64;
         while let Some(data) = next_data(&mut body).await? {
-            size = size.saturating_add(data.len() as u64);
+            size = size.saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
             if size > OBJECT_MAX {
                 return Err(S3Error::TooLarge);
             }

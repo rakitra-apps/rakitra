@@ -167,7 +167,6 @@ pub struct DatabaseBackups {
 }
 
 pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
-    let database = "The database's id";
     let no_content = |description| {
         Responses::builder().response(
             "204",
@@ -197,6 +196,70 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
         "Every backup, those of deleted databases included",
         workloads::read("The backups", "Backups"),
     );
+    let start_own = change(
+        "back_up_rakitra",
+        "Makes a backup of Rakitra's own database now; it runs in the background",
+        Responses::builder()
+            .response("202", json_response("The backup", "BackupInfo"))
+            .response(
+                "409",
+                error("in_use: one is running, or conflict: no storage"),
+            )
+            .response("503", error("unavailable: this server makes no backups")),
+    );
+    let own = operation(
+        "rakitra_backup_schedule",
+        "The schedule of the backups of Rakitra's own database",
+        workloads::read("The schedule", "OwnBackupSchedule"),
+    );
+    let set_own = with_body(
+        change(
+            "set_rakitra_backup_schedule",
+            "Backs Rakitra's own database up on a schedule",
+            no_content("Set"),
+        ),
+        "BackupScheduleInfo",
+    );
+    let remove_own = change(
+        "remove_rakitra_backup_schedule",
+        "Stops the scheduled backups of Rakitra's own database",
+        no_content("Stopped"),
+    );
+    add_database_paths(paths)
+        .path(
+            BACKUP_SCHEDULE_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Get, signed_in(own))
+                .operation(HttpMethod::Put, set_own)
+                .operation(HttpMethod::Delete, remove_own)
+                .build(),
+        )
+        .path(
+            BACKUP_STORAGE_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Get, signed_in(storage))
+                .operation(HttpMethod::Put, set_storage)
+                .operation(HttpMethod::Delete, remove_storage)
+                .build(),
+        )
+        .path(
+            BACKUPS_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Get, signed_in(all))
+                .operation(HttpMethod::Post, start_own)
+                .build(),
+        )
+}
+
+/// The backups and the restore of one database.
+fn add_database_paths(paths: PathsBuilder) -> PathsBuilder {
+    let database = "The database's id";
+    let no_content = |description| {
+        Responses::builder().response(
+            "204",
+            ResponseBuilder::new().description(description).build(),
+        )
+    };
     let of_database = operation(
         "database_backups",
         "The backups of a database and its schedule",
@@ -240,59 +303,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
         "Stops the scheduled backups of a database",
         no_content("Stopped"),
     );
-    let start_own = change(
-        "back_up_rakitra",
-        "Makes a backup of Rakitra's own database now; it runs in the background",
-        Responses::builder()
-            .response("202", json_response("The backup", "BackupInfo"))
-            .response(
-                "409",
-                error("in_use: one is running, or conflict: no storage"),
-            )
-            .response("503", error("unavailable: this server makes no backups")),
-    );
-    let own = operation(
-        "rakitra_backup_schedule",
-        "The schedule of the backups of Rakitra's own database",
-        workloads::read("The schedule", "OwnBackupSchedule"),
-    );
-    let set_own = with_body(
-        change(
-            "set_rakitra_backup_schedule",
-            "Backs Rakitra's own database up on a schedule",
-            no_content("Set"),
-        ),
-        "BackupScheduleInfo",
-    );
-    let remove_own = change(
-        "remove_rakitra_backup_schedule",
-        "Stops the scheduled backups of Rakitra's own database",
-        no_content("Stopped"),
-    );
     paths
-        .path(
-            BACKUP_SCHEDULE_PATH,
-            PathItemBuilder::new()
-                .operation(HttpMethod::Get, signed_in(own))
-                .operation(HttpMethod::Put, set_own)
-                .operation(HttpMethod::Delete, remove_own)
-                .build(),
-        )
-        .path(
-            BACKUP_STORAGE_PATH,
-            PathItemBuilder::new()
-                .operation(HttpMethod::Get, signed_in(storage))
-                .operation(HttpMethod::Put, set_storage)
-                .operation(HttpMethod::Delete, remove_storage)
-                .build(),
-        )
-        .path(
-            BACKUPS_PATH,
-            PathItemBuilder::new()
-                .operation(HttpMethod::Get, signed_in(all))
-                .operation(HttpMethod::Post, start_own)
-                .build(),
-        )
         .path(
             DATABASE_BACKUPS_PATH,
             PathItemBuilder::new()

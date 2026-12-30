@@ -4,7 +4,7 @@
 - **Date**: 2026-12-29
 - **Proposed by**: Claude Code
 - **Approved by**: owner, 2026-12-29
-- **Updates**: [04-security](../04-security.md), [06-interfaces](../06-interfaces.md), [08-data](../08-data.md), [ADR 0009](0009-first-run-and-accounts.md), [ADR 0022](0022-panel-mode.md)
+- **Updates**: [04-security](../04-security.md), [06-interfaces](../06-interfaces.md), [08-data](../08-data.md), [ADR 0009](0009-api-authentication.md), [ADR 0022](0022-panel-mode.md)
 
 ## Context
 

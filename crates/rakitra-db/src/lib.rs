@@ -134,6 +134,9 @@ mod uploads;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod uploads_tests;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod walk_tests;
 mod webhooks;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]

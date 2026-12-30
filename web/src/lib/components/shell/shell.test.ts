@@ -21,8 +21,11 @@ beforeEach(() => {
   goto.mockReset();
   session.clear();
 });
+const withPasskeys = () =>
+  vi.stubGlobal('PublicKeyCredential', { parseRequestOptionsFromJSON: () => ({}) });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -80,7 +83,46 @@ describe('SignIn', () => {
   });
 });
 
+describe('SignIn with a passkey', () => {
+  it('signs in with the passkey alone, and says why when that fails', async () => {
+    withPasskeys();
+    const only = vi.spyOn(session, 'signInWithPasskey').mockResolvedValue('not that one');
+    render(SignIn);
+    await fireEvent.click(screen.getByRole('button', { name: t('passkey.signIn') }));
+    await vi.waitFor(() => expect(screen.getByRole('alert').textContent).toContain('not that one'));
+    expect(only).toHaveBeenCalledOnce();
+  });
+
+  it('offers the passkey as the second factor', async () => {
+    withPasskeys();
+    serve(() => [401, failure('second_factor_required')]);
+    const second = vi
+      .spyOn(session, 'signInWithPasswordAndPasskey')
+      .mockResolvedValue({ kind: 'failed', message: 'stopped' });
+    const view = render(SignIn);
+    await type(t('signIn.username'), 'owner');
+    await type(t('signIn.password'), 'password');
+    await fireEvent.submit(form(view.container));
+    await fireEvent.click(await screen.findByRole('button', { name: t('passkey.use') }));
+    await vi.waitFor(() => expect(screen.getByRole('alert').textContent).toContain('stopped'));
+    expect(second).toHaveBeenCalledWith('owner', 'password');
+  });
+});
+
 describe('ReauthDialog', () => {
+  it('confirms with a passkey, and stays open when that fails', async () => {
+    withPasskeys();
+    const passkey = vi.spyOn(session, 'reauthWithPasskey').mockResolvedValueOnce('stopped');
+    render(ReauthDialog);
+    const asked = reauth.request();
+    const use = await screen.findByRole('button', { name: t('passkey.use') });
+    await fireEvent.click(use);
+    await vi.waitFor(() => expect(screen.getByRole('alert').textContent).toContain('stopped'));
+    passkey.mockResolvedValueOnce(null);
+    await fireEvent.click(use);
+    expect(await asked).toBe(true);
+  });
+
   it('keeps asking after a wrong password and can be cancelled', async () => {
     let answer: [number, unknown] = [401, failure('sign_in_failed')];
     serve(() => answer);

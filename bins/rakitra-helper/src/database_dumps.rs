@@ -20,8 +20,8 @@ use crate::runner::{Runner, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, remove_if_present, user_name};
 use crate::users;
 
-/// The memory of the `podman` that hands the output over; the tool itself
-/// runs within the database's own limit.
+/// The memory of the `podman` that hands the output over and of the tool it
+/// runs, which stay in the cgroup of their own unit.
 const EXEC_MEMORY: u64 = 256 << 20;
 
 /// The mode of the directory: root writes, `rakitrad`'s group reads.
@@ -49,7 +49,13 @@ fn container_dump(engine: DatabaseEngine) -> Vec<String> {
         DatabaseEngine::Valkey => vec![
             "sh".to_owned(),
             "-c".to_owned(),
-            "REDISCLI_AUTH=\"$RAKITRA_DB_PASSWORD\" exec valkey-cli --rdb -".to_owned(),
+            // Through a file: `valkey-cli --rdb -` writes its progress
+            // messages into the dump.
+            "set -e\n\
+             trap 'rm -f /data/backup.rdb' EXIT\n\
+             REDISCLI_AUTH=\"$RAKITRA_DB_PASSWORD\" valkey-cli --rdb /data/backup.rdb >&2\n\
+             cat /data/backup.rdb"
+                .to_owned(),
         ],
         DatabaseEngine::Mongodb => vec![
             "sh".to_owned(),
@@ -127,8 +133,7 @@ pub(crate) async fn dump<R: Runner>(
                 version,
                 &crate::build::unit_name(&identity),
                 &args,
-                EXEC_MEMORY,
-                DUMP_TIME_LIMIT,
+                (EXEC_MEMORY, DUMP_TIME_LIMIT),
                 Some(containers::Redirect::Output(&path)),
             )
         }
@@ -164,6 +169,8 @@ fn native_command<R>(system: &System<R>, name: &DatabaseName, path: &Path) -> Sy
         "--property=ProtectSystem=strict".to_owned(),
         format!("--property=RuntimeMaxSec={limit}"),
         format!("--property=StandardOutput=file:{}", path.display()),
+        // Not into the dump, where standard error goes unless told otherwise.
+        "--property=StandardError=journal".to_owned(),
         "--".to_owned(),
         pg_dump.display().to_string(),
         "--format=custom".to_owned(),
@@ -190,6 +197,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_native_dump_keeps_messages_out_of_the_file() {
+        let system = crate::system::tests::Fixture::new().system;
+        let name: DatabaseName = "shop".parse().unwrap();
+
+        let command = native_command(&system, &name, Path::new("/srv/x.dump"));
+
+        let words: Vec<_> = command
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        let words = words.join(" ");
+        assert!(words.contains("--property=StandardOutput=file:/srv/x.dump"));
+        assert!(words.contains("--property=StandardError=journal"));
+    }
+
+    #[test]
     fn no_dump_command_holds_a_password_or_a_name_from_a_request() {
         for engine in DatabaseEngine::ALL {
             let words = container_dump(engine).join(" ");
@@ -197,6 +221,14 @@ mod tests {
             assert!(!words.contains("--password="), "{engine}: {words}");
             assert!(!words.contains("main"), "{engine}: {words}");
         }
+    }
+
+    #[test]
+    fn a_valkey_dump_holds_nothing_but_the_file_the_tool_wrote() {
+        let words = container_dump(DatabaseEngine::Valkey).join(" ");
+
+        assert!(words.contains("--rdb /data/backup.rdb >&2\n"), "{words}");
+        assert!(words.ends_with("cat /data/backup.rdb"), "{words}");
     }
 
     #[test]

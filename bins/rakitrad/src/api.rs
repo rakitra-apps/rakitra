@@ -80,6 +80,9 @@ mod acme;
 mod app_config;
 mod audit;
 mod backups;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod database_tests;
 mod databases;
 mod deployments;
 mod dns_providers;
@@ -1131,7 +1134,7 @@ mod tests {
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
                 "ipc": 21,
-                "schema": 31,
+                "schema": 36,
             })
         );
         assert_hardened(&answer);
@@ -1163,7 +1166,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 121);
+        assert_eq!(seen, 156);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

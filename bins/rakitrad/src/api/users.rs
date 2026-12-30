@@ -537,7 +537,9 @@ mod tests {
         let f = fixture().await;
         let signed = f.signed_in("cookie").await;
         let auth = [cookie(&signed), csrf_of(&signed)];
-        create_dev(&f, &auth).await;
+        // Another owner, so the one leaving is not the last.
+        let new = json!({"username": "dev", "password": PASSWORD, "role": "owner"});
+        f.send("POST", USERS_PATH, &auth, Some(&new)).await;
         let own = f.user.id.to_string();
 
         let deleted = f.send("DELETE", &at(USER_PATH, &own), &auth, None).await;
@@ -716,7 +718,15 @@ mod tests {
         };
         let _turn = crate::login::tests::TURN.lock().await;
 
+        let member = request(
+            Method::POST,
+            USERS_PATH,
+            &json!({"username": "eve", "password": PASSWORD, "role": "member"}),
+        );
         let invalid = create(State(app.clone()), root(), first("Ops")).await;
+        let not_an_owner = create(State(app.clone()), root(), member).await;
+        let (status, _, body) = parts(not_an_owner).await;
+        assert_eq!((status, body), (400, error_json(ErrorCode::BadRequest)));
         let made = create(State(app.clone()), root(), first("ops")).await;
         let again = create(State(app.clone()), root(), first("dev")).await;
 

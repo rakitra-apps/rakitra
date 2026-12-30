@@ -214,3 +214,7 @@ const fn role(role: GrantRole) -> &'static str {
         _ => "unknown",
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests;

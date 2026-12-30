@@ -605,6 +605,29 @@ struct Keys {
     stale: bool,
 }
 
+/// Serves the workers' socket when there is one, until told to halt.
+fn link_workers(
+    agent: Option<(socket::Bound, u32)>,
+    database: &Database,
+    keyring: &Arc<Keyring>,
+    fleet: &Arc<fleet::Fleet>,
+) -> (
+    tokio::sync::watch::Sender<bool>,
+    Option<tokio::task::JoinHandle<()>>,
+) {
+    let (halt, stopped) = tokio::sync::watch::channel(false);
+    let linking = agent.map(|(bound, proxy_uid)| {
+        let endpoint = Arc::new(agent_endpoint::Endpoint::new(
+            database.clone(),
+            Arc::clone(keyring),
+            now_unix_ms,
+            Arc::clone(fleet),
+        ));
+        tokio::spawn(agent_endpoint::serve(endpoint, bound, proxy_uid, stopped))
+    });
+    (halt, linking)
+}
+
 /// Registers this server as the main server on the first start, sets up
 /// the socket and, once it is bound, purges what is past its
 /// retention before saying it is ready, keeps purging every period,
@@ -682,25 +705,11 @@ async fn serve(
     let resealing = keys
         .stale
         .then(|| tokio::spawn(reseal(database.clone(), Arc::clone(&keys.keyring))));
-    let (link_halt, link_stopped) = tokio::sync::watch::channel(false);
-    let linking = agent.map(|(bound, proxy_uid)| {
-        let endpoint = Arc::new(agent_endpoint::Endpoint::new(
-            database.clone(),
-            Arc::clone(&keys.keyring),
-            now_unix_ms,
-            Arc::clone(&fleet),
-        ));
-        tokio::spawn(agent_endpoint::serve(
-            endpoint,
-            bound,
-            proxy_uid,
-            link_stopped,
-        ))
-    });
+    let (link_halt, linking) = link_workers(agent, &database, &keys.keyring, &fleet);
     let spool = backups::Spool::installed(&config.data_dir)?;
     let app = api::App::new(database, keys.keyring, Arc::new(now_unix_ms))
         .with_deploys(deploys)
-        .with_databases(databases::DatabaseHost::installed(config.data_dir.clone()))
+        .with_databases(databases::DatabaseHost::installed(&config.data_dir))
         .with_routes(routes)
         .with_acme(control)
         .with_backups(spool);
@@ -2201,6 +2210,36 @@ mod tests {
     #[test]
     fn version_flag_exits_successfully() {
         assert_eq!(main_with_args(args(&["--version"])), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn open_backup_exits_by_what_was_wrong() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let keys = key_dir(dir.path(), &[1]);
+        let keyring = crate::keys::load(&given(&keys), own_uid()).unwrap();
+        let (plain, sealed) = (dir.path().join("plain"), dir.path().join("sealed"));
+        fs::write(&plain, b"rows").unwrap();
+        crate::backups::file::seal(&keyring, &plain, &sealed).unwrap();
+        let run = |rest: &[&std::ffi::OsStr]| {
+            let mut list = args(&["open-backup"]);
+            list.extend(rest.iter().map(OsString::from));
+            main_with_args(list)
+        };
+        let opened = dir.path().join("opened");
+        let with_keys = [
+            "--key-dir".as_ref(),
+            keys.as_os_str(),
+            sealed.as_os_str(),
+            opened.as_os_str(),
+        ];
+
+        assert_eq!(run(&with_keys), ExitCode::SUCCESS);
+        assert_eq!(fs::read(&opened).unwrap(), b"rows");
+        // The output is there now, and is never overwritten.
+        assert_eq!(run(&with_keys), ExitCode::FAILURE);
+        assert_eq!(run(&[]), ExitCode::from(2));
+        assert_eq!(run(&["--help".as_ref()]), ExitCode::SUCCESS);
     }
 
     #[test]

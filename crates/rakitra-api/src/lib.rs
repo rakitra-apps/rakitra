@@ -233,6 +233,16 @@ pub const PATHS: &[&str] = &[
     APP_STRICT_PATH,
     APP_USAGE_PATH,
     AUDIT_PATH,
+    BACKUP_SCHEDULE_PATH,
+    BACKUP_STORAGE_PATH,
+    BACKUPS_PATH,
+    DATABASES_PATH,
+    DATABASE_PATH,
+    DATABASE_APPS_PATH,
+    DATABASE_APP_PATH,
+    DATABASE_BACKUP_SCHEDULE_PATH,
+    DATABASE_BACKUPS_PATH,
+    DATABASE_RESTORE_PATH,
     DEPLOYMENT_PATH,
     DEPLOYMENT_BUILD_LOG_PATH,
     DNS_PROVIDERS_PATH,
@@ -241,6 +251,9 @@ pub const PATHS: &[&str] = &[
     DOMAIN_RENEW_PATH,
     ENVIRONMENT_PATH,
     ENVIRONMENT_APPS_PATH,
+    ENVIRONMENT_DATABASES_PATH,
+    ENVIRONMENT_GRANTS_PATH,
+    ENVIRONMENT_GRANT_PATH,
     HEALTH_PATH,
     GITHUB_HOOK_PATH,
     GITLAB_HOOK_PATH,
@@ -255,6 +268,8 @@ pub const PATHS: &[&str] = &[
     PROJECTS_PATH,
     PROJECT_PATH,
     PROJECT_ENVIRONMENTS_PATH,
+    PROJECT_GRANTS_PATH,
+    PROJECT_GRANT_PATH,
     SERVERS_PATH,
     SERVER_PATH,
     SERVER_CONFIGS_PATH,
@@ -2054,7 +2069,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages_continued() {
         assert_eq!(
-            error_table()[23..34],
+            error_table()[23..35],
             [
                 (
                     409,
@@ -2098,6 +2113,11 @@ mod tests {
                 ),
                 (
                     409,
+                    "second_factor_kept",
+                    "this is the only second factor of an owner or admin and the panel is public; add another one first, or make the panel private"
+                ),
+                (
+                    409,
                     "container_app",
                     "a container app is deployed from its image"
                 ),
@@ -2118,7 +2138,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[34..40],
+            error_table()[35..41],
             [
                 (
                     413,
@@ -2153,7 +2173,7 @@ mod tests {
     #[test]
     fn errors_from_422_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[40..42],
+            error_table()[41..43],
             [
                 (
                     422,
@@ -2172,7 +2192,7 @@ mod tests {
     #[test]
     fn errors_of_app_settings_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[42..],
+            error_table()[43..],
             [
                 (
                     422,
@@ -2367,12 +2387,27 @@ mod tests {
             (APP_LOG_STREAM_PATH.to_owned(), set(&["get"])),
             (APP_RELEASES_PATH.to_owned(), set(&["get"])),
             (APP_STRICT_PATH.to_owned(), set(&["put"])),
-            (PROJECT_GRANTS_PATH.to_owned(), set(&["get", "put"])),
-            (PROJECT_GRANT_PATH.to_owned(), set(&["delete"])),
-            (ENVIRONMENT_GRANTS_PATH.to_owned(), set(&["get", "put"])),
-            (ENVIRONMENT_GRANT_PATH.to_owned(), set(&["delete"])),
             (APP_USAGE_PATH.to_owned(), set(&["get"])),
             (AUDIT_PATH.to_owned(), set(&["get"])),
+            (
+                BACKUP_SCHEDULE_PATH.to_owned(),
+                set(&["get", "put", "delete"]),
+            ),
+            (
+                BACKUP_STORAGE_PATH.to_owned(),
+                set(&["get", "put", "delete"]),
+            ),
+            (BACKUPS_PATH.to_owned(), set(&["get", "post"])),
+            (DATABASES_PATH.to_owned(), set(&["get"])),
+            (DATABASE_PATH.to_owned(), set(&["get", "delete"])),
+            (DATABASE_APPS_PATH.to_owned(), set(&["post"])),
+            (DATABASE_APP_PATH.to_owned(), set(&["delete"])),
+            (
+                DATABASE_BACKUP_SCHEDULE_PATH.to_owned(),
+                set(&["put", "delete"]),
+            ),
+            (DATABASE_BACKUPS_PATH.to_owned(), set(&["get", "post"])),
+            (DATABASE_RESTORE_PATH.to_owned(), set(&["post"])),
             (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
             (DEPLOYMENT_BUILD_LOG_PATH.to_owned(), set(&["get"])),
             (DNS_PROVIDERS_PATH.to_owned(), set(&["get", "post"])),
@@ -2381,6 +2416,9 @@ mod tests {
             (DOMAIN_RENEW_PATH.to_owned(), set(&["post"])),
             (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
             (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
+            (ENVIRONMENT_DATABASES_PATH.to_owned(), set(&["post"])),
+            (ENVIRONMENT_GRANTS_PATH.to_owned(), set(&["get", "put"])),
+            (ENVIRONMENT_GRANT_PATH.to_owned(), set(&["delete"])),
             (HEALTH_PATH.to_owned(), set(&["get"])),
             (GITHUB_HOOK_PATH.to_owned(), set(&["post"])),
             (GITLAB_HOOK_PATH.to_owned(), set(&["post"])),
@@ -2395,6 +2433,8 @@ mod tests {
             (PROJECTS_PATH.to_owned(), set(&["get", "post"])),
             (PROJECT_PATH.to_owned(), set(&["get", "delete"])),
             (PROJECT_ENVIRONMENTS_PATH.to_owned(), set(&["get", "post"])),
+            (PROJECT_GRANTS_PATH.to_owned(), set(&["get", "put"])),
+            (PROJECT_GRANT_PATH.to_owned(), set(&["delete"])),
         ]
     }
 
@@ -2568,7 +2608,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (111, 12));
+        assert_eq!((signed, by_root), (136, 12));
     }
 
     #[test]

@@ -3,13 +3,13 @@
 //! asks for the permit before it calls anything here.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::Context as _;
 use rakitra_core::{
-    AppName, ContainerEngine, DatabaseEngine, DatabaseId, DatabaseRuntime, EnvVarName, ImageRef,
-    MemorySize, PASSWORD_VARIABLE,
+    AppName, ContainerEngine, DatabaseEngine, DatabaseId, DatabaseRuntime, ImageRef, MemorySize,
+    PASSWORD_VARIABLE,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Actor, Database, ManagedDatabase};
@@ -49,9 +49,9 @@ impl Drop for Busy {
 
 impl DatabaseHost {
     /// Databases whose env files are staged under `data_dir`.
-    pub(crate) fn installed(data_dir: PathBuf) -> Self {
+    pub(crate) fn installed(data_dir: &Path) -> Self {
         Self {
-            layout: Some(Arc::new(Layout::installed(&data_dir))),
+            layout: Some(Arc::new(Layout::installed(data_dir))),
             busy: Arc::default(),
         }
     }
@@ -87,7 +87,7 @@ impl DatabaseHost {
         &self,
         helper: &HelperClient,
         identity: &AppName,
-        variables: &[&str],
+        variables: &[&'static str],
         password: &SecretString,
     ) -> anyhow::Result<()> {
         let layout = Arc::clone(
@@ -97,8 +97,8 @@ impl DatabaseHost {
         );
         let vars = variables
             .iter()
-            .map(|name| Ok((name.parse::<EnvVarName>()?, password.clone())))
-            .collect::<anyhow::Result<Vec<_>>>()?;
+            .map(|name| (*name, password.clone()))
+            .collect::<Vec<_>>();
         let text = env_file::render(&vars)?;
         let staged = identity.clone();
         tokio::task::spawn_blocking(move || layout.stage_env(&staged, &text))

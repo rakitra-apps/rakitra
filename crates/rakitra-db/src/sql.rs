@@ -227,6 +227,11 @@ pub(crate) const DOMAIN_IS_TARGET: &str =
 pub(crate) const DOMAIN_TAKEN: &str =
     "SELECT EXISTS (SELECT 1 FROM domains WHERE host = ?1 AND wildcard = ?2)";
 
+// The domain `*.?1`.
+pub(crate) const WILDCARD_DOMAIN: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at \
+     FROM domains d LEFT JOIN domains t ON t.id = d.redirect_to \
+     WHERE d.host = ?1 AND d.wildcard = 1";
+
 // Every domain with a certificate, also one that expired.
 pub(crate) const CERTIFICATES: &str = "SELECT d.host, d.wildcard, c.certificate_id \
      FROM certificates c JOIN domains d ON d.id = c.domain_id ORDER BY d.host, d.wildcard";
@@ -1522,6 +1527,7 @@ pub(crate) const READS: &[&str] = &[
     APPS,
     DOMAIN,
     DOMAINS,
+    WILDCARD_DOMAIN,
     CERTIFICATES,
     CERTIFICATE,
     CERTIFICATE_KEY_COUNTS,

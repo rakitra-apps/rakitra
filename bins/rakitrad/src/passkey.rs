@@ -1,7 +1,8 @@
 //! Passkeys (ADR 0060): the relying party of each socket, the challenges
 //! that wait for an answer, and what an answer proves.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rakitra_core::{PasskeyId, RequestId, SessionId, UserId};
@@ -14,10 +15,13 @@ use webauthn_rs::prelude::{
 };
 use webauthn_rs::{Webauthn, WebauthnBuilder};
 
+use crate::throttle::source_key;
+
 /// How long a challenge waits for its answer.
 pub(crate) const CHALLENGE_TIMEOUT_MS: i64 = 5 * 60 * 1000;
 
-/// The most challenges one source waits on.
+/// The most challenges one source waits on; a source is what the login
+/// throttle counts as one, an IPv6 /64 for one.
 const MAX_PER_SOURCE: usize = 8;
 
 /// The most challenges the server waits on.
@@ -87,7 +91,7 @@ impl Party {
 }
 
 fn internal(error: WebauthnError) -> PasskeyError {
-    PasskeyError::Internal(anyhow::anyhow!("webauthn: {error}"))
+    PasskeyError::Internal(anyhow::Error::new(error).context("webauthn"))
 }
 
 /// What a waiting challenge is for.
@@ -107,6 +111,22 @@ struct Held {
     kind: Kind,
 }
 
+/// Which challenge makes room when too many wait: the oldest sign-in one
+/// of the source that holds the most, so that one who floods the queue
+/// pushes out their own. A registration needs a session and stays.
+fn crowded(held: &VecDeque<Held>) -> usize {
+    let mut counts = HashMap::<&str, usize>::new();
+    for held in held {
+        let count = counts.entry(&held.source).or_default();
+        *count = count.saturating_add(1);
+    }
+    held.iter()
+        .enumerate()
+        .filter(|(_, held)| matches!(held.kind, Kind::Assert(_)))
+        .max_by_key(|(at, held)| (counts.get(held.source.as_str()).copied(), Reverse(*at)))
+        .map_or(0, |(at, _)| at)
+}
+
 /// The challenges waiting for an answer, oldest first. They live only in
 /// memory: a restart drops them.
 #[derive(Default)]
@@ -121,6 +141,7 @@ impl std::fmt::Debug for Ceremonies {
 impl Ceremonies {
     fn hold(&self, source: &str, party: &Party, kind: Kind, now: i64) -> String {
         let id = RequestId::generate().to_string();
+        let source = source_key(source);
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         held.retain(|held| held.expires_at_unix_ms > now);
         if held.iter().filter(|held| held.source == source).count() >= MAX_PER_SOURCE
@@ -129,11 +150,12 @@ impl Ceremonies {
             held.remove(oldest);
         }
         if held.len() >= MAX_CHALLENGES {
-            held.pop_front();
+            let at = crowded(&held);
+            held.remove(at);
         }
         held.push_back(Held {
             id: id.clone(),
-            source: source.to_owned(),
+            source,
             party: party.id.clone(),
             expires_at_unix_ms: now.saturating_add(CHALLENGE_TIMEOUT_MS),
             kind,
@@ -239,7 +261,7 @@ impl Ceremonies {
             })?;
         let data = serde_json::to_string(&passkey)
             .map_err(|error| PasskeyError::Internal(error.into()))?;
-        Ok((passkey.cred_id().to_vec(), data))
+        Ok((passkey.cred_id().clone(), data))
     }
 
     /// Whose passkey signed `answer` to challenge `ceremony`, keeping the
@@ -332,5 +354,45 @@ impl Assertion {
         self.ceremonies
             .verify(database, &party, &self.ceremony, self.credential, now)
             .await
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    fn party() -> Party {
+        let origin = Url::parse("http://localhost").unwrap();
+        let webauthn = WebauthnBuilder::new(LOCAL, &origin)
+            .unwrap()
+            .build()
+            .unwrap();
+        Party {
+            id: LOCAL.to_owned(),
+            webauthn: Arc::new(webauthn),
+        }
+    }
+
+    #[test]
+    fn one_ipv6_64_counts_as_one_source() {
+        let (ceremonies, party) = (Ceremonies::default(), party());
+        for host in 0..3 * MAX_PER_SOURCE {
+            let source = format!("2001:db8::{host:x}");
+            ceremonies.challenge(&source, &party, 0).unwrap();
+        }
+        assert_eq!(ceremonies.0.lock().unwrap().len(), MAX_PER_SOURCE);
+    }
+
+    #[test]
+    fn a_full_queue_drops_the_sources_that_flood_it_first() {
+        let (ceremonies, party) = (Ceremonies::default(), party());
+        let (honest, _) = ceremonies.challenge("192.0.2.1", &party, 0).unwrap();
+        for net in 0..2 * MAX_CHALLENGES {
+            let source = format!("2001:db8:0:{:x}::1", net % 40);
+            ceremonies.challenge(&source, &party, 0).unwrap();
+        }
+        assert_eq!(ceremonies.0.lock().unwrap().len(), MAX_CHALLENGES);
+        assert!(ceremonies.take(&honest, &party, 0).is_some());
     }
 }

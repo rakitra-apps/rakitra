@@ -218,13 +218,30 @@ impl Database {
         keyring: &Keyring,
         new: &NewDatabase,
     ) -> Result<ManagedDatabase, DbError> {
+        let id = DatabaseId::generate();
+        self.create_database_as(id, actor, keyring, new).await
+    }
+
+    /// As [`Database::create_database`], with an id the caller chose, so
+    /// that it can mark the database as being worked on before anything
+    /// can read it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Database::create_database`].
+    pub async fn create_database_as(
+        &self,
+        id: DatabaseId,
+        actor: &Actor,
+        keyring: &Keyring,
+        new: &NewDatabase,
+    ) -> Result<ManagedDatabase, DbError> {
         if new.runtime == DatabaseRuntime::Native && new.engine != DatabaseEngine::Postgres {
             return Err(DbError::Invalid {
                 what: "database runtime",
                 rule: "only PostgreSQL runs natively",
             });
         }
-        let id = DatabaseId::generate();
         let password = generate_database_password()?;
         let sealed = keyring.seal_database_password(id, &password)?;
         let key_id = keyring.active().get();
@@ -267,7 +284,12 @@ impl Database {
                         .ok_or(DbError::Full {
                             what: "server",
                             of: "databases",
-                            max: usize::from(DatabasePort::MAX.get() - DatabasePort::MIN.get()) + 1,
+                            max: usize::from(
+                                DatabasePort::MAX
+                                    .get()
+                                    .saturating_sub(DatabasePort::MIN.get()),
+                            )
+                            .saturating_add(1),
                         })?,
                     ),
                 };
@@ -497,8 +519,9 @@ impl Database {
     }
 
     /// Detaches the app `app_id` from the database `id` (audit
-    /// `database.detach`), removing the env var and the connection that
-    /// attaching made, if they are still there.
+    /// `database.detach`), removing the app's env var of the name that
+    /// attaching used and its connection to the database. Both go by name:
+    /// a value set over them since is removed too.
     ///
     /// # Errors
     ///

@@ -62,14 +62,16 @@ const HELPER_MAX_SIZE_KIB: &str = "2560";
 /// above it; owner decision 2026-12-26).
 const RAKITRAD_MAX_RSS_KIB: &str = "30720";
 
-/// `rakitrad`'s binary size budget in KiB: 20 MiB (raised from 4 MiB in
+/// `rakitrad`'s binary size budget in KiB: 22 MiB (raised from 4 MiB in
 /// step 2.5a, when sign-in made the auth stack reachable, from 5 MiB in
 /// step 3.3b, when the deploy engine and the runtime crate joined, and
 /// from 6 MiB in step 3.5a, when uploads brought gzip and tar in, from
 /// 7 MiB in step 5.4d, when the ACME client joined, from 12 MiB at the
-/// end of phase 1, after workers and DNS-01 joined, and from 15 MiB in
-/// phase 2, when server management and the web UI joined; ADR 0019).
-const RAKITRAD_MAX_SIZE_KIB: &str = "20480";
+/// end of phase 1, after workers and DNS-01 joined, from 15 MiB in
+/// phase 2, when server management and the web UI joined, and from
+/// 20 MiB in phase 3, when users, passkeys, managed databases and backups
+/// joined; ADR 0019).
+const RAKITRAD_MAX_SIZE_KIB: &str = "22528";
 
 /// `rakitra-proxy`'s RSS budget in KiB, idle and under load: 15 MiB.
 const PROXY_MAX_RSS_KIB: &str = "15360";
@@ -84,10 +86,11 @@ const AGENT_MAX_RSS_KIB: &str = "15360";
 /// `rakitra bridge`'s RSS budget in KiB, idle and under load: 4 MiB.
 const BRIDGE_MAX_RSS_KIB: &str = "4096";
 
-/// `rakitra`'s binary size budget in KiB: 10 MiB (raised from 6 MiB in
-/// step 5.7e, when TLS joined for `https://` remotes, ADR 0022, and from
-/// 8 MiB in phase 2, when the terminal UI joined).
-const RAKITRA_MAX_SIZE_KIB: &str = "10240";
+/// `rakitra`'s binary size budget in KiB: 10.5 MiB (raised from 6 MiB in
+/// step 5.7e, when TLS joined for `https://` remotes, ADR 0022, from
+/// 8 MiB in phase 2, when the terminal UI joined, and from 10 MiB in
+/// phase 3, when the database, backup and member pages joined).
+const RAKITRA_MAX_SIZE_KIB: &str = "10752";
 
 /// How long the measured process may take to start or to answer.
 const DEFAULT_PATIENCE_MS: &str = "10000";

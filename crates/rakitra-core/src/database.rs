@@ -50,16 +50,6 @@ impl DatabaseEngine {
             Self::Mongodb => "mongodb",
         }
     }
-
-    /// The memory limit of a new database, in MiB.
-    #[must_use]
-    pub const fn default_memory_mib(self) -> u32 {
-        match self {
-            Self::Postgres | Self::Mariadb => 192,
-            Self::Valkey => 96,
-            Self::Mongodb => 512,
-        }
-    }
 }
 
 impl DatabaseEngine {

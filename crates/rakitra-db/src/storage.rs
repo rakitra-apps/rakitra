@@ -339,7 +339,7 @@ impl Database {
     }
 
     /// Forgets the storage (audit `backup.target-remove`). The schedules
-    /// stay and fail until a storage is set again.
+    /// stay and wait until a storage is set again.
     ///
     /// # Errors
     ///

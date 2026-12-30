@@ -15,13 +15,14 @@ use rakitra_api::{
     ErrorCode, GitSourceInfo, GitSourceRequest, GitTokenRequest, NewDomainRequest, PanelDomain,
     PanelDomainRequest,
 };
+use rakitra_core::{AppId, DomainHost};
 use rakitra_db::{Domain, DomainCertificate, EnvVar, GitSource};
 use secrecy::SecretString;
 use serde::Serialize;
 use tracing::error;
 
 use super::{App, Shown, answer, failure, throttled};
-use crate::access::{Peer, Resource, ops};
+use crate::access::{Caller, Peer, Resource, ops};
 use crate::acme_scheduler::RENEW_BEFORE_MS;
 use crate::app_config::{self, ConfigError};
 
@@ -65,14 +66,19 @@ pub(super) async fn add_domain(
     let id = id!(request.uri());
     let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     let new = body!(request, NewDomainRequest);
-    let added = app_config::add_domain(
-        &app.database,
-        permit,
-        id,
-        &new.host,
-        new.redirect_to.as_deref(),
-    )
-    .await;
+    let added = match may_claim(&app, &caller, id, &new.host).await {
+        Ok(()) => {
+            app_config::add_domain(
+                &app.database,
+                permit,
+                id,
+                &new.host,
+                new.redirect_to.as_deref(),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     if added.is_ok() {
         app.routes.notify();
     }
@@ -81,6 +87,35 @@ pub(super) async fn add_domain(
         StatusCode::CREATED,
         added.map(|added| domain_info(&added, None, app.now(), app.acme.ordering())),
     )
+}
+
+/// Refuses a name under the wildcard of an app the caller may not change.
+/// The proxy prefers an exact domain to a wildcard, so adding one there takes
+/// that app's visitors (ADR 0058). The answer is the one for a taken domain,
+/// which tells nothing about the other app. A name that does not parse passes,
+/// for [`app_config::add_domain`] to refuse.
+async fn may_claim(app: &App, caller: &Caller, id: AppId, typed: &str) -> Result<(), ConfigError> {
+    let Ok(host) = typed.parse::<DomainHost>() else {
+        return Ok(());
+    };
+    let Some((_, base)) = host.hostname().as_str().split_once('.') else {
+        return Ok(());
+    };
+    if host.is_wildcard() {
+        return Ok(());
+    }
+    let holder = app.database.wildcard_domain(base).await?;
+    let Some(holder) = holder.and_then(|domain| domain.app_id) else {
+        return Ok(());
+    };
+    if holder == id {
+        return Ok(());
+    }
+    caller
+        .authorize_on::<ops::Change>(&app.database, Resource::App(holder), app.now())
+        .await
+        .map(drop)
+        .map_err(|_| ConfigError::DomainTaken)
 }
 
 /// `GET /v1/panel/domain`.

@@ -36,9 +36,6 @@ const VOLUME: &str = "rakitra-data";
 /// helpers included.
 const TASKS_MAX: u32 = 512;
 
-/// The most processes the container itself may have.
-const CONTAINER_PIDS: u32 = 256;
-
 /// The longest password read from an env file.
 const MAX_PASSWORD_LEN: usize = 128;
 
@@ -58,7 +55,16 @@ struct Engine {
 
 /// The capabilities the official images need to hand their data to their own
 /// user and drop to it.
-const DROP_PRIVILEGES: &[&str] = &["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"];
+/// `KILL` lets the init process pass a stop on to the server, which runs as
+/// that other user.
+const DROP_PRIVILEGES: &[&str] = &[
+    "CHOWN",
+    "DAC_OVERRIDE",
+    "FOWNER",
+    "KILL",
+    "SETGID",
+    "SETUID",
+];
 
 const fn engine(engine: DatabaseEngine) -> Engine {
     match engine {
@@ -120,7 +126,7 @@ fn command_args(engine: DatabaseEngine, memory: u64) -> Vec<String> {
                 "printf 'requirepass %s\\n' \"${PASSWORD_VARIABLE}\" > /tmp/valkey.conf && \
                  exec docker-entrypoint.sh valkey-server /tmp/valkey.conf --dir /data \
                  --save 60 1 --maxmemory {}mb --maxmemory-policy noeviction",
-                mib / 4 * 3
+                (mib / 4).saturating_mul(3)
             ),
         ],
         DatabaseEngine::Mongodb => vec![
@@ -193,7 +199,10 @@ fn run_args(spec: &DatabaseUnitSpec, places: &Places) -> Vec<String> {
         format!("--conmon-pidfile={}", pid_file.display()),
         "--init".to_owned(),
         "--pull=never".to_owned(),
-        "--cgroups=split".to_owned(),
+        // The processes stay in the unit's cgroup, under its limits. A
+        // backup's `podman exec`, from another unit, could not move into a
+        // cgroup of the container's own.
+        "--cgroups=disabled".to_owned(),
         "--log-driver=journald".to_owned(),
         containers::network_flag(Init::Systemd).to_owned(),
         format!("--publish=127.0.0.1:{}:{}", spec.port, kind.port),
@@ -208,7 +217,6 @@ fn run_args(spec: &DatabaseUnitSpec, places: &Places) -> Vec<String> {
         "--security-opt=no-new-privileges".to_owned(),
         "--read-only".to_owned(),
         "--image-volume=tmpfs".to_owned(),
-        format!("--pids-limit={CONTAINER_PIDS}"),
         format!("--volume={VOLUME}:{}", kind.data),
     ]);
     args.extend(kind.tmpfs.iter().map(|path| format!("--tmpfs={path}")));
@@ -534,6 +542,28 @@ mod tests {
             for name in engine.password_variables() {
                 assert!(args.contains(&format!("--env={name}")), "{engine}");
             }
+        }
+    }
+
+    #[test]
+    fn every_engine_can_pass_a_stop_on_to_its_server() {
+        for engine in DatabaseEngine::ALL {
+            let args = run_args(&spec(engine), &places());
+
+            assert!(args.contains(&"--cap-add=KILL".to_owned()), "{engine}");
+        }
+    }
+
+    #[test]
+    fn a_container_has_no_cgroup_of_its_own() {
+        for engine in DatabaseEngine::ALL {
+            let args = run_args(&spec(engine), &places());
+
+            assert!(args.contains(&"--cgroups=disabled".to_owned()), "{engine}");
+            assert!(
+                !args.iter().any(|arg| arg.starts_with("--pids-limit")),
+                "{engine}"
+            );
         }
     }
 

@@ -25,14 +25,15 @@ fn create(path: &Path) -> anyhow::Result<File> {
 /// Up to `len` bytes of `from`, fewer only at its end.
 fn chunk(from: &mut impl Read, len: usize) -> std::io::Result<Zeroizing<Vec<u8>>> {
     // Room for the tag, so sealing does not move the plaintext.
-    let mut bytes = Zeroizing::new(Vec::with_capacity(len + BACKUP_TAG_LEN));
-    from.take(len as u64).read_to_end(&mut bytes)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(len.saturating_add(BACKUP_TAG_LEN)));
+    from.take(u64::try_from(len).unwrap_or(u64::MAX))
+        .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
 /// Writes `from`, sealed, to the new file `to`; returns its size and its
 /// SHA-256 in hex.
-pub(super) fn seal(keyring: &Keyring, from: &Path, to: &Path) -> anyhow::Result<(u64, String)> {
+pub(crate) fn seal(keyring: &Keyring, from: &Path, to: &Path) -> anyhow::Result<(u64, String)> {
     let mut input = File::open(from).with_context(|| format!("opening {}", from.display()))?;
     let mut output = create(to)?;
     let mut cipher = keyring.backup_encryptor()?;
@@ -41,7 +42,7 @@ pub(super) fn seal(keyring: &Keyring, from: &Path, to: &Path) -> anyhow::Result<
     let mut put = |bytes: &[u8]| -> anyhow::Result<()> {
         output.write_all(bytes).context("writing a backup")?;
         hash.update(bytes);
-        size += bytes.len() as u64;
+        size = size.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         Ok(())
     };
     put(cipher.header())?;
@@ -71,7 +72,7 @@ pub(super) fn open(keyring: &Keyring, from: &Path, to: &Path) -> anyhow::Result<
     let mut cipher = keyring.backup_decryptor(&header)?;
     let mut output = create(to)?;
     let outcome = (|| {
-        let full = BACKUP_CHUNK_LEN + BACKUP_TAG_LEN;
+        let full = BACKUP_CHUNK_LEN.saturating_add(BACKUP_TAG_LEN);
         let mut current = chunk(&mut input, full)?;
         loop {
             let next = chunk(&mut input, full)?;
@@ -124,10 +125,20 @@ mod tests {
             open(&keyring(), &sealed, &back).unwrap();
 
             let written = std::fs::read(&sealed).unwrap();
-            assert_eq!(size, written.len() as u64, "{length}");
+            assert_eq!(size, u64::try_from(written.len()).unwrap(), "{length}");
             assert_eq!(hash, sigv4::sha256_hex(&written), "{length}");
             assert_eq!(std::fs::read(&back).unwrap(), plain, "{length}");
         }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_told_apart_from_one_that_is_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let error = open(&keyring(), dir.path(), &dir.path().join("back")).unwrap_err();
+
+        assert_eq!(error.to_string(), "reading a backup");
+        assert!(!dir.path().join("back").exists());
     }
 
     #[test]

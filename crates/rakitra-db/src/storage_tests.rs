@@ -3,7 +3,7 @@
 use rakitra_core::{DatabaseEngine, DatabaseRuntime, MemorySize};
 use secrecy::{ExposeSecret, SecretString};
 
-use crate::certificates_tests::{Fixture, fixture, owner, ring};
+use crate::certificates_tests::{Fixture, fixture, owner, ring, tamper};
 use crate::{
     BackupSchedule, BackupState, BackupSubject, BackupTarget, DbError, NewDatabase, RestoreState,
 };
@@ -118,7 +118,7 @@ async fn a_schedule_is_due_until_a_backup_starts_and_keeps_only_so_many() {
     let expired = f.db.expired_backups(subject, 1).await.unwrap();
 
     assert_eq!(due, [subject]);
-    assert!(later.is_empty());
+    assert_eq!(later, Vec::new());
     assert_eq!(expired.len(), 1);
     assert_eq!(expired[0].id, made[0]);
 }
@@ -194,4 +194,151 @@ async fn a_restore_takes_a_stored_backup_and_runs_one_at_a_time() {
     assert_eq!(done.state, RestoreState::Done);
     assert_eq!(done.backup_id, backup.id);
     assert!(f.db.restore_of(into).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn without_a_storage_there_is_nothing_to_open_rekey_or_remove() {
+    let f = fixture().await;
+
+    let secret = f.db.backup_secret(&ring(&[1])).await;
+    let removed = f.db.remove_backup_target(&owner()).await;
+    let moved = f.db.rekey_backup_target(&ring(&[1])).await.unwrap();
+    let failing = f.db.backup_target_keys_that_fail(&ring(&[1])).await;
+
+    assert!(matches!(secret, Err(DbError::NotFound { .. })));
+    assert!(matches!(removed, Err(DbError::NotFound { .. })));
+    assert_eq!((moved.resealed, moved.unopened), (0, 0));
+    assert_eq!(failing.unwrap(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_secret_under_the_active_key_stays_and_a_lost_key_is_reported() {
+    let f = configured().await;
+
+    let same = f.db.rekey_backup_target(&ring(&[1])).await.unwrap();
+    let sound = f.db.backup_target_keys_that_fail(&ring(&[1])).await;
+    let lost = f.db.backup_target_keys_that_fail(&ring(&[9])).await;
+    let unopened = f.db.rekey_backup_target(&ring(&[9])).await.unwrap();
+    let secret = f.db.backup_secret(&ring(&[9])).await;
+
+    assert_eq!((same.resealed, same.unopened), (0, 0));
+    assert_eq!(sound.unwrap(), Vec::new());
+    assert_eq!(lost.unwrap().len(), 1);
+    assert_eq!((unopened.resealed, unopened.unopened), (0, 1));
+    assert!(matches!(secret, Err(DbError::Crypto(_))));
+}
+
+#[tokio::test]
+async fn a_schedule_is_read_back_and_removed_and_needs_a_database() {
+    let f = configured().await;
+    let subject = database(&f).await;
+    let schedule = BackupSchedule {
+        interval_hours: 1,
+        keep: 365,
+    };
+    let unknown = BackupSubject::Database(rakitra_core::DatabaseId::generate());
+
+    let refused =
+        f.db.set_backup_schedule(&owner(), unknown, Some(schedule))
+            .await;
+    f.db.set_backup_schedule(&owner(), subject, Some(schedule))
+        .await
+        .unwrap();
+    let set = f.db.backup_schedule(subject).await.unwrap();
+    f.db.set_backup_schedule(&owner(), subject, None)
+        .await
+        .unwrap();
+    let removed = f.db.backup_schedule(subject).await.unwrap();
+
+    assert!(matches!(refused, Err(DbError::NotFound { .. })));
+    assert_eq!(set, Some(schedule));
+    assert_eq!(removed, None);
+}
+
+#[tokio::test]
+async fn a_record_is_deleted_only_when_its_backup_has_ended() {
+    let f = configured().await;
+    let backup =
+        f.db.start_backup(&owner(), BackupSubject::Rakitra)
+            .await
+            .unwrap();
+
+    let running = f.db.delete_backup_record(&owner(), backup.id).await;
+    f.db.finish_backup(&owner(), backup.id, Ok(u64::MAX))
+        .await
+        .unwrap();
+    let stored = f.db.backup_record(backup.id).await.unwrap().unwrap();
+    f.db.delete_backup_record(&owner(), backup.id)
+        .await
+        .unwrap();
+    let again = f.db.delete_backup_record(&owner(), backup.id).await;
+
+    assert!(matches!(running, Err(DbError::InUse { .. })));
+    assert_eq!(stored.size_bytes, Some(i64::MAX.unsigned_abs()));
+    assert!(matches!(again, Err(DbError::NotFound { .. })));
+    assert!(f.db.backup_record(backup.id).await.unwrap().is_none());
+}
+
+fn corrupt<T: std::fmt::Debug>(result: Result<T, DbError>) -> &'static str {
+    match result {
+        Err(DbError::Corrupt { what }) => what,
+        other => panic!("not reported as corrupt: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_row_of_the_storage_changed_outside_rakitra_is_reported() {
+    for (set, what) in [
+        ("endpoint = 'ftp://x'", "backup endpoint"),
+        ("region = ''", "backup region"),
+        ("bucket = ''", "backup bucket"),
+        ("prefix = '../x'", "backup prefix"),
+        ("access_key = ''", "backup access key"),
+    ] {
+        let f = configured().await;
+        tamper(&f.db, &format!("UPDATE backup_target SET {set}")).await;
+
+        assert_eq!(corrupt(f.db.backup_target().await), what, "{set}");
+    }
+    let f = configured().await;
+    tamper(&f.db, "UPDATE backup_target SET key_id = 7").await;
+
+    assert_eq!(
+        corrupt(f.db.backup_secret(&ring(&[1])).await),
+        "backup secret key"
+    );
+}
+
+#[tokio::test]
+async fn a_backup_or_restore_row_changed_outside_rakitra_is_reported() {
+    for (set, what) in [
+        ("id = 'x'", "backup id"),
+        ("database_id = 'x'", "backup database id"),
+        ("engine = 'oracle'", "backup engine"),
+        ("state = 'lost'", "backup"),
+        ("size_bytes = -1", "backup"),
+    ] {
+        let f = configured().await;
+        let subject = database(&f).await;
+        f.db.start_backup(&owner(), subject).await.unwrap();
+        tamper(&f.db, &format!("UPDATE backups SET {set}")).await;
+
+        assert_eq!(corrupt(f.db.backup_records().await), what, "{set}");
+    }
+    for (set, what) in [
+        ("backup_id = 'x'", "restore backup id"),
+        ("state = 'lost'", "restore"),
+    ] {
+        let f = configured().await;
+        let subject = database(&f).await;
+        let into = subject.database().unwrap();
+        let backup = f.db.start_backup(&owner(), subject).await.unwrap();
+        f.db.finish_backup(&owner(), backup.id, Ok(1))
+            .await
+            .unwrap();
+        f.db.start_restore(&owner(), into, backup.id).await.unwrap();
+        tamper(&f.db, &format!("UPDATE restores SET {set}")).await;
+
+        assert_eq!(corrupt(f.db.restore_of(into).await), what, "{set}");
+    }
 }

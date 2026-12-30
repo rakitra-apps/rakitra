@@ -9,7 +9,7 @@ fn actor() -> Actor {
     Actor::new("owner", "socket").unwrap()
 }
 
-async fn database() -> (tempfile::TempDir, Database) {
+fn database() -> (tempfile::TempDir, Database) {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(&dir.path().join("data")).unwrap();
     (dir, db)
@@ -43,7 +43,7 @@ fn new(user: &User, project: ProjectId, name: &str, byte: u8) -> NewApiToken {
 
 #[tokio::test]
 async fn a_token_is_found_by_its_hash_until_it_expires_or_is_deleted() {
-    let (_dir, db) = database().await;
+    let (_dir, db) = database();
     let (user, project) = setup(&db).await;
     let mut soon = new(&user, project, "deploy", 1);
     let made = db.create_api_token(&actor(), soon.clone()).await.unwrap();
@@ -57,7 +57,7 @@ async fn a_token_is_found_by_its_hash_until_it_expires_or_is_deleted() {
         .await
         .unwrap()
         .unwrap();
-    let used = db.api_tokens(user.id).await.unwrap();
+    let listed = db.api_tokens(user.id).await.unwrap();
     let expired = db
         .api_token_holder([2; 32], made.created_at_unix_ms + 1000, false)
         .await
@@ -70,7 +70,7 @@ async fn a_token_is_found_by_its_hash_until_it_expires_or_is_deleted() {
 
     assert_eq!(found.token.id, made.id);
     assert_eq!(found.user.id, user.id);
-    assert_eq!(used[0].last_used_at_unix_ms, Some(5));
+    assert_eq!(listed[0].last_used_at_unix_ms, Some(5));
     assert!(expired.is_none());
     assert!(unknown.is_none());
     assert!(deleted.is_none());
@@ -78,7 +78,7 @@ async fn a_token_is_found_by_its_hash_until_it_expires_or_is_deleted() {
 
 #[tokio::test]
 async fn names_are_unique_and_tokens_are_limited() {
-    let (_dir, db) = database().await;
+    let (_dir, db) = database();
     let (user, project) = setup(&db).await;
     for n in 0..MAX_API_TOKENS {
         let byte = u8::try_from(n).unwrap();
@@ -100,7 +100,7 @@ async fn names_are_unique_and_tokens_are_limited() {
 
 #[tokio::test]
 async fn ending_every_session_deletes_the_tokens() {
-    let (_dir, db) = database().await;
+    let (_dir, db) = database();
     let (user, project) = setup(&db).await;
     db.create_api_token(&actor(), new(&user, project, "deploy", 1))
         .await
@@ -110,5 +110,5 @@ async fn ending_every_session_deletes_the_tokens() {
         .await
         .unwrap();
 
-    assert!(db.api_tokens(user.id).await.unwrap().is_empty());
+    assert_eq!(db.api_tokens(user.id).await.unwrap(), Vec::new());
 }

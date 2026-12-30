@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use rakitra_ipc::helper::{
-    CONTAINER_RUN_ROOT, PodmanCgroup, PodmanSpec, PodmanStep, log_pipe_name,
+    CONTAINER_RUN_ROOT, PodmanCgroup, PodmanSpec, PodmanStep, SHORT_CONTAINER_RUN_ROOT,
+    container_run_root, log_pipe_name,
 };
 use zeroize::Zeroizing;
 
@@ -84,7 +85,7 @@ fn cpu_max(percent: Option<u32>) -> String {
 
 /// The runtime directory of the app of `spec`.
 fn runtime_dir(spec: &PodmanSpec) -> PathBuf {
-    Path::new(CONTAINER_RUN_ROOT).join(spec.app.as_str())
+    Path::new(container_run_root(&spec.app)).join(spec.app.as_str())
 }
 
 /// The whole environment of `podman`. As in a systemd unit, the app's env
@@ -159,12 +160,22 @@ fn wait(
 
 /// Makes the app's runtime directory, owned by its user, under a directory
 /// only root can write.
+/// The parent that every app's runtime directory like `dir` shares.
+fn runtime_root(dir: &Path) -> &'static str {
+    if dir.starts_with(SHORT_CONTAINER_RUN_ROOT) {
+        SHORT_CONTAINER_RUN_ROOT
+    } else {
+        CONTAINER_RUN_ROOT
+    }
+}
+
 fn make_runtime_dir(dir: &Path, account: &Account) -> Result<(), PodmanError> {
+    let root = runtime_root(dir);
     DirBuilder::new()
         .recursive(true)
         .mode(0o755)
-        .create(CONTAINER_RUN_ROOT)
-        .map_err(io_error(format!("making {CONTAINER_RUN_ROOT}")))?;
+        .create(root)
+        .map_err(io_error(format!("making {root}")))?;
     match DirBuilder::new().mode(0o700).create(dir) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -291,6 +302,28 @@ mod tests {
             r#"{"app":"web","cgroup":"task","memory":null,"cpu_percent":null,"pids":64,"home":"/h","env_file":false,"start":[],"stop":[]}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_runtime_directory_is_made_under_the_root_it_is_in() {
+        for root in [CONTAINER_RUN_ROOT, SHORT_CONTAINER_RUN_ROOT] {
+            assert_eq!(runtime_root(&Path::new(root).join("shop")), root);
+        }
+    }
+
+    #[test]
+    fn the_runtime_directory_of_a_long_name_is_the_short_one() {
+        let mut long = spec();
+        long.app = "a".repeat(29).parse().unwrap();
+
+        assert_eq!(
+            runtime_dir(&spec()),
+            Path::new("/run/rakitra-containers/web")
+        );
+        assert_eq!(
+            runtime_dir(&long),
+            Path::new("/run/rkc").join(long.app.as_str())
+        );
     }
 
     fn step(args: &[&str], ignore_failure: bool) -> PodmanStep {

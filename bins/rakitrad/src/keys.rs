@@ -1420,6 +1420,56 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn database_and_storage_secrets_on_a_key_that_is_not_loaded_are_warned_about() {
+        let parent = private();
+        let dir = parent.path().join("keys");
+        let (database, app) = database_with_app(parent.path()).await;
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let found = database.app(app).await.unwrap().unwrap();
+        database
+            .create_database(
+                &actor,
+                &keyring(&[2]),
+                &rakitra_db::NewDatabase {
+                    environment_id: found.environment_id,
+                    server_id: found.server_id,
+                    name: "main".parse().unwrap(),
+                    engine: rakitra_core::DatabaseEngine::Postgres,
+                    runtime: rakitra_core::DatabaseRuntime::Container,
+                    memory: "256M".parse().unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        let target = rakitra_db::BackupTarget {
+            endpoint: "https://s3.example.com".parse().unwrap(),
+            region: "auto".parse().unwrap(),
+            bucket: "backups".parse().unwrap(),
+            prefix: "".parse().unwrap(),
+            access_key: "AKIAEXAMPLE".parse().unwrap(),
+        };
+        database
+            .set_backup_target(&actor, &keyring(&[2]), &target, &SecretString::from("s"))
+            .await
+            .unwrap();
+        let log = rakitra_testkit::log::capture();
+
+        let warned = check_in_use(&database, &keyring(&[3]), &dir).await;
+        database.close().await.unwrap();
+
+        assert!(warned.unwrap());
+        let text = log.text();
+        assert!(
+            text.contains("database passwords are sealed with a key that is not loaded"),
+            "{text}"
+        );
+        assert!(
+            text.contains("the secret of the backup storage is sealed with a key"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
     async fn certificate_keys_are_checked_as_webhook_secrets_are() {
         let parent = private();
         let dir = parent.path().join("keys");

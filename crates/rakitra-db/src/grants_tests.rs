@@ -71,7 +71,7 @@ async fn a_member_without_a_grant_has_no_role() {
 
     assert_eq!(role_in(&f, Scope::Project(f.project)).await, None);
     assert_eq!(role_in(&f, Scope::Environment(f.prod)).await, None);
-    assert!(f.db.grants_of_user(f.member).await.unwrap().is_empty());
+    assert_eq!(f.db.grants_of_user(f.member).await.unwrap(), Vec::new());
 }
 
 #[tokio::test]
@@ -170,7 +170,7 @@ async fn a_scope_lists_its_own_grants() {
     assert_eq!(prod.len(), 1);
     assert_eq!(prod[0].username.as_str(), "dev");
     assert_eq!(prod[0].environment, Some(f.prod));
-    assert!(staging.is_empty());
+    assert_eq!(staging, Vec::new());
 }
 
 #[tokio::test]
@@ -250,7 +250,7 @@ async fn a_grant_goes_with_its_user_environment_and_project() {
 
     f.db.delete_environment(&actor(), f.staging).await.unwrap();
     f.db.delete_project(&actor(), f.project).await.unwrap();
-    assert!(f.db.grants_of_user(f.member).await.unwrap().is_empty());
+    assert_eq!(f.db.grants_of_user(f.member).await.unwrap(), Vec::new());
 
     f.db.delete_user(&actor(), f.member).await.unwrap();
 }

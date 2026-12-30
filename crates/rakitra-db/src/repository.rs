@@ -777,6 +777,17 @@ impl Database {
             .await
     }
 
+    /// The domain `*.base`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Read errors.
+    pub async fn wildcard_domain(&self, base: &str) -> Result<Option<Domain>, DbError> {
+        let base = base.to_owned();
+        self.read(move |conn| one(conn, sql::WILDCARD_DOMAIN, [&base], workload::domain))
+            .await
+    }
+
     /// Sets the panel's domain to the exact hostname `host`, replacing the
     /// one it had, with its certificate. Setting the one it has keeps the
     /// row and its certificate, and still goes in the audit log.

@@ -121,7 +121,7 @@ pub(crate) fn db(
                 let found = database(client, &name).await?;
                 client.delete(&path(DATABASE_PATH, &found.id)?).await
             })?;
-            done(options, format!("Deleted database {name}.\n"))
+            Ok(done(options, format!("Deleted database {name}.\n")))
         }
         "attach" => {
             let name: DatabaseName = parse(text(sub, "database"), "DATABASE")?;
@@ -159,7 +159,7 @@ pub(crate) fn db(
                 let gone = path(&template.replace("{app}", "{id}"), &app.id)?;
                 client.delete(&gone).await
             })?;
-            done(options, format!("Detached {app} from {name}.\n"))
+            Ok(done(options, format!("Detached {app} from {name}.\n")))
         }
         _ => {
             let raw = run.call(&async |client| client.get_raw(DATABASES_PATH).await)?;
@@ -234,10 +234,14 @@ pub(crate) async fn database(
 }
 
 /// What a change that answers nothing prints.
-fn done(options: &Options, said: String) -> Result<Vec<u8>, Failure> {
-    Ok(if options.json {
+fn done(options: &Options, said: String) -> Vec<u8> {
+    if options.json {
         Vec::new()
     } else {
         said.into_bytes()
-    })
+    }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests;

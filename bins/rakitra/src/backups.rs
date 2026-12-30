@@ -354,8 +354,7 @@ fn restore_line(restore: &RestoreInfo) -> String {
     let why = restore
         .error
         .as_deref()
-        .map(|error| format!(": {}", sanitize(error)))
-        .unwrap_or_default();
+        .map_or_default(|error| format!(": {}", sanitize(error)));
     format!(
         "Last restore: {} from {}, started {}{why}\n",
         sanitize(&restore.state),
@@ -373,7 +372,7 @@ fn table(backups: Vec<BackupInfo>) -> Table {
             utc(backup.created_at_unix_ms),
             sanitize(&backup.state),
             backup.size_bytes.map_or_else(|| "-".to_owned(), bytes),
-            backup.error.as_deref().map(sanitize).unwrap_or_default(),
+            backup.error.as_deref().map_or_default(sanitize),
         ]);
     }
     table
@@ -394,24 +393,4 @@ fn done(options: &Options, said: String) -> Vec<u8> {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_backup_is_of_one_database_or_of_rakitras_own() {
-        let takes = |line: &str| {
-            command()
-                .try_get_matches_from(line.split_whitespace())
-                .is_ok()
-        };
-
-        assert!(takes("backup run shop"));
-        assert!(takes("backup run --rakitra"));
-        assert!(takes("backup schedule --rakitra --every 24 --keep 7"));
-        assert!(takes("backup unschedule --rakitra"));
-        assert!(!takes("backup run"));
-        assert!(!takes("backup run shop --rakitra"));
-        assert!(!takes("backup schedule --every 24 --keep 7"));
-        assert!(!takes("backup unschedule"));
-    }
-}
+mod tests;

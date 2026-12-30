@@ -294,6 +294,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_member_with_a_second_factor_does_not_open_the_panel_to_the_public() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let member = f
+            .app
+            .database
+            .create_user(
+                &owner(),
+                &"eve".parse().unwrap(),
+                rakitra_db::Role::Member,
+                &crate::login::tests::hash(),
+            )
+            .await
+            .unwrap();
+        super::super::session::tests::enroll_at(&f.app.database, &f.keyring, &member).await;
+        let domain = set_domain(&f).await;
+        certify(&f, &domain, NOW + 30 * DAY_MS).await;
+        let token = sign_in(&f, None).await;
+
+        let (status, body) =
+            ask(&f, Call::Set, local(), Some(&token), Some(switch("public"))).await;
+
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["error"]["code"], "panel_not_ready");
+        assert!(!f.app.database.panel_is_public().await.unwrap());
+    }
+
+    #[tokio::test]
     async fn going_private_is_done_from_the_server_and_confirmed_there() {
         rakitra_testkit::log::init();
         let (f, codes) = ready().await;

@@ -12,7 +12,7 @@ publish.workspace = true
 rakitra-core.workspace = true
 rakitra-ipc.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "process", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "process", "sync", "time"] }
 
 [features]
 # A client that expects a helper that is not root, for the tests of rakitrad.

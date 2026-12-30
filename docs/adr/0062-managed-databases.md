@@ -29,7 +29,7 @@ Option 2, plus native PostgreSQL through the distribution's package for servers 
 
 ### The helper fixes everything
 
-The helper takes a typed request with the name, engine, port, image digest and memory. The image repository, the data directory, the environment variable names, the capabilities and the command of each engine are constants in the helper. Containers are rootless Podman with `--cap-drop=all`, `no-new-privileges` and only the capabilities the image's entry point needs to hand its data to its own user. The password reaches the container through the unit's environment file, never through an argument.
+The helper takes a typed request with the name, engine, port, image digest and memory. The image repository, the data directory, the environment variable names, the capabilities and the command of each engine are constants in the helper. Containers are rootless Podman with `--cap-drop=all`, `no-new-privileges` and only the capabilities the image's entry point needs to hand its data to its own user, plus `KILL` so that the init process can pass a stop on to the server running as that user. The container has no cgroup of its own (`--cgroups=disabled`): its processes stay in the database's unit, whose `MemoryMax=` and `TasksMax=` limit them. With a cgroup of its own, the `podman exec` of a backup or restore, which runs from another unit, may not move into it. The password reaches the container through the unit's environment file, never through an argument.
 
 ### Attaching an app
 

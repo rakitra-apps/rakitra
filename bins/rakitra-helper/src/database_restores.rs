@@ -36,8 +36,9 @@ const SPOOL_DIR: &str = "backup-spool";
 
 /// What runs in the container of an engine, reading the dump on its standard
 /// input. The scripts are fixed; the passwords are read from the container's
-/// own environment.
-fn restore_script(engine: DatabaseEngine) -> String {
+/// own environment. `dump_len` is the length of the dump: a `podman exec`
+/// that is killed ends the input early, and Valkey cannot tell by itself.
+fn restore_script(engine: DatabaseEngine, dump_len: u64) -> String {
     match engine {
         // Into a new database, which takes the old one's place only when
         // the whole dump is in it.
@@ -59,15 +60,22 @@ fn restore_script(engine: DatabaseEngine) -> String {
              -e 'DROP DATABASE IF EXISTS {INNER_NAME}; CREATE DATABASE {INNER_NAME}'\n\
              exec mariadb --user={INNER_NAME} {INNER_NAME}"
         ),
+        // A file the server could not load does not replace the data.
         // With no save points the server writes nothing when it stops, so
-        // the restart that follows loads this file.
+        // the restart that follows loads this file. A restore that fails
+        // gets no restart, so it puts the save points back itself.
         DatabaseEngine::Valkey => format!(
             "set -e\n\
              umask 022\n\
              export REDISCLI_AUTH=\"${PASSWORD_VARIABLE}\"\n\
+             trap 'rm -f /data/dump.rdb.new; valkey-cli CONFIG SET save \"60 1\" >/dev/null' EXIT\n\
+             trap 'exit 1' HUP INT TERM\n\
              valkey-cli CONFIG SET save '' >/dev/null\n\
              cat > /data/dump.rdb.new\n\
-             mv /data/dump.rdb.new /data/dump.rdb"
+             [ \"$(wc -c < /data/dump.rdb.new)\" -eq {dump_len} ]\n\
+             valkey-check-rdb /data/dump.rdb.new >&2\n\
+             mv /data/dump.rdb.new /data/dump.rdb\n\
+             trap - EXIT"
         ),
         DatabaseEngine::Mongodb => format!(
             "set -e\n\
@@ -186,7 +194,14 @@ async fn container<R: Runner>(
     dump: &Path,
 ) -> Result<(), Failure> {
     let version = containers::systemd_version(system).await?;
-    let script = restore_script(engine);
+    let measured = dump.to_path_buf();
+    let dump_len = blocking(move || {
+        std::fs::metadata(&measured)
+            .map(|found| found.len())
+            .map_err(Failure::io_with("reading", &measured))
+    })
+    .await?;
+    let script = restore_script(engine, dump_len);
     let container = container_name(name);
     let args = ["exec", "--interactive", &container, "sh", "-c", &script];
     let command = containers::transient_to(
@@ -195,8 +210,7 @@ async fn container<R: Runner>(
         version,
         &crate::build::unit_name(identity),
         &args,
-        EXEC_MEMORY,
-        DUMP_TIME_LIMIT,
+        (EXEC_MEMORY, DUMP_TIME_LIMIT),
         Some(Redirect::Input(dump)),
     );
     system
@@ -204,8 +218,26 @@ async fn container<R: Runner>(
         .run(&command)
         .await
         .map_err(|error| Failure::run("restoring the database", &error))?;
-    if engine == DatabaseEngine::Valkey {
-        service(system, name, ServiceAction::Restart).await?;
+    if engine == DatabaseEngine::Valkey
+        && let Err(failure) = service(system, name, ServiceAction::Restart).await
+    {
+        // A server that was not restarted still has no save points, and
+        // would keep none of what is written from now on.
+        let script =
+            format!("REDISCLI_AUTH=\"${PASSWORD_VARIABLE}\" valkey-cli CONFIG SET save '60 1'");
+        let args = ["exec", &container, "sh", "-c", &script];
+        let command = containers::transient_to(
+            &user_name(identity),
+            &Places::of(system, identity),
+            version,
+            &crate::build::unit_name(identity),
+            &args,
+            (EXEC_MEMORY, DUMP_TIME_LIMIT),
+            None,
+        );
+        // The restart's failure is the one to report.
+        let _ = system.runner.run(&command).await;
+        return Err(failure);
     }
     Ok(())
 }
@@ -297,7 +329,7 @@ mod tests {
     #[test]
     fn no_restore_script_holds_a_password_or_a_name_from_a_request() {
         for engine in DatabaseEngine::ALL {
-            let script = restore_script(engine);
+            let script = restore_script(engine, 4);
 
             assert!(!script.contains("--password="), "{engine}: {script}");
             assert!(!script.contains("main"), "{engine}: {script}");

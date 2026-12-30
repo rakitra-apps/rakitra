@@ -61,15 +61,32 @@ pub(super) fn encode_path(path: &str) -> String {
 pub(super) fn amz_date(unix_secs: u64) -> String {
     let (days, secs) = (unix_secs / 86_400, unix_secs % 86_400);
     // Howard Hinnant's civil_from_days, for dates after 1970.
-    let z = days + 719_468;
+    let z = days.saturating_add(719_468);
     let era = z / 146_097;
     let doe = z % 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
+    // No step below leaves its range; saturating only says it cannot wrap.
+    let leaps = (doe / 1_460, doe / 36_524, doe / 146_096);
+    let yoe = doe
+        .saturating_sub(leaps.0)
+        .saturating_add(leaps.1)
+        .saturating_sub(leaps.2)
+        / 365;
+    let before = 365_u64
+        .saturating_mul(yoe)
+        .saturating_add(yoe / 4)
+        .saturating_sub(yoe / 100);
+    let doy = doe.saturating_sub(before);
+    let mp = 5_u64.saturating_mul(doy).saturating_add(2) / 153;
+    let first = 153_u64.saturating_mul(mp).saturating_add(2) / 5;
+    let day = doy.saturating_sub(first).saturating_add(1);
+    let month = if mp < 10 {
+        mp.saturating_add(3)
+    } else {
+        mp.saturating_sub(9)
+    };
+    let year = yoe
+        .saturating_add(era.saturating_mul(400))
+        .saturating_add(u64::from(month <= 2));
     format!(
         "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
         secs / 3_600,

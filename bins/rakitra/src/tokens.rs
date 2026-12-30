@@ -168,3 +168,7 @@ const fn access(access: TokenAccess) -> &'static str {
         _ => "unknown",
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests;

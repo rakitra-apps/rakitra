@@ -277,7 +277,9 @@ mod tests {
             .enumerate()
             .map(|(number, chunk)| {
                 let mut chunk = chunk.to_vec();
-                cipher.seal(&mut chunk, number + 1 == chunks.len()).unwrap();
+                cipher
+                    .seal(&mut chunk, number.saturating_add(1) == chunks.len())
+                    .unwrap();
                 chunk
             })
             .collect();

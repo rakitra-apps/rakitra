@@ -193,7 +193,7 @@ struct Server {
     running: Running,
     user: User,
     members: Vec<(Member, User)>,
-    server: rakitra_core::ServerId,
+    main: rakitra_core::ServerId,
 }
 
 /// rakitrad serving with the owner `ops`, where a request carrying
@@ -248,7 +248,7 @@ async fn serving() -> Server {
         running,
         user,
         members,
-        server,
+        main: server,
     }
 }
 
@@ -271,7 +271,7 @@ async fn scoped(server: &Server, member: Member, path: &str) -> String {
         .id;
     let new = NewApp {
         environment_id: environment,
-        server_id: server.server,
+        server_id: server.main,
         name: format!("a{n}").parse().unwrap(),
         memory: None,
         cpu: None,
@@ -290,7 +290,7 @@ async fn scoped(server: &Server, member: Member, path: &str) -> String {
                 .unwrap();
         let new = NewDatabase {
             environment_id: environment,
-            server_id: server.server,
+            server_id: server.main,
             name: format!("d{n}").parse().unwrap(),
             engine: DatabaseEngine::Postgres,
             runtime: DatabaseRuntime::Container,
@@ -309,7 +309,7 @@ async fn scoped(server: &Server, member: Member, path: &str) -> String {
             .id
             .to_string()
     } else if path.starts_with("/v1/deployments/") {
-        db.queue_deployment(&actor, app, DeploymentKind::Git, None)
+        db.queue_deployment(&actor, app, DeploymentKind::Upload, None)
             .await
             .unwrap()
             .id
@@ -452,12 +452,28 @@ async fn headers(server: &Server, caller: Caller) -> Vec<(String, String)> {
 /// `method` `target` from a caller sending `headers`, with a body of
 /// `{}` when the method takes one.
 async fn send(server: &Server, method: &str, target: &str, headers: &[(String, String)]) -> Answer {
+    send_body(server, method, target, headers, "{}").await
+}
+
+/// [`send`] with `body` for a method that takes one.
+async fn send_body(
+    server: &Server,
+    method: &str,
+    target: &str,
+    headers: &[(String, String)],
+    body: &str,
+) -> Answer {
     let mut raw = format!("{method} {target} HTTP/1.1\r\nHost: rakitra\r\n");
     for (name, value) in headers {
         write!(raw, "{name}: {value}\r\n").unwrap();
     }
     if ["POST", "PUT", "PATCH"].contains(&method) {
-        raw.push_str("Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
+        write!(
+            raw,
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
     } else {
         raw.push_str("\r\n");
     }
@@ -490,8 +506,11 @@ async fn outcome(server: &Server, (method, path): &Operation, caller: Caller) ->
         // ask it answer that the service is unavailable.
         503 => "unavailable".to_owned(),
         // With a grant on the resource, a 404 is about a part of it that
-        // was never set up.
-        404 if caller == Caller::Member(Member::Elsewhere) && path.contains("{id}") => {
+        // was never set up. Somebody's own items are theirs alone, never found through a grant.
+        404 if caller == Caller::Member(Member::Elsewhere)
+            && path.contains("{id}")
+            && !path.starts_with("/v1/account/") =>
+        {
             "not_found".to_owned()
         }
         405 | 500.. => answer.status.to_string(),
@@ -569,4 +588,125 @@ fn the_table_has_one_row_per_operation_and_only_known_cells() {
             assert!(known.contains(&cell.as_str()), "unknown cell {cell}");
         }
     }
+}
+
+/// Every operation with the database failing at each call it makes in turn
+/// (docs/dev/testing.md): a 5xx is in the error format.
+#[tokio::test]
+async fn every_operation_answers_a_failing_database_in_the_error_format() {
+    rakitra_testkit::log::init();
+    let _turn = crate::login::tests::TURN.lock().await;
+    let server = serving().await;
+    let database = &server.running.database;
+    for (method, path) in documented() {
+        for caller in [Caller::Bearer, Caller::Member(Member::Admin)] {
+            let target = match caller {
+                Caller::Member(member) => scoped(&server, member, &path).await,
+                _ if path.contains("{id}") => scoped(&server, Member::Admin, &path).await,
+                _ => path.clone(),
+            };
+            let target = target
+                .replace("{name}", "TOKEN")
+                .replace("{app_id}", &SessionId::generate().to_string())
+                .replace("{engine}", "docker")
+                .replace("{host}", "registry.example.com")
+                .replace("{username}", "nobody-here");
+            let headers = headers(&server, caller).await;
+            for n in 0.. {
+                database.fail_call(n);
+                let answer = send(&server, &method, &target, &headers).await;
+                let walked = database.calls_made() <= n;
+                database.fail_call(u64::MAX);
+                if walked {
+                    break;
+                }
+                // 503 is what a route that needs the helper says here.
+                if answer.status >= 500 && answer.status != 503 {
+                    assert!(
+                        serde_json::from_str::<ErrorBody>(&answer.body).is_ok(),
+                        "{method} {target}, call {n}: {answer:?}"
+                    );
+                }
+                assert!(n < 100, "{method} {target} makes calls without end");
+            }
+        }
+    }
+}
+
+// An exact domain wins over a wildcard in the proxy, so a name under another
+// app's wildcard takes its visitors (ADR 0058).
+#[tokio::test]
+async fn a_name_under_a_wildcard_is_claimed_only_by_who_may_change_its_app() {
+    rakitra_testkit::log::init();
+    let server = serving().await;
+    let db = &server.running.database;
+    let actor = Actor::new("ops", "socket").unwrap();
+    let developer = server.user_of(Member::Developer).id;
+    let mut apps = Vec::new();
+    let mut projects = Vec::new();
+    for name in ["mine", "theirs"] {
+        let project = db
+            .create_project(&actor, &name.parse().unwrap())
+            .await
+            .unwrap()
+            .id;
+        let environment = db
+            .create_environment(&actor, project, &"prod".parse().unwrap())
+            .await
+            .unwrap()
+            .id;
+        let new = NewApp {
+            environment_id: environment,
+            server_id: server.main,
+            name: name.parse().unwrap(),
+            memory: None,
+            cpu: None,
+            runtime: AppRuntime::Native,
+        };
+        apps.push(db.create_app(&actor, &new).await.unwrap().id);
+        projects.push(project);
+    }
+    let (mine, theirs) = (apps[0], apps[1]);
+    db.set_grant(
+        &actor,
+        developer,
+        Scope::Project(projects[0]),
+        GrantRole::Developer,
+    )
+    .await
+    .unwrap();
+    let wildcard = "*.theirs.test".parse().unwrap();
+    db.add_domain(&actor, theirs, &wildcard).await.unwrap();
+    let add = |caller: Caller, app: rakitra_core::AppId, host: &'static str| {
+        let server = &server;
+        async move {
+            let headers = headers(server, caller).await;
+            let target = format!("/v1/apps/{app}/domains");
+            let body = format!(r#"{{"host":"{host}"}}"#);
+            send_body(server, "POST", &target, &headers, &body)
+                .await
+                .status
+        }
+    };
+    let member = Caller::Member(Member::Developer);
+
+    let refused = add(member, mine, "shop.theirs.test").await;
+    let elsewhere = add(member, mine, "shop.other.test").await;
+    let owner = add(Caller::Bearer, mine, "owned.theirs.test").await;
+    let holder = add(Caller::Bearer, theirs, "www.theirs.test").await;
+    db.set_grant(
+        &actor,
+        developer,
+        Scope::Project(projects[1]),
+        GrantRole::Developer,
+    )
+    .await
+    .unwrap();
+    let granted = add(member, mine, "shop.theirs.test").await;
+
+    assert_eq!(refused, 409);
+    assert_eq!(elsewhere, 201);
+    assert_eq!(owner, 201);
+    assert_eq!(holder, 201);
+    assert_eq!(granted, 201);
 }

@@ -53,7 +53,7 @@ pub struct NewPasskey {
 type PasskeyRow = (String, String, String, String, String, i64, Option<i64>);
 
 fn record(
-    (id, user, name, relying_party, data, created, used): PasskeyRow,
+    (id, user, name, relying_party, data, created, last_use): PasskeyRow,
 ) -> Result<PasskeyRecord, DbError> {
     Ok(PasskeyRecord {
         id: parse(&id, "passkey id")?,
@@ -62,7 +62,7 @@ fn record(
         relying_party,
         data,
         created_at_unix_ms: created,
-        last_used_at_unix_ms: used,
+        last_used_at_unix_ms: last_use,
     })
 }
 

@@ -1,4 +1,5 @@
 mod keys;
+mod load;
 mod session;
 mod shown;
 
@@ -335,7 +336,7 @@ fn b_opens_the_databases_and_a_restore_asks_first() {
     press(&mut state, &[KeyCode::Char('b')]);
     assert_eq!(state.page, Page::Databases);
     let database = DatabaseRef {
-        id: "0199".to_owned(),
+        id: "0199a000-0000-7000-8000-000000000001".to_owned(),
         name: "shop".to_owned(),
     };
     state.replace(Page::Backups(Some(database)), None);
@@ -345,7 +346,7 @@ fn b_opens_the_databases_and_a_restore_asks_first() {
         rows: vec![Row {
             cells: vec![("now".to_owned(), Tone::Plain)],
             item: Item::Backup {
-                id: "0200".to_owned(),
+                id: "0199a000-0000-7000-8000-000000000002".to_owned(),
                 stored: true,
             },
         }],

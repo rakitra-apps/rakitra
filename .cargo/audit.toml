@@ -1,0 +1,7 @@
+# Advisories cargo-audit skips, each with a reason (owner decision 2026-12-30).
+[advisories]
+ignore = [
+    # chrono: only an optional dependency of serde_with. Cargo.lock records it,
+    # but no feature turns it on, so it is never built into a binary.
+    "RUSTSEC-2026-0543",
+]

@@ -319,7 +319,7 @@ pub struct Authorized<'a, O: Op> {
     operation: PhantomData<O>,
 }
 
-impl<'a, O: Op> Authorized<'a, O> {
+impl<O: Op> Authorized<'_, O> {
     /// The actor the operation is audited under.
     #[must_use]
     pub fn actor(&self) -> &Actor {
@@ -654,6 +654,20 @@ impl Caller {
             scope,
             role: need,
         }))
+    }
+
+    /// Refuses root without a session, for a handler that looks a resource
+    /// up before it asks for a permit: the lookup must not tell root
+    /// whether it is there.
+    ///
+    /// # Errors
+    ///
+    /// [`Denied::SignInRequired`] for root without a session.
+    pub const fn not_bare_root(&self) -> Result<(), Denied> {
+        match self.principal {
+            Principal::Root => Err(Denied::SignInRequired),
+            _ => Ok(()),
+        }
     }
 
     /// Refuses an API token, for what would outlive it, such as making

@@ -26,6 +26,9 @@ mod connections;
 mod container_openrc;
 mod containers;
 mod database_dumps;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod database_requests_tests;
 mod database_restores;
 mod databases;
 mod docker;

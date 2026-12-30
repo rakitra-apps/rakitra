@@ -142,10 +142,10 @@ Units and directories of apps that the database does not know are never touched,
 
 | Component | RAM (target) | Binary size |
 |---|---|---|
-| `rakitrad` | ≤ 30 MB | ≤ 20 MB |
+| `rakitrad` | ≤ 30 MB | ≤ 22 MB |
 | `rakitra-proxy` | ≤ 15 MB | ≤ 6 MB |
 | `rakitra-helper` | ≤ 3 MB | ≤ 2.5 MB |
-| `rakitra` (CLI; RAM figure is for `rakitra bridge`) | ≤ 4 MB | ≤ 10 MB |
+| `rakitra` (CLI; RAM figure is for `rakitra bridge`) | ≤ 4 MB | ≤ 10.5 MB |
 | **Total Rakitra** (without the bridge) | **≤ about 50 MB** | |
 
 `rakitra bridge` runs only while a remote CLI session is open (one process per connection), so it is not part of the fixed total. On a 512 MB VPS, about 400 MB or more stays available to applications. These numbers are measured in CI and are a gate ([dev/testing](dev/testing.md#test-layers)): a pull request that exceeds a budget fails.

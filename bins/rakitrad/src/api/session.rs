@@ -376,6 +376,36 @@ pub(super) mod tests {
             self.raw(raw.as_bytes()).await
         }
 
+        /// Sends the request once for each database call it makes, with that
+        /// call failing (docs/dev/testing.md): a failure is answered in the
+        /// error format and never takes the server down. The last answer is
+        /// the one no call failed in.
+        pub(crate) async fn walk(
+            &self,
+            method: &str,
+            target: &str,
+            headers: &[(&str, String)],
+            body: Option<&Value>,
+        ) -> Answer {
+            for n in 0.. {
+                self.running.database.fail_call(n);
+                let answer = self.send(method, target, headers, body).await;
+                if self.running.database.calls_made() <= n {
+                    // The failure still armed is not for the next request.
+                    self.running.database.fail_call(u64::MAX);
+                    return answer;
+                }
+                if answer.status >= 500 {
+                    let text = answer.body.as_str();
+                    assert!(
+                        serde_json::from_str::<rakitra_api::ErrorBody>(text).is_ok(),
+                        "{method} {target}, call {n}: {answer:?}"
+                    );
+                }
+            }
+            unreachable!("a request makes finitely many calls")
+        }
+
         pub(crate) async fn raw(&self, raw: &[u8]) -> Answer {
             exchange(&self.running.path, raw).await.unwrap()
         }

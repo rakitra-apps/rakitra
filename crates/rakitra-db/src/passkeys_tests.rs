@@ -39,9 +39,9 @@ fn fresh() -> NewSession {
     NewSession {
         token: SessionToken::generate().unwrap().hash(),
         at_unix_ms: at,
-        expires_at_unix_ms: at + HOUR,
+        expires_at_unix_ms: at.saturating_add(HOUR),
         idle_timeout_ms: HOUR,
-        sudo_until_unix_ms: Some(at + HOUR),
+        sudo_until_unix_ms: Some(at.saturating_add(HOUR)),
         user_agent: None,
     }
 }
@@ -177,7 +177,7 @@ async fn adding_needs_the_users_own_session_in_sudo_mode() {
     let refused = add(&db, &theirs, new(&first, "laptop", 1)).await;
 
     assert!(matches!(refused, Err(DbError::SudoEnded)), "{refused:?}");
-    assert!(db.passkeys(first.id).await.unwrap().is_empty());
+    assert_eq!(db.passkeys(first.id).await.unwrap(), Vec::new());
 }
 
 #[tokio::test]
@@ -291,7 +291,7 @@ async fn a_new_password_from_the_server_and_a_reset_drop_passkeys() {
     db.reset_second_factor(&actor(), other.id).await.unwrap();
 
     for user in [first, other] {
-        assert!(db.passkeys(user.id).await.unwrap().is_empty());
+        assert_eq!(db.passkeys(user.id).await.unwrap(), Vec::new());
         assert!(!db.has_second_factor(user.id).await.unwrap());
     }
 }
@@ -396,7 +396,7 @@ async fn a_passkey_the_panel_does_not_accept_may_go() {
 
     remove(&db, &user, &own, id).await.unwrap();
 
-    assert!(db.passkeys(user.id).await.unwrap().is_empty());
+    assert_eq!(db.passkeys(user.id).await.unwrap(), Vec::new());
 }
 
 #[tokio::test]

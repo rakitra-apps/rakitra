@@ -1,12 +1,13 @@
 //! Managed databases: migration 0035 and the repository (ADR 0062).
 
 use rakitra_core::{
-    DatabaseEngine, DatabaseName, DatabaseRuntime, EnvVarName, EnvironmentId, MemorySize, ServerId,
+    DatabaseEngine, DatabaseId, DatabaseName, DatabaseRuntime, EnvVarName, EnvironmentId,
+    MemorySize, ServerId,
 };
 use secrecy::ExposeSecret;
 use std::sync::Arc;
 
-use crate::certificates_tests::{Fixture, events, fixture, owner, ring};
+use crate::certificates_tests::{Fixture, events, fixture, owner, ring, tamper};
 use crate::{DbError, ManagedDatabase, NewDatabase};
 
 /// The fixture's environment and server.
@@ -134,7 +135,7 @@ async fn attaching_is_refused_before_ready_twice_and_over_an_env_var() {
     assert!(matches!(twice, Err(DbError::Duplicate { .. })));
     assert!(matches!(taken, Err(DbError::Duplicate { .. })));
     // The refused attachment left nothing behind.
-    assert!(f.db.database_apps(other.id).await.unwrap().is_empty());
+    assert_eq!(f.db.database_apps(other.id).await.unwrap(), Vec::new());
 }
 
 #[tokio::test]
@@ -162,4 +163,108 @@ async fn passwords_move_to_the_active_key() {
 fn names_leave_room_for_the_identity() {
     assert!("a".repeat(26).parse::<DatabaseName>().is_ok());
     assert!("a".repeat(27).parse::<DatabaseName>().is_err());
+}
+
+#[tokio::test]
+async fn a_database_or_attachment_row_changed_outside_rakitra_is_reported() {
+    for (set, what) in [
+        ("id = 'x'", "database id"),
+        ("environment_id = 'x'", "database environment id"),
+        ("server_id = 'x'", "database server id"),
+        ("name = 'Shop'", "database name"),
+        ("engine = 'oracle'", "database engine"),
+        ("runtime = 'jail'", "database runtime"),
+        ("port = 1", "database"),
+        ("image = ''", "database image"),
+        ("memory_bytes = -1", "database"),
+    ] {
+        let f = fixture().await;
+        create(&f, "shop", DatabaseEngine::Postgres).await;
+        tamper(&f.db, &format!("UPDATE databases SET {set}")).await;
+
+        assert_eq!(corrupt(f.db.managed_databases().await), what, "{set}");
+    }
+    let f = fixture().await;
+    let database = create(&f, "shop", DatabaseEngine::Postgres).await;
+    f.db.set_database_ready(&owner(), database.id, None)
+        .await
+        .unwrap();
+    attach(&f, &database, "DATABASE_URL").await.unwrap();
+    for (set, what) in [
+        ("env_name = '1'", "database env var name"),
+        ("app_id = 'x'", "database app id"),
+    ] {
+        tamper(&f.db, &format!("UPDATE database_apps SET {set}")).await;
+
+        assert_eq!(
+            corrupt(f.db.database_apps(database.id).await),
+            what,
+            "{set}"
+        );
+    }
+    tamper(&f.db, "UPDATE databases SET key_id = 7").await;
+
+    let password = f.db.database_password(&ring(&[1]), database.id).await;
+
+    assert_eq!(corrupt(password), "database password");
+}
+
+#[tokio::test]
+async fn an_unknown_database_or_attachment_is_refused_and_a_native_one_named() {
+    let f = fixture().await;
+    let unknown = DatabaseId::generate();
+    let mut native = new(&f, "ledger", DatabaseEngine::Postgres).await;
+    native.runtime = DatabaseRuntime::Native;
+    let native =
+        f.db.create_database(&owner(), &ring(&[1]), &native)
+            .await
+            .unwrap();
+    f.db.set_database_ready(&owner(), native.id, None)
+        .await
+        .unwrap();
+
+    let password = f.db.database_password(&ring(&[1]), unknown).await;
+    let ready = f.db.set_database_ready(&owner(), unknown, None).await;
+    let detached = f.db.detach_database(&owner(), native.id, f.app).await;
+    attach(&f, &native, "LEDGER_URL").await.unwrap();
+    let name: EnvVarName = "LEDGER_URL".parse().unwrap();
+    let url = f.db.env_var(&ring(&[1]), f.app, &name).await.unwrap();
+
+    assert_eq!(native.loopback_port(), 5432);
+    assert_eq!(native.inner_name(), "rakitra_ledger");
+    assert!(
+        url.expose_secret()
+            .starts_with("postgresql://rakitra_ledger:")
+    );
+    assert!(matches!(password, Err(DbError::NotFound { .. })));
+    assert!(matches!(ready, Err(DbError::NotFound { .. })));
+    assert!(matches!(detached, Err(DbError::NotFound { .. })));
+}
+
+#[tokio::test]
+async fn every_engine_gives_the_url_of_its_protocol() {
+    for (engine, scheme) in [
+        (DatabaseEngine::Mariadb, "mysql://"),
+        (DatabaseEngine::Valkey, "redis://:"),
+        (DatabaseEngine::Mongodb, "mongodb://"),
+    ] {
+        let f = fixture().await;
+        let database = create(&f, "shop", engine).await;
+        f.db.set_database_ready(&owner(), database.id, None)
+            .await
+            .unwrap();
+        attach(&f, &database, "DB_URL").await.unwrap();
+        let name: EnvVarName = "DB_URL".parse().unwrap();
+
+        let url = f.db.env_var(&ring(&[1]), f.app, &name).await.unwrap();
+
+        assert!(url.expose_secret().starts_with(scheme), "{engine:?}");
+    }
+}
+
+fn corrupt<T: std::fmt::Debug>(result: Result<T, DbError>) -> &'static str {
+    match result {
+        Err(DbError::Corrupt { what }) => what,
+        other => panic!("not reported as corrupt: {other:?}"),
+    }
 }

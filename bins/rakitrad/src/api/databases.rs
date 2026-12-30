@@ -25,7 +25,10 @@ use crate::databases;
 /// handler, the answer for one that is not there. Only the permit that
 /// follows says whether the caller may know of it.
 macro_rules! found {
-    ($app:expr, $uri:expr) => {{
+    ($caller:expr, $app:expr, $uri:expr) => {{
+        if let Err(why) = $caller.not_bare_root() {
+            return $crate::api::denied(why);
+        }
         let id: DatabaseId = id!($uri);
         match $app.database.managed_database(id).await {
             Ok(Some(found)) => found,
@@ -75,7 +78,7 @@ pub(super) async fn get(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let record = found!(app, &uri);
+    let record = found!(caller, app, &uri);
     let on = Resource::Environment(record.environment_id);
     let _permit = permit_on!(caller, app, ops::Read, on);
     shown(&app, StatusCode::OK, record).await
@@ -130,17 +133,19 @@ pub(super) async fn create(
         runtime,
         memory,
     };
+    // Held before the record can be read: one that is neither ready nor
+    // held is shown as failed.
+    let id = DatabaseId::generate();
+    let Some(held) = app.databases.hold(id) else {
+        return failure(ErrorCode::Internal);
+    };
     let made = app
         .database
-        .create_database(permit.actor(), &app.keyring, &new)
+        .create_database_as(id, permit.actor(), &app.keyring, &new)
         .await;
     let record = match made {
         Ok(record) => record,
         Err(cause) => return refused(&cause),
-    };
-    // Nobody knows the id yet, so it is never held already.
-    let Some(held) = app.databases.hold(record.id) else {
-        return failure(ErrorCode::Internal);
     };
     tokio::spawn(databases::provision(
         app.databases.clone(),
@@ -162,7 +167,7 @@ pub(super) async fn delete(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let record = found!(app, &uri);
+    let record = found!(caller, app, &uri);
     let on = Resource::Environment(record.environment_id);
     let permit = permit_on!(caller, app, ops::Administer, on);
     let Some(_held) = app.databases.hold(record.id) else {
@@ -200,7 +205,7 @@ pub(super) async fn attach(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let record = found!(app, request.uri());
+    let record = found!(caller, app, request.uri());
     let on = Resource::Environment(record.environment_id);
     let permit = permit_on!(caller, app, ops::Change, on);
     let new = body!(request, AttachDatabaseRequest);
@@ -241,7 +246,7 @@ pub(super) async fn detach(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let record = found!(app, &uri);
+    let record = found!(caller, app, &uri);
     let on = Resource::Environment(record.environment_id);
     let permit = permit_on!(caller, app, ops::Change, on);
     let Some(app_id) = path_segment::<AppId>(&uri, 5) else {
@@ -269,6 +274,15 @@ async fn shown(app: &App, status: StatusCode, record: ManagedDatabase) -> Respon
 }
 
 async fn info(app: &App, record: ManagedDatabase) -> Result<DatabaseInfo, DbError> {
+    // Asked before the record is read again: work marks a database ready
+    // before it lets it go, so an idle one is never shown with what it was
+    // before that work ended.
+    let busy = app.databases.is_busy(record.id);
+    let record = app
+        .database
+        .managed_database(record.id)
+        .await?
+        .unwrap_or(record);
     let apps = app.database.database_apps(record.id).await?;
     Ok(DatabaseInfo {
         id: record.id.to_string(),
@@ -279,7 +293,7 @@ async fn info(app: &App, record: ManagedDatabase) -> Result<DatabaseInfo, DbErro
         port: record.loopback_port(),
         memory_bytes: record.memory.bytes(),
         ready: record.ready,
-        busy: app.databases.is_busy(record.id),
+        busy,
         created_at_unix_ms: record.created_at_unix_ms,
         apps: apps
             .into_iter()
