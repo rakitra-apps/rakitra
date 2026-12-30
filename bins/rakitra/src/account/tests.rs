@@ -425,3 +425,38 @@ fn audit_and_session_need_a_subcommand() {
         assert_eq!(outcome.code, EXIT_USAGE, "{command}");
     }
 }
+
+#[test]
+fn audit_export_reads_page_after_page_until_a_short_one() {
+    let full: Vec<String> = (1..=1000).map(|seq| event(seq, "root", "null")).collect();
+    let rest = events(&[event(1001, "root", "null")]);
+    let script = Script::new(&[("200 OK", &events(&full)), ("200 OK", &rest)]);
+
+    let outcome = rakitra(&["audit", "export"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout.lines().count(), 1001);
+    assert_eq!(
+        lines(&script.seen()),
+        [
+            "get /v1/audit?limit=1000&after=0",
+            "get /v1/audit?limit=1000&after=1000"
+        ]
+    );
+}
+
+#[test]
+fn audit_export_of_an_empty_log_prints_nothing() {
+    let script = Script::new(&[("200 OK", &events(&[]))]);
+
+    let outcome = rakitra(
+        &["audit", "export", "--after", "7"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "");
+    assert_eq!(lines(&script.seen()), ["get /v1/audit?limit=1000&after=7"]);
+}
