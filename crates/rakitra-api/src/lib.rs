@@ -22,15 +22,20 @@
 
 mod app_config;
 mod audit;
+mod backups;
 mod connections;
+mod databases;
 mod deployments;
 mod dns;
 mod hooks;
 mod host;
 mod logs;
+mod members;
 mod panel;
+mod passkeys;
 mod server_management;
 mod servers;
+mod tokens;
 mod usage;
 mod workloads;
 
@@ -58,9 +63,20 @@ pub use app_config::{
     GitSourceRequest, GitTokenRequest, GitWebhookSecret, NewDomainRequest,
 };
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
+pub use backups::{
+    BACKUP_SCHEDULE_PATH, BACKUP_STORAGE_PATH, BACKUPS_PATH, BackupInfo, BackupScheduleInfo,
+    BackupStorage, BackupStorageInfo, Backups, DATABASE_BACKUP_SCHEDULE_PATH,
+    DATABASE_BACKUPS_PATH, DATABASE_RESTORE_PATH, DatabaseBackups, OwnBackupSchedule, RestoreInfo,
+    RestoreRequest, SetBackupStorageRequest,
+};
 pub use connections::{
     APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_STRICT_PATH, AppNetworkInfo, ConnectionInfo,
     NewConnectionRequest, StrictRequest,
+};
+pub use databases::{
+    AttachDatabaseRequest, AttachedApp, DATABASE_APP_PATH, DATABASE_APPS_PATH, DATABASE_PATH,
+    DATABASES_PATH, DEFAULT_DATABASE_ENV, DatabaseInfo, Databases, ENVIRONMENT_DATABASES_PATH,
+    NewDatabaseRequest,
 };
 pub use deployments::{
     APP_DEPLOYMENTS_PATH, APP_RELEASES_PATH, DEFAULT_DEPLOYMENT_LIMIT, DEPLOYMENT_PATH,
@@ -80,9 +96,18 @@ pub use logs::{
     APP_LOG_STREAM_PATH, APP_LOGS_PATH, DEFAULT_LOG_LINES, EVENT_STREAM, LogEntryInfo, Logs,
     MAX_LOG_LINES, MAX_LOG_STREAM_SECS, MAX_LOG_STREAMS,
 };
+pub use members::{
+    ENVIRONMENT_GRANT_PATH, ENVIRONMENT_GRANTS_PATH, GrantInfo, GrantRole, Grants,
+    PROJECT_GRANT_PATH, PROJECT_GRANTS_PATH, SetGrantRequest,
+};
 pub use panel::{
     PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PanelDomain,
     PanelDomainRequest, PanelMode, PanelModeRequest, PanelPending, PanelStatus,
+};
+pub use passkeys::{
+    ACCOUNT_PASSKEY_CHALLENGE_PATH, ACCOUNT_PASSKEY_PATH, ACCOUNT_PASSKEYS_PATH, CreatedPasskey,
+    NewPasskeyRequest, PASSKEY_CHALLENGE_PATH, PASSKEY_REAUTH_PATH, PASSKEY_SIGN_IN_PATH,
+    PasskeyAssertion, PasskeyChallenge, PasskeyInfo, PasskeySignInRequest, Passkeys,
 };
 pub use server_management::{
     ContainerActionName, ContainerActionRequest, ContainerInfo, ContainerLogEntry, ContainerLogs,
@@ -106,6 +131,10 @@ pub use server_management::{
 };
 pub use servers::{
     AGENT_JOIN_PATH, JoinRequest, JoinResponse, NewServerRequest, SERVER_PATH, WorkerInvite,
+};
+pub use tokens::{
+    ACCOUNT_TOKEN_PATH, ACCOUNT_TOKENS_PATH, ApiTokenInfo, ApiTokens, CreatedApiToken,
+    NewApiTokenRequest, TokenAccess,
 };
 pub use usage::{
     APP_USAGE_PATH, AppUsageInfo, BuildLogChunk, DEPLOYMENT_BUILD_LOG_PATH, SERVER_USAGE_PATH,
@@ -175,10 +204,15 @@ pub const USER_SESSIONS_PATH: &str = "/v1/users/{id}/sessions";
 
 /// Every path of the API, in the order of the `OpenAPI` document: sorted.
 pub const PATHS: &[&str] = &[
+    ACCOUNT_PASSKEYS_PATH,
+    ACCOUNT_PASSKEY_CHALLENGE_PATH,
+    ACCOUNT_PASSKEY_PATH,
     PASSWORD_PATH,
     RECOVERY_CODES_PATH,
     ACCOUNT_SESSIONS_PATH,
     ACCOUNT_SESSION_PATH,
+    ACCOUNT_TOKENS_PATH,
+    ACCOUNT_TOKEN_PATH,
     TOTP_PATH,
     AGENT_JOIN_PATH,
     APPS_PATH,
@@ -199,6 +233,16 @@ pub const PATHS: &[&str] = &[
     APP_STRICT_PATH,
     APP_USAGE_PATH,
     AUDIT_PATH,
+    BACKUP_SCHEDULE_PATH,
+    BACKUP_STORAGE_PATH,
+    BACKUPS_PATH,
+    DATABASES_PATH,
+    DATABASE_PATH,
+    DATABASE_APPS_PATH,
+    DATABASE_APP_PATH,
+    DATABASE_BACKUP_SCHEDULE_PATH,
+    DATABASE_BACKUPS_PATH,
+    DATABASE_RESTORE_PATH,
     DEPLOYMENT_PATH,
     DEPLOYMENT_BUILD_LOG_PATH,
     DNS_PROVIDERS_PATH,
@@ -207,6 +251,9 @@ pub const PATHS: &[&str] = &[
     DOMAIN_RENEW_PATH,
     ENVIRONMENT_PATH,
     ENVIRONMENT_APPS_PATH,
+    ENVIRONMENT_DATABASES_PATH,
+    ENVIRONMENT_GRANTS_PATH,
+    ENVIRONMENT_GRANT_PATH,
     HEALTH_PATH,
     GITHUB_HOOK_PATH,
     GITLAB_HOOK_PATH,
@@ -221,6 +268,8 @@ pub const PATHS: &[&str] = &[
     PROJECTS_PATH,
     PROJECT_PATH,
     PROJECT_ENVIRONMENTS_PATH,
+    PROJECT_GRANTS_PATH,
+    PROJECT_GRANT_PATH,
     SERVERS_PATH,
     SERVER_PATH,
     SERVER_CONFIGS_PATH,
@@ -258,7 +307,10 @@ pub const PATHS: &[&str] = &[
     SERVER_VOLUME_PRUNE_PATH,
     SERVER_VOLUME_REMOVE_PATH,
     SESSION_PATH,
+    PASSKEY_SIGN_IN_PATH,
+    PASSKEY_CHALLENGE_PATH,
     REAUTH_PATH,
+    PASSKEY_REAUTH_PATH,
     USERS_PATH,
     USER_PATH,
     USER_PASSWORD_PATH,
@@ -366,12 +418,12 @@ pub struct SignInRequest {
 pub struct ReauthRequest {
     /// The password.
     pub password: Secret,
-    /// For an account with TOTP, as when signing in.
+    /// For an account with a second factor, as when signing in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second_factor: Option<SecondFactor>,
 }
 
-/// The second factor of a sign-in: one of the two.
+/// The second factor of a sign-in: one of the three.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SecondFactor {
@@ -379,6 +431,9 @@ pub enum SecondFactor {
     Totp(Secret),
     /// One of the account's recovery codes; each works once.
     RecoveryCode(Secret),
+    /// A passkey's answer to a challenge from
+    /// [`PASSKEY_CHALLENGE_PATH`].
+    Passkey(PasskeyAssertion),
 }
 
 /// How a client keeps its session.
@@ -438,7 +493,7 @@ pub struct Users {
     pub users: Vec<UserInfo>,
 }
 
-/// The body of `POST /v1/users`. Every user is an owner until roles come.
+/// The body of `POST /v1/users`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewUserRequest {
@@ -448,6 +503,10 @@ pub struct NewUserRequest {
     pub username: String,
     /// The password, by the rules of [`NewPasswordRequest`].
     pub password: Secret,
+    /// What the user may do: `member` when left out. The first user is
+    /// always an `owner`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
 }
 
 /// The body of `PUT /v1/account/password`.
@@ -529,6 +588,8 @@ pub struct UserInfo {
 pub enum Role {
     /// Everything.
     Owner,
+    /// What their grants give them in a project or an environment.
+    Member,
     /// A role this build does not know, sent by a later server.
     /// Never sent: serializing it fails.
     #[serde(other, skip_serializing)]
@@ -656,6 +717,9 @@ pub enum ErrorCode {
     /// The panel cannot go public yet: it needs a domain with a valid
     /// certificate, and an owner with a second factor (409).
     PanelNotReady,
+    /// An owner or admin's last second factor stays while the panel is
+    /// public (409).
+    SecondFactorKept,
     /// A container app with an image takes no Git source or upload (409).
     ContainerApp,
     /// Only a container app is deployed from an image (409).
@@ -728,7 +792,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 61] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -760,6 +824,7 @@ impl ErrorCode {
         Self::GitSourceChanged,
         Self::PanelIsPublic,
         Self::PanelNotReady,
+        Self::SecondFactorKept,
         Self::ContainerApp,
         Self::NotContainerApp,
         Self::BuiltFromSource,
@@ -819,6 +884,7 @@ impl ErrorCode {
             | Self::GitSourceChanged
             | Self::PanelIsPublic
             | Self::PanelNotReady
+            | Self::SecondFactorKept
             | Self::ContainerApp
             | Self::NotContainerApp
             | Self::BuiltFromSource => 409,
@@ -884,6 +950,7 @@ impl ErrorCode {
             Self::GitSourceChanged => "git_source_changed",
             Self::PanelIsPublic => "panel_is_public",
             Self::PanelNotReady => "panel_not_ready",
+            Self::SecondFactorKept => "second_factor_kept",
             Self::ContainerApp => "container_app",
             Self::NotContainerApp => "not_container_app",
             Self::BuiltFromSource => "built_from_source",
@@ -950,6 +1017,9 @@ impl ErrorCode {
                 "the panel is public; make it private before changing its domain"
             }
             Self::PanelNotReady => PANEL_READY_RULE,
+            Self::SecondFactorKept => {
+                "this is the only second factor of an owner or admin and the panel is public; add another one first, or make the panel private"
+            }
             Self::ContainerApp => "a container app is deployed from its image",
             Self::NotContainerApp => "only a container app has an image and container options",
             Self::BuiltFromSource => "the app is built from its source, so it takes no image",
@@ -1024,6 +1094,21 @@ impl ErrorCode {
 /// The schemas of every type above.
 #[derive(utoipa::OpenApi)]
 #[openapi(components(schemas(
+    BackupInfo,
+    OwnBackupSchedule,
+    BackupScheduleInfo,
+    RestoreInfo,
+    RestoreRequest,
+    BackupStorage,
+    BackupStorageInfo,
+    Backups,
+    DatabaseBackups,
+    SetBackupStorageRequest,
+    AttachDatabaseRequest,
+    AttachedApp,
+    DatabaseInfo,
+    Databases,
+    NewDatabaseRequest,
     Health,
     HealthStatus,
     VersionInfo,
@@ -1044,6 +1129,22 @@ impl ErrorCode {
     SessionInfo,
     UserInfo,
     Role,
+    GrantRole,
+    GrantInfo,
+    Grants,
+    SetGrantRequest,
+    PasskeyChallenge,
+    PasskeyAssertion,
+    PasskeySignInRequest,
+    PasskeyInfo,
+    Passkeys,
+    NewPasskeyRequest,
+    CreatedPasskey,
+    TokenAccess,
+    ApiTokenInfo,
+    ApiTokens,
+    NewApiTokenRequest,
+    CreatedApiToken,
     ProjectInfo,
     Projects,
     NewProjectRequest,
@@ -1198,12 +1299,15 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    let accounts = workloads::add_paths(account_paths());
+    let accounts = passkeys::add_paths(tokens::add_paths(members::add_paths(
+        workloads::add_paths(account_paths()),
+    )));
     let apps = audit::add_paths(app_config::add_paths(connections::add_paths(accounts)));
     let panel = logs::add_paths(panel::add_paths(hooks::add_paths(deployments::add_paths(
         apps,
     ))));
     let hosts = servers::add_paths(host::add_paths(panel));
+    let hosts = backups::add_paths(databases::add_paths(hosts));
     usage::add_paths(server_management::add_paths(dns::add_paths(hosts))).build()
 }
 
@@ -1306,8 +1410,8 @@ fn users_item() -> PathItem {
     let create = emergency(with_body(
         operation(
             "create_user",
-            "Creates a user, an owner. Root without a session may create only \
-             the first owner, while there is no user",
+            "Creates a user, a member unless an owner is asked for. Root \
+             without a session may create only the first owner, while there is no user",
             Responses::builder()
                 .response("201", json_response("The new user", "UserInfo"))
                 .response("401", error(NO_SESSION))
@@ -1578,7 +1682,10 @@ fn totp_item() -> PathItem {
             .response("204", ResponseBuilder::new().description("Removed").build())
             .response("401", error(NO_SESSION))
             .response("403", error(SUDO))
-            .response("409", error("The caller has no TOTP")),
+            .response(
+                "409",
+                error("The caller has no TOTP, or second_factor_kept"),
+            ),
     ));
     PathItemBuilder::new()
         .operation(HttpMethod::Post, start)
@@ -1595,7 +1702,7 @@ fn new_recovery_codes() -> Operation {
         ok("The new codes", "RecoveryCodes")
             .response("401", error(NO_SESSION))
             .response("403", error(SUDO))
-            .response("409", error("The caller has no TOTP")),
+            .response("409", error("The caller has no second factor")),
     ))
 }
 
@@ -1962,7 +2069,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages_continued() {
         assert_eq!(
-            error_table()[23..34],
+            error_table()[23..35],
             [
                 (
                     409,
@@ -2006,6 +2113,11 @@ mod tests {
                 ),
                 (
                     409,
+                    "second_factor_kept",
+                    "this is the only second factor of an owner or admin and the panel is public; add another one first, or make the panel private"
+                ),
+                (
+                    409,
                     "container_app",
                     "a container app is deployed from its image"
                 ),
@@ -2026,7 +2138,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[34..40],
+            error_table()[35..41],
             [
                 (
                     413,
@@ -2061,7 +2173,7 @@ mod tests {
     #[test]
     fn errors_from_422_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[40..42],
+            error_table()[41..43],
             [
                 (
                     422,
@@ -2080,7 +2192,7 @@ mod tests {
     #[test]
     fn errors_of_app_settings_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[42..],
+            error_table()[43..],
             [
                 (
                     422,
@@ -2248,10 +2360,15 @@ mod tests {
     /// The paths and methods up to the servers, in the order of the document.
     fn paths_before_servers() -> Vec<(String, BTreeSet<String>)> {
         vec![
+            (ACCOUNT_PASSKEYS_PATH.to_owned(), set(&["get", "post"])),
+            (ACCOUNT_PASSKEY_CHALLENGE_PATH.to_owned(), set(&["post"])),
+            (ACCOUNT_PASSKEY_PATH.to_owned(), set(&["delete"])),
             (PASSWORD_PATH.to_owned(), set(&["put"])),
             (RECOVERY_CODES_PATH.to_owned(), set(&["post"])),
             (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
             (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
+            (ACCOUNT_TOKENS_PATH.to_owned(), set(&["get", "post"])),
+            (ACCOUNT_TOKEN_PATH.to_owned(), set(&["delete"])),
             (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
             (AGENT_JOIN_PATH.to_owned(), set(&["post"])),
             (APPS_PATH.to_owned(), set(&["get"])),
@@ -2272,6 +2389,25 @@ mod tests {
             (APP_STRICT_PATH.to_owned(), set(&["put"])),
             (APP_USAGE_PATH.to_owned(), set(&["get"])),
             (AUDIT_PATH.to_owned(), set(&["get"])),
+            (
+                BACKUP_SCHEDULE_PATH.to_owned(),
+                set(&["get", "put", "delete"]),
+            ),
+            (
+                BACKUP_STORAGE_PATH.to_owned(),
+                set(&["get", "put", "delete"]),
+            ),
+            (BACKUPS_PATH.to_owned(), set(&["get", "post"])),
+            (DATABASES_PATH.to_owned(), set(&["get"])),
+            (DATABASE_PATH.to_owned(), set(&["get", "delete"])),
+            (DATABASE_APPS_PATH.to_owned(), set(&["post"])),
+            (DATABASE_APP_PATH.to_owned(), set(&["delete"])),
+            (
+                DATABASE_BACKUP_SCHEDULE_PATH.to_owned(),
+                set(&["put", "delete"]),
+            ),
+            (DATABASE_BACKUPS_PATH.to_owned(), set(&["get", "post"])),
+            (DATABASE_RESTORE_PATH.to_owned(), set(&["post"])),
             (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
             (DEPLOYMENT_BUILD_LOG_PATH.to_owned(), set(&["get"])),
             (DNS_PROVIDERS_PATH.to_owned(), set(&["get", "post"])),
@@ -2280,6 +2416,9 @@ mod tests {
             (DOMAIN_RENEW_PATH.to_owned(), set(&["post"])),
             (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
             (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
+            (ENVIRONMENT_DATABASES_PATH.to_owned(), set(&["post"])),
+            (ENVIRONMENT_GRANTS_PATH.to_owned(), set(&["get", "put"])),
+            (ENVIRONMENT_GRANT_PATH.to_owned(), set(&["delete"])),
             (HEALTH_PATH.to_owned(), set(&["get"])),
             (GITHUB_HOOK_PATH.to_owned(), set(&["post"])),
             (GITLAB_HOOK_PATH.to_owned(), set(&["post"])),
@@ -2294,6 +2433,8 @@ mod tests {
             (PROJECTS_PATH.to_owned(), set(&["get", "post"])),
             (PROJECT_PATH.to_owned(), set(&["get", "delete"])),
             (PROJECT_ENVIRONMENTS_PATH.to_owned(), set(&["get", "post"])),
+            (PROJECT_GRANTS_PATH.to_owned(), set(&["get", "put"])),
+            (PROJECT_GRANT_PATH.to_owned(), set(&["delete"])),
         ]
     }
 
@@ -2340,7 +2481,10 @@ mod tests {
             (SERVER_VOLUME_PRUNE_PATH.to_owned(), set(&["post"])),
             (SERVER_VOLUME_REMOVE_PATH.to_owned(), set(&["post"])),
             (SESSION_PATH.to_owned(), set(&["get", "post", "delete"])),
+            (PASSKEY_SIGN_IN_PATH.to_owned(), set(&["post"])),
+            (PASSKEY_CHALLENGE_PATH.to_owned(), set(&["post"])),
             (REAUTH_PATH.to_owned(), set(&["post"])),
+            (PASSKEY_REAUTH_PATH.to_owned(), set(&["post"])),
             (USERS_PATH.to_owned(), set(&["get", "post"])),
             (USER_PATH.to_owned(), set(&["delete"])),
             (USER_PASSWORD_PATH.to_owned(), set(&["put"])),
@@ -2425,6 +2569,8 @@ mod tests {
             (HEALTH_PATH, "get"),
             (VERSION_PATH, "get"),
             (SESSION_PATH, "post"),
+            (PASSKEY_CHALLENGE_PATH, "post"),
+            (PASSKEY_SIGN_IN_PATH, "post"),
             // Webhook receivers: the webhook's secret is the proof (ADR 0014).
             (GITHUB_HOOK_PATH, "post"),
             (GITLAB_HOOK_PATH, "post"),
@@ -2462,7 +2608,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (103, 12));
+        assert_eq!((signed, by_root), (136, 12));
     }
 
     #[test]
@@ -2471,6 +2617,8 @@ mod tests {
 
         for (path, method) in [
             (ACCOUNT_SESSION_PATH, "delete"),
+            (ACCOUNT_TOKEN_PATH, "delete"),
+            (ACCOUNT_PASSKEY_PATH, "delete"),
             (USER_PATH, "delete"),
             (PROJECT_PATH, "get"),
             (PROJECT_PATH, "delete"),
@@ -2487,6 +2635,12 @@ mod tests {
             (APP_CONNECTIONS_PATH, "post"),
             (APP_CONNECTION_PATH, "delete"),
             (APP_STRICT_PATH, "put"),
+            (PROJECT_GRANTS_PATH, "get"),
+            (PROJECT_GRANTS_PATH, "put"),
+            (PROJECT_GRANT_PATH, "delete"),
+            (ENVIRONMENT_GRANTS_PATH, "get"),
+            (ENVIRONMENT_GRANTS_PATH, "put"),
+            (ENVIRONMENT_GRANT_PATH, "delete"),
             (APP_DOMAINS_PATH, "get"),
             (APP_DOMAINS_PATH, "post"),
             (DOMAIN_PATH, "get"),
@@ -2510,7 +2664,12 @@ mod tests {
             assert_eq!(parameters[0]["required"], true);
             assert_eq!(parameters[0]["schema"]["type"], "string");
             // A connection is also named in the path.
-            let count = if path == APP_CONNECTION_PATH { 2 } else { 1 };
+            let two = [
+                APP_CONNECTION_PATH,
+                PROJECT_GRANT_PATH,
+                ENVIRONMENT_GRANT_PATH,
+            ];
+            let count = if two.contains(&path) { 2 } else { 1 };
             assert_eq!(parameters.as_array().unwrap().len(), count);
         }
     }
@@ -2533,7 +2692,7 @@ mod tests {
             ("dev", "a long password")
         );
         for refused in [
-            json!({"username": "dev", "password": "p", "role": "owner"}),
+            json!({"username": "dev", "password": "p", "admin": true}),
             json!({"username": "dev"}),
             json!({"password": "p"}),
         ] {
@@ -2550,9 +2709,13 @@ mod tests {
         assert_eq!((names.clone(), required), (set(&["users"]), names));
         let (names, required) = properties("NewUserRequest");
         assert_eq!(
-            (names.clone(), required),
-            (set(&["username", "password"]), names)
+            (names, required),
+            (
+                set(&["username", "password", "role"]),
+                set(&["username", "password"])
+            )
         );
+        assert_eq!(new.role, None);
     }
 
     #[test]
@@ -2600,6 +2763,12 @@ mod tests {
             ),
             (APP_CONNECTIONS_PATH, "post", "NewConnectionRequest"),
             (APP_STRICT_PATH, "put", "StrictRequest"),
+            (PROJECT_GRANTS_PATH, "put", "SetGrantRequest"),
+            (ENVIRONMENT_GRANTS_PATH, "put", "SetGrantRequest"),
+            (ACCOUNT_TOKENS_PATH, "post", "NewApiTokenRequest"),
+            (ACCOUNT_PASSKEYS_PATH, "post", "NewPasskeyRequest"),
+            (PASSKEY_SIGN_IN_PATH, "post", "PasskeySignInRequest"),
+            (PASSKEY_REAUTH_PATH, "post", "PasskeyAssertion"),
             (APP_DOMAINS_PATH, "post", "NewDomainRequest"),
             (APP_ENV_VAR_PATH, "put", "EnvValueRequest"),
             (APP_GIT_PATH, "put", "GitSourceRequest"),
@@ -2795,11 +2964,11 @@ mod tests {
             let (names, required) = properties(name);
             assert_eq!((names.clone(), required), (keys(value), names), "{name}");
         }
-        assert_eq!(enum_values("Role"), ["owner"]);
+        assert_eq!(enum_values("Role"), ["owner", "member"]);
         let back: SessionInfo = serde_json::from_value(signed["session"].clone()).unwrap();
         assert_eq!(back, session_info());
         let later: UserInfo = serde_json::from_value(
-            json!({"id": "1", "username": "a", "role": "viewer", "email": "x"}),
+            json!({"id": "1", "username": "a", "role": "auditor", "email": "x"}),
         )
         .unwrap();
         assert_eq!(later.role, Role::Unknown);

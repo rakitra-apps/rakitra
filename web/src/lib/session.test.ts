@@ -86,6 +86,36 @@ describe('session', () => {
   });
 });
 
+describe('a passkey', () => {
+  const challenge = { ceremony: 'c1', options: { publicKey: {} } };
+
+  function authenticator() {
+    vi.stubGlobal('PublicKeyCredential', { parseRequestOptionsFromJSON: () => ({}) });
+    vi.stubGlobal('navigator', { credentials: { get: async () => ({ toJSON: () => ({}) }) } });
+  }
+
+  const ways = [
+    () => session.signInWithPasskey(),
+    () => session.reauthWithPasskey(),
+    async () => {
+      const outcome = await session.signInWithPasswordAndPasskey('a', 'b');
+      return outcome.kind === 'failed' ? outcome.message : null;
+    },
+  ];
+
+  it('says why when the server refuses it or does not answer', async () => {
+    for (const way of ways) {
+      authenticator();
+      answer([429, error('conflict')]);
+      expect(await way()).toBe('conflict happened');
+      answer([200, challenge], [401, error('conflict')]);
+      expect(await way()).toBe('conflict happened');
+      vi.stubGlobal('fetch', () => Promise.reject(new TypeError('offline')));
+      expect(await way()).toBe('The server cannot be reached.');
+    }
+  });
+});
+
 describe('sudo', () => {
   it('sends the change again once the password is given', async () => {
     const call = vi

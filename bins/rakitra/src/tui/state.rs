@@ -7,13 +7,17 @@ use rakitra_api::{AppListing, ContainerActionName, PanelStatus, ServiceActionNam
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
 
+use super::access::{self, Named};
 use super::act::Action;
 use super::app::{self, Build};
 use super::apps::Stats;
+use super::databases;
 use super::modal::{Form, Modal};
-use super::screen::{AppRef, Command, Content, Item, Page, Tab, Tone};
+use super::screen::{AccountTab, AppRef, Command, Content, Item, Page, ProjectRef, Tab, Tone};
 use super::server::{self, Engine, Kind};
 use super::settings;
+use crate::call::path;
+use rakitra_api::USER_PASSWORD_PATH;
 
 /// Shown until a page's first answer.
 const LOADING: &str = "Loading…";
@@ -43,6 +47,9 @@ pub(super) struct State {
     /// Whether the app of the connections page is strict.
     pub(super) strict: Option<bool>,
     pub(super) panel: Option<PanelStatus>,
+    /// The environments of the members page, or the projects of the token
+    /// page: what their forms may name.
+    pub(super) places: Vec<Named>,
     /// When the page was last asked for.
     pub(super) loaded: Instant,
 }
@@ -68,6 +75,7 @@ impl State {
             build: Build::default(),
             strict: None,
             panel: None,
+            places: Vec::new(),
             loaded: Instant::now(),
         }
     }
@@ -98,6 +106,7 @@ impl State {
         self.build = Build::default();
         self.strict = None;
         self.panel = None;
+        self.places.clear();
     }
 
     fn open(&mut self, page: Page) -> Command {
@@ -119,9 +128,15 @@ impl State {
     /// How often the page asks again on its own.
     pub(super) fn refresh(&self) -> Option<Duration> {
         match &self.page {
-            Page::Apps | Page::Panel | Page::Servers | Page::Server(..) => {
-                Some(Duration::from_secs(5))
-            }
+            Page::Apps
+            | Page::Panel
+            | Page::Servers
+            | Page::Databases
+            | Page::Backups(..)
+            | Page::Server(..)
+            | Page::Users
+            | Page::Members(..)
+            | Page::Account(..) => Some(Duration::from_secs(5)),
             Page::App(_, Tab::Logs) | Page::ServerLog(..) => Some(Duration::from_secs(2)),
             Page::App(..) => Some(Duration::from_secs(3)),
             Page::Build(..) if self.build.finished => None,
@@ -186,6 +201,14 @@ impl State {
                 self.open(Page::Server(server, Kind::Containers, Engine::Podman))
             }
             (Some(Item::Resource { name, .. }), _) => self.enter_resource(&name),
+            (Some(Item::Database(database)), _) => self.open(Page::Backups(Some(database))),
+            (Some(Item::Backup { id, stored: true }), _) => {
+                if let Page::Backups(Some(database)) = &self.page {
+                    let asked = databases::restore(database, &id);
+                    self.confirm(asked);
+                }
+                Command::None
+            }
             _ => Command::None,
         }
     }
@@ -264,6 +287,16 @@ impl State {
             }
             (Page::Apps, KeyCode::Char('p'), _) => return self.open(Page::Panel),
             (Page::Apps, KeyCode::Char('v'), _) => return self.open(Page::Servers),
+            (Page::Apps, KeyCode::Char('b'), _) => return self.open(Page::Databases),
+            (Page::Apps, KeyCode::Char('u'), _) => return self.open(Page::Users),
+            (Page::Apps, KeyCode::Char('a'), _) => {
+                return self.open(Page::Account(AccountTab::Tokens));
+            }
+            (Page::Apps, KeyCode::Char('m'), Some(Item::App(app))) => {
+                if let Some(project) = self.project_of(&app) {
+                    return self.open(Page::Members(project));
+                }
+            }
             (Page::Panel, KeyCode::Char('m'), _) => {
                 if let Some(status) = &self.panel {
                     let asked = settings::switch_panel(status);
@@ -274,6 +307,66 @@ impl State {
                 return Command::Act(settings::confirm_panel());
             }
             (Page::Panel, KeyCode::Char('h'), _) => self.open_form(Form::panel_domain()),
+            _ => return self.tab(code),
+        }
+        Command::None
+    }
+
+    fn project_of(&self, app: &AppRef) -> Option<ProjectRef> {
+        self.apps
+            .iter()
+            .find(|listing| listing.id == app.id)
+            .map(|listing| ProjectRef {
+                id: listing.project_id.clone(),
+                name: listing.project_name.clone(),
+            })
+    }
+
+    /// The keys of the users, members and account pages.
+    fn access_key(&mut self, code: KeyCode) -> Command {
+        let selected = self.selected().cloned();
+        match (&self.page, code, selected) {
+            (Page::Users, KeyCode::Char('a'), _) => self.open_form(Form::user()),
+            (Page::Users, KeyCode::Char('x'), Some(Item::User { id, username })) => {
+                self.confirm(access::remove_user(&id, &username));
+            }
+            (Page::Users, KeyCode::Char('o'), Some(Item::User { id, username })) => {
+                self.confirm(access::sign_out_user(&id, &username));
+            }
+            (Page::Users, KeyCode::Char('f'), Some(Item::User { id, username })) => {
+                self.confirm(access::reset_second_factor(&id, &username));
+            }
+            (Page::Users, KeyCode::Char('e'), Some(Item::User { id, username })) => {
+                match path(USER_PASSWORD_PATH, &id) {
+                    Ok(path) => self.open_form(Form::user_password(path, username)),
+                    Err(error) => self.notice = Some((error.to_string(), Tone::Bad)),
+                }
+            }
+            (Page::Members(project), KeyCode::Char('a'), _) => {
+                let form = Form::grant(project.id.clone(), self.places.clone());
+                self.open_form(form);
+            }
+            (
+                Page::Members(project),
+                KeyCode::Char('x'),
+                Some(Item::Grant {
+                    username,
+                    environment_id,
+                }),
+            ) => {
+                let asked = access::remove_grant(&project.id, environment_id.as_deref(), &username);
+                self.confirm(asked);
+            }
+            (Page::Account(AccountTab::Tokens), KeyCode::Char('a'), _) => {
+                let form = Form::token(self.places.clone());
+                self.open_form(form);
+            }
+            (Page::Account(_), KeyCode::Char('x'), Some(Item::Token { id, name })) => {
+                self.confirm(access::remove_token(&id, &name));
+            }
+            (Page::Account(_), KeyCode::Char('x'), Some(Item::Passkey { id, name })) => {
+                self.confirm(access::remove_passkey(&id, &name));
+            }
             _ => return self.tab(code),
         }
         Command::None
@@ -306,6 +399,23 @@ impl State {
             Ok((None, action)) => Command::Act(action),
             Err(error) => self.send(Err(error)),
         }
+    }
+
+    /// The keys of the database and backup pages.
+    fn database_key(&mut self, code: KeyCode) -> Command {
+        let selected = self.selected().cloned();
+        match (&self.page, code, selected) {
+            (Page::Databases, KeyCode::Char('o'), _) => return self.open(Page::Backups(None)),
+            (Page::Databases, KeyCode::Char('x'), Some(Item::Database(database))) => {
+                self.confirm(databases::remove(&database));
+            }
+            (Page::Backups(database), KeyCode::Char('b'), _) => {
+                let action = databases::back_up(database.as_ref());
+                return self.send(action);
+            }
+            _ => {}
+        }
+        Command::None
     }
 
     /// The keys of a page of a server.
@@ -413,6 +523,16 @@ impl State {
                 Command::None
             }
             code if matches!(self.page, Page::Server(..)) => self.server_key(code),
+            code if matches!(self.page, Page::Databases | Page::Backups(..)) => {
+                self.database_key(code)
+            }
+            code if matches!(
+                self.page,
+                Page::Users | Page::Members(..) | Page::Account(..)
+            ) =>
+            {
+                self.access_key(code)
+            }
             code => self.change(code),
         }
     }
@@ -422,6 +542,7 @@ impl State {
         let count = match self.page {
             Page::App(..) => Tab::ALL.len(),
             Page::Server(..) => Kind::ALL.len(),
+            Page::Account(..) => AccountTab::ALL.len(),
             _ => return Command::None,
         };
         // Steps to the right of the tab shown, or a tab by its number.
@@ -453,6 +574,12 @@ impl State {
                     .and_then(|at| Kind::ALL.get(at).copied())
                     .unwrap_or_else(|| kind.step(step.unwrap_or(0)));
                 Page::Server(server.clone(), next, *engine)
+            }
+            Page::Account(tab) => {
+                let next = number
+                    .and_then(|at| AccountTab::ALL.get(at).copied())
+                    .unwrap_or_else(|| tab.other());
+                Page::Account(next)
             }
             _ => return Command::None,
         };

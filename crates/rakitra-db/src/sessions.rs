@@ -410,6 +410,7 @@ impl Database {
                 let owner = find_user(tx, user)?;
                 let keep = keep.map(|id| id.to_string());
                 let gone = tx.execute(sql::DELETE_SESSIONS_OF, params![user.to_string(), keep])?;
+                tx.execute(sql::DELETE_API_TOKENS_OF, [user.to_string()])?;
                 Ok((gone, user_target(&owner)))
             })
         })

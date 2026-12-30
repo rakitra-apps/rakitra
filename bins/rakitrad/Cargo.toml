@@ -12,6 +12,7 @@ publish.workspace = true
 anyhow.workspace = true
 axum = { workspace = true, features = ["ws"] }
 clap.workspace = true
+hmac.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
 instant-acme.workspace = true
@@ -29,14 +30,18 @@ rakitra-runtime.workspace = true
 rcgen.workspace = true
 rust-embed.workspace = true
 rustls.workspace = true
+rustls-native-certs.workspace = true
 rustls-webpki.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
+webauthn-rs.workspace = true
 zeroize.workspace = true
 
 [features]
@@ -47,6 +52,8 @@ fuzzing = ["tokio/io-util"]
 failpoints = ["rakitra-auth/failpoints", "rakitra-core/failpoints", "rakitra-db/failpoints"]
 
 [dev-dependencies]
+# Signs what a passkey would sign.
+aws-lc-rs.workspace = true
 bytes.workspace = true
 http.workspace = true
 rakitra-db = { workspace = true, features = ["testing"] }

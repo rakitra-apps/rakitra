@@ -503,7 +503,7 @@ fn account_key(typed: &str) -> String {
 /// port, as an IPv4 address, or the /64 of an IPv6 address (one host
 /// usually holds a whole /64), an IPv4-mapped IPv6 address counting as
 /// IPv4. Any other source, such as `socket:uid=1000`, is its own key.
-fn source_key(source: &str) -> String {
+pub(crate) fn source_key(source: &str) -> String {
     let ip = source
         .parse::<IpAddr>()
         .ok()

@@ -60,13 +60,21 @@ pub(crate) fn command() -> Command {
         .subcommand(Command::new("list").about("List the users"))
         .subcommand(
             Command::new("create")
-                .about("Create a user, an owner")
+                .about("Create a user")
                 .long_about(
-                    "Create a user, an owner.\n\n\
+                    "Create a user: a member, who may do only what `rakitra member add` \
+                     gives them, unless --role owner. The first user is always an \
+                     owner.\n\n\
                      The password is asked twice without echo on a terminal; otherwise \
                      it is read from stdin, one line.",
                 )
-                .arg(username()),
+                .arg(username())
+                .arg(
+                    Arg::new("role")
+                        .long("role")
+                        .value_parser(["member", "owner"])
+                        .help("What the user may do [default: member]"),
+                ),
         )
         .subcommand(
             Command::new("delete")
@@ -127,6 +135,13 @@ pub(crate) fn user(
             let body = NewUserRequest {
                 username: username.to_string(),
                 password: Secret::new(password.expose_secret().to_owned()),
+                role: sub.get_one::<String>("role").map(|role| {
+                    if role == "owner" {
+                        Role::Owner
+                    } else {
+                        Role::Member
+                    }
+                }),
             };
             let raw = run
                 .call(&async |client| client.post_raw(USERS_PATH, &body).await)
@@ -258,6 +273,7 @@ fn said(run: &Run<'_, '_, '_>, text: &str) -> Vec<u8> {
 const fn role(role: Role) -> &'static str {
     match role {
         Role::Owner => "owner",
+        Role::Member => "member",
         _ => "unknown",
     }
 }

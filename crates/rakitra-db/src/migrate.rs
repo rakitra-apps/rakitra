@@ -21,7 +21,7 @@ pub(crate) struct Migration {
 
 /// The schema version of a database migrated by this build: the version of
 /// the last migration embedded in it (a test keeps the two equal).
-pub const SCHEMA_VERSION: u32 = 31;
+pub const SCHEMA_VERSION: u32 = 36;
 
 /// Every migration, in order. A released one never changes.
 pub(crate) const MIGRATIONS: &[Migration] = &[
@@ -149,6 +149,26 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 31,
         sql: include_str!("../migrations/0031_server_container_items.sql"),
     },
+    Migration {
+        version: 32,
+        sql: include_str!("../migrations/0032_roles.sql"),
+    },
+    Migration {
+        version: 33,
+        sql: include_str!("../migrations/0033_api_tokens.sql"),
+    },
+    Migration {
+        version: 34,
+        sql: include_str!("../migrations/0034_passkeys.sql"),
+    },
+    Migration {
+        version: 35,
+        sql: include_str!("../migrations/0035_databases.sql"),
+    },
+    Migration {
+        version: 36,
+        sql: include_str!("../migrations/0036_backups.sql"),
+    },
 ];
 
 /// The migrations that rebuild a table other tables point at. SQLite cannot
@@ -156,7 +176,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
 /// documentation does with foreign keys off: dropping the old table would
 /// otherwise delete (`ON DELETE CASCADE`) or refuse. The runner switches
 /// them off outside the transaction, and checks every key before it commits.
-const REBUILDS: &[i64] = &[20, 26];
+const REBUILDS: &[i64] = &[20, 26, 32];
 
 /// The schema version a database has when every migration in `list` ran.
 pub(crate) fn latest(list: &[Migration]) -> i64 {
@@ -391,9 +411,13 @@ mod tests {
             [
                 "acme_accounts",
                 "acme_orders",
+                "api_tokens",
                 "app_cleanups",
                 "apps",
                 "audit_log",
+                "backup_schedules",
+                "backup_target",
+                "backups",
                 "ca",
                 "certificate_attempts",
                 "certificates",
@@ -401,6 +425,8 @@ mod tests {
                 "compose_releases",
                 "connections",
                 "credentials",
+                "database_apps",
+                "databases",
                 "deployments",
                 "dns_providers",
                 "domains",
@@ -409,14 +435,17 @@ mod tests {
                 "git_sources",
                 "git_tokens",
                 "git_webhooks",
+                "grants",
                 "image_releases",
                 "instances",
                 "join_tokens",
+                "passkeys",
                 "projects",
                 "receiving_uploads",
                 "release_args",
                 "release_health",
                 "releases",
+                "restores",
                 "server_container_items",
                 "server_items",
                 "servers",

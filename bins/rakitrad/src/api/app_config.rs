@@ -15,13 +15,14 @@ use rakitra_api::{
     ErrorCode, GitSourceInfo, GitSourceRequest, GitTokenRequest, NewDomainRequest, PanelDomain,
     PanelDomainRequest,
 };
+use rakitra_core::{AppId, DomainHost};
 use rakitra_db::{Domain, DomainCertificate, EnvVar, GitSource};
 use secrecy::SecretString;
 use serde::Serialize;
 use tracing::error;
 
 use super::{App, Shown, answer, failure, throttled};
-use crate::access::{Peer, ops};
+use crate::access::{Caller, Peer, Resource, ops};
 use crate::acme_scheduler::RENEW_BEFORE_MS;
 use crate::app_config::{self, ConfigError};
 
@@ -39,8 +40,8 @@ pub(super) async fn domains(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::App(id));
     let found = app_config::domains(&app.database, permit, id).await;
     respond(
         StatusCode::OK,
@@ -62,17 +63,22 @@ pub(super) async fn add_domain(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(request.uri());
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     let new = body!(request, NewDomainRequest);
-    let added = app_config::add_domain(
-        &app.database,
-        permit,
-        id,
-        &new.host,
-        new.redirect_to.as_deref(),
-    )
-    .await;
+    let added = match may_claim(&app, &caller, id, &new.host).await {
+        Ok(()) => {
+            app_config::add_domain(
+                &app.database,
+                permit,
+                id,
+                &new.host,
+                new.redirect_to.as_deref(),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     if added.is_ok() {
         app.routes.notify();
     }
@@ -81,6 +87,35 @@ pub(super) async fn add_domain(
         StatusCode::CREATED,
         added.map(|added| domain_info(&added, None, app.now(), app.acme.ordering())),
     )
+}
+
+/// Refuses a name under the wildcard of an app the caller may not change.
+/// The proxy prefers an exact domain to a wildcard, so adding one there takes
+/// that app's visitors (ADR 0058). The answer is the one for a taken domain,
+/// which tells nothing about the other app. A name that does not parse passes,
+/// for [`app_config::add_domain`] to refuse.
+async fn may_claim(app: &App, caller: &Caller, id: AppId, typed: &str) -> Result<(), ConfigError> {
+    let Ok(host) = typed.parse::<DomainHost>() else {
+        return Ok(());
+    };
+    let Some((_, base)) = host.hostname().as_str().split_once('.') else {
+        return Ok(());
+    };
+    if host.is_wildcard() {
+        return Ok(());
+    }
+    let holder = app.database.wildcard_domain(base).await?;
+    let Some(holder) = holder.and_then(|domain| domain.app_id) else {
+        return Ok(());
+    };
+    if holder == id {
+        return Ok(());
+    }
+    caller
+        .authorize_on::<ops::Change>(&app.database, Resource::App(holder), app.now())
+        .await
+        .map(drop)
+        .map_err(|_| ConfigError::DomainTaken)
 }
 
 /// `GET /v1/panel/domain`.
@@ -147,8 +182,8 @@ pub(super) async fn domain(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::Domain(id));
     let found = app_config::domain(&app.database, permit, id).await;
     respond(
         StatusCode::OK,
@@ -167,8 +202,8 @@ pub(super) async fn remove_domain(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Change, Resource::Domain(id));
     let removed = app_config::remove_domain(&app.database, permit, id).await;
     if removed.is_ok() {
         app.routes.notify();
@@ -186,8 +221,8 @@ pub(super) async fn renew_domain(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Change, Resource::Domain(id));
     let now = app.now();
     let checked = app_config::renewable(
         &app.database,
@@ -231,8 +266,8 @@ pub(super) async fn env_vars(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::App(id));
     let found = app_config::env_vars(&app.database, permit, id).await;
     respond(
         StatusCode::OK,
@@ -249,8 +284,8 @@ pub(super) async fn set_env_var(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(request.uri());
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     let name = env_name(request.uri()).to_owned();
     let new = body!(request, EnvValueRequest);
     let value = SecretString::from(new.value.expose());
@@ -268,7 +303,8 @@ pub(super) async fn reveal_env_var(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::ViewSecret);
+    let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::ViewSecret, Resource::App(id));
     // A HEAD would reveal, and audit, a value it never shows.
     if method == Method::HEAD {
         let mut refused = failure(ErrorCode::MethodNotAllowed);
@@ -277,7 +313,6 @@ pub(super) async fn reveal_env_var(
             .insert(ALLOW, HeaderValue::from_static("GET, PUT, DELETE"));
         return refused;
     }
-    let id = id!(&uri);
     let revealed =
         app_config::reveal_env_var(&app.database, &app.keyring, permit, id, env_name(&uri)).await;
     match revealed {
@@ -301,8 +336,8 @@ pub(super) async fn delete_env_var(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     gone(app_config::delete_env_var(&app.database, permit, id, env_name(&uri)).await)
 }
 
@@ -315,8 +350,8 @@ pub(super) async fn git_source(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Read, Resource::App(id));
     let found = app_config::git_source(&app.database, permit, id).await;
     respond(StatusCode::OK, found.map(|found| git_source_info(&found)))
 }
@@ -328,8 +363,8 @@ pub(super) async fn set_git_source(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(request.uri());
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     let new = body!(request, GitSourceRequest);
     let set = app_config::set_git_source(&app.database, permit, id, (&new.url, &new.branch)).await;
     respond(StatusCode::OK, set.map(|set| git_source_info(&set)))
@@ -344,8 +379,8 @@ pub(super) async fn delete_git_source(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     gone(app_config::delete_git_source(&app.database, permit, id).await)
 }
 
@@ -356,8 +391,8 @@ pub(super) async fn set_git_token(
     request: Request,
 ) -> Response {
     let caller = caller!(app, peer, request.method(), request.headers());
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(request.uri());
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     let GitTokenRequest {
         url,
         token,
@@ -384,8 +419,8 @@ pub(super) async fn delete_git_token(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     gone(app_config::delete_git_token(&app.database, permit, id).await)
 }
 
@@ -398,8 +433,12 @@ pub(super) async fn create_git_webhook(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
+    // The secret would outlive the token.
+    if let Err(why) = caller.not_a_token() {
+        return super::denied(why);
+    }
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     match app_config::create_git_webhook(&app.database, &app.keyring, permit, id).await {
         Ok(secret) => answer(
             StatusCode::CREATED,
@@ -420,8 +459,8 @@ pub(super) async fn delete_git_webhook(
     headers: HeaderMap,
 ) -> Response {
     let caller = caller!(app, peer, &method, &headers);
-    let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
+    let permit = permit_on!(caller, app, ops::Change, Resource::App(id));
     gone(app_config::delete_git_webhook(&app.database, permit, id).await)
 }
 

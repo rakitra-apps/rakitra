@@ -32,7 +32,7 @@ rakitra dns remove cf
 rakitra panel mode private                      # or: public
 ```
 
-Planned, not available yet: `rakitra db create` (managed databases), `rakitra tui`, and SSO or passkey login.
+Planned, not available yet: SSO. A passkey is registered and used in the browser; the command line manages them with `rakitra passkey list|delete <name>`. It cannot answer with one, so an account whose only second factor is a passkey logs in there with a recovery code.
 
 ### Principles
 
@@ -161,6 +161,34 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 - `rakitra setup` asks the same question and takes `--acme-terms-agreed`, `--acme-email` and `--acme-staging`.
 - On a server where nobody is signed in yet, `rakitra setup` cannot read the panel's state (that needs a session). It reports `panel: not checked` with the next command and still finishes.
 
+### Databases
+
+[ADR 0062](adr/0062-managed-databases.md).
+
+- `rakitra db list` lists the databases you may see (`NAME  ENGINE  RUNTIME  STATUS  APPS`). The status is `starting`, `ready` or `failed`.
+- `rakitra db create <name> --engine postgres|mariadb|valkey|mongodb --project <project> --environment <name> [--memory <size>] [--native]` creates a database. It starts in the background; `db list` shows when it is ready. The memory limit is 128M for Valkey, 512M for MongoDB and 256M for the others by default. `--native` uses the `postgresql` package of the server, which the administrator installs. A name has at most 26 characters and cannot be that of an app's identity `db-<name>`.
+- `rakitra db attach <database> <app> [--env <NAME>]` writes the database's URL into the app's env var (`DATABASE_URL` by default) and adds a [connection](adr/0049-app-connections.md). The app sees both at its next deployment. The app must be in the database's environment and be native or a rootless Podman app.
+- `rakitra db detach <database> <app>` removes the env var and the connection, by name: a value set over the env var after attaching is removed too.
+- `rakitra db delete <database> [--yes]` deletes a database and its data. It is refused while an app is attached.
+- Reading needs the `viewer` role, creating, attaching and detaching `developer` (on the database and the app), deleting `admin`.
+- A database that stays `failed`, for example because `rakitrad` restarted while it was starting, is deleted and created again.
+
+The API is under `/v1/databases` and `/v1/environments/{id}/databases` ([OpenAPI](api/openapi.json)). Databases run on the main server with systemd only.
+
+### Backups
+
+[ADR 0063](adr/0063-backups.md).
+
+- `rakitra backup storage set --endpoint <url> --region <region> --bucket <bucket> --access-key-id <id> [--prefix <text>]` sets the one S3 compatible storage of the installation. The secret key is asked without echo, or read from stdin. The bucket must exist. `backup storage show` and `backup storage remove` show and forget it. Only an owner can, with a recent sign-in to change it.
+- `rakitra backup run <database>` backs a database up now, in the background.
+- `rakitra backup schedule <database> --every <hours> --keep <count>` backs it up on a schedule. After each stored backup, the ones beyond the newest `<count>` are deleted from storage. `backup unschedule <database>` stops.
+- `rakitra backup list <database>` lists the backups of a database. Without a name, an owner sees every backup, those of deleted databases too.
+- `rakitra backup restore <database> <backup-id>` replaces what the database holds with the backup, in the background. It asks first (`--yes` skips the question) and needs a recent sign-in. The backup must be of the same engine. `backup list <database>` shows how the last restore went.
+- Listing needs the `viewer` role, `run` needs `developer`, the schedule and a restore need `admin`. Restoring another database's backup, a deleted one's included, needs an owner.
+- Backups and restores are done one at a time. One cut short by a restart of `rakitrad` is `failed`.
+
+The API is under `/v1/backup-storage`, `/v1/backups`, `/v1/backup-schedule` (Rakitra's own database), `/v1/databases/{id}/backups` and `/v1/databases/{id}/restore`.
+
 ### Server management
 
 [ADR 0048](adr/0048-server-management-security.md), [ADR 0050](adr/0050-server-management-operations.md)
@@ -219,12 +247,28 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 [ADR 0009](adr/0009-api-authentication.md)
 
 - `rakitra user list` lists users (`USERNAME  ROLE  ID`); a role this CLI version does not know is written `unknown`.
-- `rakitra user create <username>` creates a user (owner). `rakitra user reset-password <username>` sets a new password and ends all of that user's sessions. On a terminal the new password is asked for twice without echo and must match, otherwise nothing is sent (code 2); without a terminal or with `--no-input`, it is read from one line of stdin. `rakitrad` checks the password rules (code 2 if rejected).
+- `rakitra user create <username>` creates a user: a member, unless `--role owner`. The first user is always an owner. `rakitra user reset-password <username>` sets a new password and ends all of that user's sessions. On a terminal the new password is asked for twice without echo and must match, otherwise nothing is sent (code 2); without a terminal or with `--no-input`, it is read from one line of stdin. `rakitrad` checks the password rules (code 2 if rejected).
 - `rakitra user delete <username>` deletes a user with their sessions, and `rakitra user reset-second-factor <username>` removes TOTP and recovery codes and ends all sessions; both ask for confirmation. `rakitra user revoke-sessions <username>` ends all the user's sessions without confirmation. If one of these hits the caller's own account (checked with `GET /v1/session`), `rakitrad` ends the caller's session too, so the CLI forgets its stored token and says the caller is logged out.
 - Usernames are checked against the [username rules](#name-and-value-rules) before anything is asked or sent (code 2), including the names `root` and `rakitrad` that Rakitra uses itself. The CLI looks up the user id with `GET /v1/users`; an unknown username exits with code 5 and names `rakitra user list`.
 - Apart from `list`, all these commands need sudo mode for a logged-in user, so the CLI asks for the caller's password again like other sensitive commands. With `--json`, `list` and `create` print the API response as it is, and the others print nothing on success.
 - **Root emergency path**: on the server, root without a login can run `rakitra user list`, `user create` (first owner only, while there is no user), `user reset-password`, `user reset-second-factor` and `user revoke-sessions` through the local socket, or with `ssh root@host rakitra bridge`. The CLI sends these without a token and `rakitrad` recognises root by the socket uid. Other commands from root without a login get `401` with a `rakitra login` hint. Root with a session token in its own config acts as that session's user; `rakitra logout` returns it to the emergency path. If that token no longer works, the `401` hint of `rakitra user` also names `rakitra logout`.
 - Run it as root with root's own home (`sudo -i`, or the default `sudo` of Debian and Ubuntu, which replaces `HOME`). If `HOME` still points to the home of the user running `sudo`, the config file there belongs to that user and is rejected with `config_invalid` and this hint, so root never uses another user's session. If the config does not exist yet, root also refuses to create the config directory under another user's directory (for example during `rakitra login`), with the same hint, so no root-owned file is left in that home.
+
+### Members
+
+[ADR 0058](adr/0058-rbac.md). What the roles allow is in [authorization](04-security.md#authorization).
+
+- `rakitra member list <project>` lists who holds a role in the project or one of its environments (`USERNAME  ROLE  ENVIRONMENT`, `all` for the whole project). With `--environment <name>` it lists that environment's only.
+- `rakitra member add <project> <username> --role viewer|developer|admin [--environment <name>]` gives the role, in place of the one held on the same place. `rakitra member remove <project> <username> [--environment <name>]` takes it back. Both need sudo mode, so the CLI asks for the caller's password again.
+- These take an owner or an admin of the place. With `--json`, `list` and `add` print the API response as it is, and `remove` prints nothing.
+
+### API tokens
+
+[ADR 0059](adr/0059-api-tokens.md).
+
+- `rakitra token create <name> --project <project> [--access read|write] [--expires <days>]` makes a token (`read` and 90 days by default) and prints it once. It needs sudo mode, so the CLI asks for the password again. With `--json` it prints the API response, token included.
+- `rakitra token list` lists your tokens (`NAME  PROJECT  ACCESS  EXPIRES (UTC)  LAST USED (UTC)`). `rakitra token delete <name>` removes one at once.
+- When `RAKITRA_TOKEN` is set and not empty, every command that calls the API sends it in place of the stored session, to the remote the command would use. A value that is not an API token is refused (code 2), never skipped in favour of the session. `login`, `logout` and `remote` do not use it.
 
 ### Sessions
 
@@ -240,6 +284,8 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 [ADR 0009](adr/0009-api-authentication.md)
 
 - `rakitra audit list [--after SEQ] [--limit N]` shows audit events, oldest first, starting after event number `SEQ` (default 0, from the start), at most `N` (1 to 1,000, default 100): `SEQ  TIME (UTC)  ACTOR  ACTION  TARGET  SOURCE`, with `-` for an event without a target. Values out of range exit with code 2 before anything is sent.
+- `rakitra audit export [--after SEQ]` prints every event as one line of JSON, oldest first, with the fields of the API. It reads the log a page at a time and writes each page as it arrives. It takes only what retention has not removed ([ADR 0007](adr/0007-audit-retention.md)), so export more often than the retention period to keep a full copy.
+- `rakitra backup run|schedule|unschedule --rakitra` backs up Rakitra's own database (owner only); `rakitra backup list` shows its schedule under the backups.
 - A full page ends with a hint on stderr for the next page (`rakitra audit list --remote <remote> --after <last seq>`, plus `--limit` if given), so stdout contains only the table. With `--json`, the API response is printed as it is, without the hint.
 
 ### Bridge
@@ -319,12 +365,17 @@ In development (Phase 2). `rakitra tui` runs in the terminal, on the server (ove
 | Apps | start | Every app with status, CPU, memory and last deployment. `d` deploys. |
 | App | `enter` on an app | Tabs for the log, deployments, releases, domains, env vars and connections. `enter` on a deployment follows its build output, on a release rolls back to it, on an env var shows its value. |
 | Panel | `p` | The panel's address and whether it is public or private; switches both. |
+| Databases | `b` | Every managed database with its engine, runtime, state and attached apps. `x` deletes one. |
+| Backups | `enter` on a database, or `o` on Databases | The backups, the schedule and the last restore. `b` backs up now; `enter` on a stored backup of a database restores it. `o` shows every backup and Rakitra's own database (owner). |
+| Members | `m` on an app | Who holds a role in the app's project or one of its environments; gives and takes roles. |
+| Users | `u` | For an owner: add and remove users, set a password, sign a user out everywhere and reset a second factor. |
+| Account | `a` | Your API tokens (make and delete; a new token is shown once) and passkeys (remove; they are added in the web panel). |
 | Servers | `v` | Every server. |
 | Server | `enter` on a server | The server management level, and tabs for containers, pods, images, volumes, networks, services, secrets and configs. `g` switches between Podman and Docker. Start, stop, restart and remove; pull and prune images; create volumes and networks; enable and disable services; set secrets and configs. `enter` on a container or service follows its log, on a config shows its value. |
 
 The keys of the page shown are listed at the bottom. Whatever stops or removes something asks first. What the server management level does not allow is refused by the server, and the answer is shown.
 
-Creating projects, apps, containers, pods and stacks, building and pushing images, registry logins, Git sources, DNS providers, manual certificates, users, sessions and the audit log stay in the CLI and the web UI. A shell in a container is `rakitra terminal`.
+Creating projects, apps, containers, pods and stacks, building and pushing images, registry logins, Git sources, DNS providers, manual certificates, your own sessions, the audit log, creating and attaching databases, backup schedules and the backup storage stay in the CLI and the web UI. A shell in a container is `rakitra terminal`.
 
 The TUI uses the same semantic tokens as the web UI ([07-web-ui-design](07-web-ui-design.md#tui)): status is always shown as label plus colour and stays readable on a 16 colour terminal.
 
@@ -339,6 +390,8 @@ ssh -L 127.0.0.1:8080:/run/rakitra/rakitrad/api.sock user@server
 ```
 
 The SSH user must be in the `rakitra` group. `api.sock` answers only to local names in `Host` and `Origin`.
+
+The Databases page lists, creates, attaches and deletes databases, and on one database it backs up, schedules and restores. The Backups page (owner) sets the storage, backs up Rakitra's own database and lists every backup.
 
 Pages: server overview, projects with apps and databases, deployments (live build logs), domains and SSL, env and secrets, backups, servers, users and access, VPN devices, audit log and settings.
 

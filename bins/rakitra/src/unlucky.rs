@@ -41,6 +41,8 @@ const COMMANDS: &[&[&str]] = &[
     &["env", "list", "web"],
     &["git", "show", "web"],
     &["version"],
+    &["audit", "export"],
+    &["audit", "export", "--after", "3"],
 ];
 
 #[test]
@@ -109,6 +111,54 @@ const OF_A_SERVER: &[&[&str]] = &[
     &["secret", "remove", "web1", "key", "--yes"],
     &["config", "get", "web1", "key"],
     &["server", "level", "web1"],
+    &["pod", "create", "web1", "p", "--network", "n"],
+    &["image", "push", "web1", "docker", "nginx:1"],
+    &["image", "tag", "web1", "docker", "a", "b"],
+    &[
+        "image",
+        "build",
+        "web1",
+        "docker",
+        "https://x.example/r.git",
+        "a:1",
+    ],
+    &["network", "create", "web1", "docker", "data", "--internal"],
+    &["service", "stop", "web1", "nginx"],
+    &["config", "set", "web1", "key"],
+];
+
+/// Commands that stop, once the server is found, for want of an answer to a
+/// question or of a file.
+const UNANSWERED: &[&[&str]] = &[
+    &["container", "remove", "web1", "docker", "db"],
+    &["pod", "remove", "web1", "p"],
+    &["image", "remove", "web1", "docker", "a"],
+    &["image", "prune", "web1", "docker"],
+    &["volume", "prune", "web1", "docker"],
+    &["network", "remove", "web1", "docker", "data"],
+    &["secret", "remove", "web1", "key"],
+    &["config", "remove", "web1", "key"],
+    &["registry", "login", "web1", "ghcr.io", "bob"],
+    &["secret", "set", "web1", "key"],
+    &[
+        "secret",
+        "set",
+        "web1",
+        "key",
+        "--from-file",
+        "/nonexistent",
+    ],
+    &["stack", "create", "web1", "docker", "s", "/nonexistent"],
+    &[
+        "container",
+        "create",
+        "web1",
+        "docker",
+        "db",
+        "nginx:1",
+        "--env-file",
+        "/nonexistent",
+    ],
 ];
 
 /// Commands that look an app up by name first.
@@ -135,5 +185,18 @@ fn a_refusal_after_the_server_was_found_fails_every_command_of_it() {
         let script = Script::new(&[("200 OK", server), ("200 OK", "nonsense")]);
         let outcome = rakitra(args, &script.context, Some("pw\n"), None);
         assert!(!outcome.stdout.contains("nonsense"), "{args:?}");
+    }
+}
+
+#[test]
+fn a_question_nobody_answers_or_a_file_that_is_not_there_stops_a_command() {
+    let server = r#"{"servers":[{"id":"01890a5d-ac96-774b-bcce-b302099a8057","name":"web1","role":"main","created_at_unix_ms":0,"certificate_expires_at_unix_ms":null,"token_expires_at_unix_ms":null}]}"#;
+    for args in UNANSWERED {
+        let script = Script::new(&[("200 OK", server)]);
+
+        let outcome = rakitra(args, &script.context, None, None);
+
+        assert_ne!(outcome.code, EXIT_OK, "{args:?}: {}", outcome.stdout);
+        script.seen();
     }
 }

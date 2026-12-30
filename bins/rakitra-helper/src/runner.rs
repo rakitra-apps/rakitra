@@ -49,6 +49,9 @@ pub(crate) const PODMAN: &str = "/usr/bin/podman";
 /// Docker's client, for the apps that run on it (ADR 0047).
 pub(crate) const DOCKER: &str = "/usr/bin/docker";
 
+/// `psql`, which makes native databases (ADR 0062).
+pub(crate) const PSQL: &str = "/usr/bin/psql";
+
 /// `cp`, which a build's first step runs as the app's user.
 pub(crate) const CP: &str = "/bin/cp";
 

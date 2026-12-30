@@ -547,12 +547,12 @@ fn rakitrad_default_budgets_are_30_and_20_mib() {
         result.stdout
     );
     assert!(
-        result.stdout.contains("[default: 20480]"),
+        result.stdout.contains("[default: 22528]"),
         "{}",
         result.stdout
     );
 
-    // A debug build of the fixture is far larger than 20 MiB.
+    // A debug build of the fixture is far larger than 22 MiB.
     let result = run(&[
         "rakitrad",
         "--patience-ms",
@@ -566,7 +566,7 @@ fn rakitrad_default_budgets_are_30_and_20_mib() {
     assert_eq!(result.code, Some(1), "{}", result.stdout);
     assert!(
         result.stdout.ends_with(&format!(
-            "over budget: binary size {} KiB > 20480 KiB\n",
+            "over budget: binary size {} KiB > 22528 KiB\n",
             fixture_kib()
         )),
         "{}",

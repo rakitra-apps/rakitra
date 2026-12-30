@@ -15,6 +15,8 @@
 //! [`SecretString`], without another copy; the answer's own bytes, like a
 //! request's, are not wiped (`docs/04-security.md`).
 
+use std::sync::Arc;
+
 use axum::Extension;
 use axum::extract::{FromRequest, Request, State};
 use axum::http::header::{SET_COOKIE, USER_AGENT};
@@ -30,7 +32,8 @@ use tracing::error;
 
 use super::{App, Json, Shown, answer, denied, failure, throttled, unauthenticated};
 use crate::access::{Caller, Peer};
-use crate::login::{self, Attempt, Reauth, SecondFactor, SignInError};
+use crate::login::{self, Attempt, PasskeyAnswer, Reauth, SecondFactor, SignInError};
+use crate::passkey::Assertion;
 use crate::session::{AuthError, CLEAR_COOKIE, carries_cookie, session_cookie};
 
 /// [`rakitra_api::SignedIn`], with its secrets borrowed.
@@ -61,7 +64,9 @@ pub(super) async fn sign_in(
     let attempt = Attempt {
         username: &request.username,
         password: &password,
-        second: request.second_factor.map(second_factor),
+        second: request
+            .second_factor
+            .map(|factor| second_factor(&app, peer, factor)),
         now_unix_ms: now,
         source: &source,
         require_totp: peer.on_panel_socket(),
@@ -176,7 +181,9 @@ pub(super) async fn reauth(
     let reauth = Reauth {
         session: &found.session,
         password: &password,
-        second: body.second_factor.map(second_factor),
+        second: body
+            .second_factor
+            .map(|factor| second_factor(&app, peer, factor)),
         now_unix_ms: now,
         source: &source,
     };
@@ -196,7 +203,11 @@ pub(super) async fn reauth(
 /// the body for `cookie`. An answer that fails to serialize (none of these
 /// types can) carries no cookie: the session opened, or rotated by a
 /// re-authentication, is never handed out and runs out unused.
-fn signed_in(signed: &login::SignedIn, transport: Transport, now_unix_ms: i64) -> Response {
+pub(super) fn signed_in(
+    signed: &login::SignedIn,
+    transport: Transport,
+    now_unix_ms: i64,
+) -> Response {
     let (token, csrf) = match transport {
         Transport::Bearer => (Some(signed.token.to_text()), None),
         Transport::Cookie => (None, Some(signed.token.csrf())),
@@ -227,7 +238,7 @@ fn signed_in(signed: &login::SignedIn, transport: Transport, now_unix_ms: i64) -
 }
 
 /// The answer to a sign-in or re-authentication that did not go through.
-fn not_signed_in(error: SignInError) -> Response {
+pub(super) fn not_signed_in(error: SignInError) -> Response {
     match error {
         SignInError::Failed => failure(ErrorCode::SignInFailed),
         SignInError::SecondFactorNeeded => failure(ErrorCode::SecondFactorRequired),
@@ -247,6 +258,7 @@ pub(super) fn user_info(user: &rakitra_db::User) -> UserInfo {
         username: user.username.as_str().to_owned(),
         role: match user.role {
             rakitra_db::Role::Owner => Role::Owner,
+            rakitra_db::Role::Member => Role::Member,
             // Not sendable: the answer becomes an internal error.
             _ => Role::Unknown,
         },
@@ -271,10 +283,18 @@ pub(super) fn info(session: &Session) -> SessionInfo {
 }
 
 /// The second factor as the sign-in takes it.
-fn second_factor(factor: rakitra_api::SecondFactor) -> SecondFactor {
+fn second_factor(app: &App, peer: Peer, factor: rakitra_api::SecondFactor) -> SecondFactor {
     match factor {
         rakitra_api::SecondFactor::Totp(code) => SecondFactor::Totp(secret(code)),
         rakitra_api::SecondFactor::RecoveryCode(code) => SecondFactor::Recovery(secret(code)),
+        rakitra_api::SecondFactor::Passkey(answer) => {
+            SecondFactor::Passkey(Box::new(PasskeyAnswer(Assertion {
+                ceremonies: Arc::clone(&app.ceremonies),
+                on_panel: peer.on_panel_socket(),
+                ceremony: answer.ceremony,
+                credential: answer.credential,
+            })))
+        }
     }
 }
 
@@ -354,6 +374,36 @@ pub(super) mod tests {
                 None => raw.push_str("\r\n"),
             }
             self.raw(raw.as_bytes()).await
+        }
+
+        /// Sends the request once for each database call it makes, with that
+        /// call failing (docs/dev/testing.md): a failure is answered in the
+        /// error format and never takes the server down. The last answer is
+        /// the one no call failed in.
+        pub(crate) async fn walk(
+            &self,
+            method: &str,
+            target: &str,
+            headers: &[(&str, String)],
+            body: Option<&Value>,
+        ) -> Answer {
+            for n in 0.. {
+                self.running.database.fail_call(n);
+                let answer = self.send(method, target, headers, body).await;
+                if self.running.database.calls_made() <= n {
+                    // The failure still armed is not for the next request.
+                    self.running.database.fail_call(u64::MAX);
+                    return answer;
+                }
+                if answer.status >= 500 {
+                    let text = answer.body.as_str();
+                    assert!(
+                        serde_json::from_str::<rakitra_api::ErrorBody>(text).is_ok(),
+                        "{method} {target}, call {n}: {answer:?}"
+                    );
+                }
+            }
+            unreachable!("a request makes finitely many calls")
         }
 
         pub(crate) async fn raw(&self, raw: &[u8]) -> Answer {

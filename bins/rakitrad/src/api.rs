@@ -28,6 +28,31 @@ macro_rules! permit {
     };
 }
 
+/// As [`permit!`], for the operation `$op` on `$resource`, which a member
+/// may hold by a grant.
+macro_rules! permit_on {
+    ($caller:expr, $app:expr, $op:ty, $resource:expr) => {
+        match $caller
+            .authorize_on::<$op>(&$app.database, $resource, $app.now())
+            .await
+        {
+            Ok(permit) => permit,
+            Err(why) => return $crate::api::denied(why),
+        }
+    };
+}
+
+/// A permit to list and what to narrow the listing to, or, returned from
+/// the handler, the answer denying it.
+macro_rules! permit_listing {
+    ($caller:expr, $app:expr) => {
+        match $caller.authorize_listing(&$app.database, $app.now()).await {
+            Ok(found) => found,
+            Err(why) => return $crate::api::denied(why),
+        }
+    };
+}
+
 /// The id in `$uri`, or, returned from the handler, `404` when it names
 /// nothing.
 macro_rules! id {
@@ -54,10 +79,17 @@ mod account;
 mod acme;
 mod app_config;
 mod audit;
+mod backups;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod database_tests;
+mod databases;
 mod deployments;
 mod dns_providers;
 mod hooks;
 mod logs;
+mod members;
+mod tokens;
 #[cfg(feature = "fuzzing")]
 pub(crate) use logs::read_request as read_log_request;
 pub(crate) use server_management::kept::keep_containers;
@@ -67,6 +99,7 @@ mod host;
 mod matrix;
 mod panel;
 mod panel_mode;
+mod passkeys;
 mod places;
 mod server_management;
 mod servers;
@@ -88,28 +121,35 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use rakitra_api::{
-    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, AGENT_JOIN_PATH, API_VERSION, APP_CONNECTION_PATH,
-    APP_CONNECTIONS_PATH, APP_CONTAINER_PATH, APP_DEPLOYMENTS_PATH, APP_DOMAINS_PATH, APP_ENV_PATH,
-    APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH, APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH,
-    APP_LOGS_PATH, APP_PATH, APP_RELEASES_PATH, APP_STRICT_PATH, APP_USAGE_PATH, APPS_PATH,
-    AUDIT_PATH, DEPLOYMENT_BUILD_LOG_PATH, DEPLOYMENT_PATH, DNS_PROVIDER_PATH, DNS_PROVIDERS_PATH,
-    DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody, ErrorCode,
-    GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, HOST_ACME_PATH,
+    ACCOUNT_PASSKEY_CHALLENGE_PATH, ACCOUNT_PASSKEY_PATH, ACCOUNT_PASSKEYS_PATH,
+    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, ACCOUNT_TOKEN_PATH, ACCOUNT_TOKENS_PATH,
+    AGENT_JOIN_PATH, API_VERSION, APP_CONNECTION_PATH, APP_CONNECTIONS_PATH, APP_CONTAINER_PATH,
+    APP_DEPLOYMENTS_PATH, APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH,
+    APP_GIT_TOKEN_PATH, APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH,
+    APP_RELEASES_PATH, APP_STRICT_PATH, APP_USAGE_PATH, APPS_PATH, AUDIT_PATH,
+    BACKUP_SCHEDULE_PATH, BACKUP_STORAGE_PATH, BACKUPS_PATH, DATABASE_APP_PATH, DATABASE_APPS_PATH,
+    DATABASE_BACKUP_SCHEDULE_PATH, DATABASE_BACKUPS_PATH, DATABASE_PATH, DATABASE_RESTORE_PATH,
+    DATABASES_PATH, DEPLOYMENT_BUILD_LOG_PATH, DEPLOYMENT_PATH, DNS_PROVIDER_PATH,
+    DNS_PROVIDERS_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH,
+    ENVIRONMENT_DATABASES_PATH, ENVIRONMENT_GRANT_PATH, ENVIRONMENT_GRANTS_PATH, ENVIRONMENT_PATH,
+    ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, HOST_ACME_PATH,
     HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH, Health, JSON,
     MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH,
-    PANEL_PATH, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH,
-    RECOVERY_CODES_PATH, SERVER_CONFIG_PATH, SERVER_CONFIGS_PATH, SERVER_CONTAINER_ACTIONS_PATH,
-    SERVER_CONTAINER_LOGS_PATH, SERVER_CONTAINER_PATH, SERVER_CONTAINER_TERMINAL_PATH,
-    SERVER_CONTAINER_USAGE_PATH, SERVER_CONTAINERS_PATH, SERVER_IMAGE_BUILD_PATH,
-    SERVER_IMAGE_PRUNE_PATH, SERVER_IMAGE_PULL_PATH, SERVER_IMAGE_PUSH_PATH,
-    SERVER_IMAGE_REMOVE_PATH, SERVER_IMAGE_TAG_PATH, SERVER_INVENTORY_PATH, SERVER_MANAGEMENT_PATH,
-    SERVER_NETWORK_CREATE_PATH, SERVER_NETWORK_PRUNE_PATH, SERVER_NETWORK_REMOVE_PATH, SERVER_PATH,
-    SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH, SERVER_PODS_PATH, SERVER_REGISTRIES_PATH,
-    SERVER_REGISTRY_PATH, SERVER_SECRET_PATH, SERVER_SECRETS_PATH, SERVER_SERVICE_ACTIONS_PATH,
-    SERVER_SERVICE_LOGS_PATH, SERVER_SERVICES_PATH, SERVER_STACKS_PATH, SERVER_USAGE_PATH,
-    SERVER_VOLUME_CREATE_PATH, SERVER_VOLUME_PRUNE_PATH, SERVER_VOLUME_REMOVE_PATH, SERVERS_PATH,
-    SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH,
-    USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
+    PANEL_PATH, PASSKEY_CHALLENGE_PATH, PASSKEY_REAUTH_PATH, PASSKEY_SIGN_IN_PATH, PASSWORD_PATH,
+    PROJECT_ENVIRONMENTS_PATH, PROJECT_GRANT_PATH, PROJECT_GRANTS_PATH, PROJECT_PATH,
+    PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVER_CONFIG_PATH, SERVER_CONFIGS_PATH,
+    SERVER_CONTAINER_ACTIONS_PATH, SERVER_CONTAINER_LOGS_PATH, SERVER_CONTAINER_PATH,
+    SERVER_CONTAINER_TERMINAL_PATH, SERVER_CONTAINER_USAGE_PATH, SERVER_CONTAINERS_PATH,
+    SERVER_IMAGE_BUILD_PATH, SERVER_IMAGE_PRUNE_PATH, SERVER_IMAGE_PULL_PATH,
+    SERVER_IMAGE_PUSH_PATH, SERVER_IMAGE_REMOVE_PATH, SERVER_IMAGE_TAG_PATH, SERVER_INVENTORY_PATH,
+    SERVER_MANAGEMENT_PATH, SERVER_NETWORK_CREATE_PATH, SERVER_NETWORK_PRUNE_PATH,
+    SERVER_NETWORK_REMOVE_PATH, SERVER_PATH, SERVER_POD_ACTIONS_PATH, SERVER_POD_PATH,
+    SERVER_PODS_PATH, SERVER_REGISTRIES_PATH, SERVER_REGISTRY_PATH, SERVER_SECRET_PATH,
+    SERVER_SECRETS_PATH, SERVER_SERVICE_ACTIONS_PATH, SERVER_SERVICE_LOGS_PATH,
+    SERVER_SERVICES_PATH, SERVER_STACKS_PATH, SERVER_USAGE_PATH, SERVER_VOLUME_CREATE_PATH,
+    SERVER_VOLUME_PRUNE_PATH, SERVER_VOLUME_REMOVE_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
+    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
+    VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -170,6 +210,8 @@ pub(crate) struct App {
     keyring: Arc<Keyring>,
     throttle: Arc<Throttle>,
     enrollments: Arc<Enrollments>,
+    /// Passkey challenges waiting for an answer.
+    ceremonies: Arc<crate::passkey::Ceremonies>,
     receivers: Arc<hooks::Receivers>,
     /// Webhook deliveries that failed, per client, on `panel.sock`.
     hook_failures: Arc<crate::throttle::Failures>,
@@ -178,6 +220,10 @@ pub(crate) struct App {
     log_streams: Arc<logs::LogStreams>,
     /// How the host's firewall and hardening are asked of the helper.
     helper: HelperClient,
+    /// The server side of the managed databases.
+    databases: crate::databases::DatabaseHost,
+    /// Where backups are put together.
+    backups: crate::backups::Spool,
     /// Told when a domain is added or removed, so the proxy follows.
     routes: RoutesChanged,
     /// Whether certificates are ordered, which a domain without one shows.
@@ -197,11 +243,14 @@ impl App {
             keyring,
             throttle,
             enrollments: Arc::default(),
+            ceremonies: Arc::default(),
             receivers: Arc::default(),
             hook_failures: Arc::default(),
             join_failures: Arc::default(),
             log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
             helper: HelperClient::default(),
+            databases: crate::databases::DatabaseHost::default(),
+            backups: crate::backups::Spool::default(),
             routes: RoutesChanged::default(),
             acme: AcmeControl::default(),
             renewals: Arc::default(),
@@ -231,6 +280,27 @@ impl App {
     /// The same state, talking to the deploy engine through `deploys`.
     pub(crate) fn with_deploys(self, deploys: crate::deploy::Deploys) -> Self {
         Self { deploys, ..self }
+    }
+
+    /// The same state, putting backups together in `spool`.
+    pub(crate) fn with_backups(self, backups: crate::backups::Spool) -> Self {
+        Self { backups, ..self }
+    }
+
+    /// What backups work with.
+    pub(crate) fn backups(&self) -> crate::backups::Backups {
+        crate::backups::Backups {
+            database: self.database.clone(),
+            keyring: Arc::clone(&self.keyring),
+            helper: self.helper.clone(),
+            databases: self.databases.clone(),
+            spool: self.backups.clone(),
+        }
+    }
+
+    /// The same state, making databases as `databases` says.
+    pub(crate) fn with_databases(self, databases: crate::databases::DatabaseHost) -> Self {
+        Self { databases, ..self }
     }
 
     /// The same state, asking `helper` to change the host.
@@ -305,8 +375,47 @@ fn routes() -> Router<App> {
         .merge(server_routes())
         .merge(app_routes())
         .merge(host_routes())
+        .merge(database_routes())
+        .merge(backup_routes())
         .fallback(page_or_not_found)
         .method_not_allowed_fallback(method_not_allowed)
+}
+
+/// The managed databases.
+fn database_routes() -> Router<App> {
+    Router::new()
+        .route(DATABASES_PATH, get(databases::list))
+        .route(ENVIRONMENT_DATABASES_PATH, post(databases::create))
+        .route(DATABASE_PATH, get(databases::get).delete(databases::delete))
+        .route(DATABASE_APPS_PATH, post(databases::attach))
+        .route(DATABASE_APP_PATH, delete(databases::detach))
+}
+
+/// Where backups go, the backups and their schedules.
+fn backup_routes() -> Router<App> {
+    Router::new()
+        .route(
+            BACKUP_STORAGE_PATH,
+            get(backups::storage)
+                .put(backups::set_storage)
+                .delete(backups::remove_storage),
+        )
+        .route(BACKUPS_PATH, get(backups::all).post(backups::start_own))
+        .route(
+            BACKUP_SCHEDULE_PATH,
+            get(backups::own_schedule)
+                .put(backups::set_own_schedule)
+                .delete(backups::remove_own_schedule),
+        )
+        .route(
+            DATABASE_BACKUPS_PATH,
+            get(backups::list).post(backups::start),
+        )
+        .route(DATABASE_RESTORE_PATH, post(backups::restore))
+        .route(
+            DATABASE_BACKUP_SCHEDULE_PATH,
+            put(backups::set_schedule).delete(backups::remove_schedule),
+        )
 }
 
 /// Health, sessions, the signed-in account and user management.
@@ -321,6 +430,18 @@ fn account_routes() -> Router<App> {
                 .delete(session::sign_out),
         )
         .route(REAUTH_PATH, post(session::reauth))
+        .route(PASSKEY_CHALLENGE_PATH, post(passkeys::challenge))
+        .route(PASSKEY_SIGN_IN_PATH, post(passkeys::sign_in))
+        .route(PASSKEY_REAUTH_PATH, post(passkeys::reauth))
+        .route(
+            ACCOUNT_PASSKEYS_PATH,
+            get(passkeys::list).post(passkeys::register),
+        )
+        .route(
+            ACCOUNT_PASSKEY_CHALLENGE_PATH,
+            post(passkeys::registration_challenge),
+        )
+        .route(ACCOUNT_PASSKEY_PATH, delete(passkeys::delete))
         .route(ACCOUNT_SESSIONS_PATH, get(account::own_sessions))
         .route(ACCOUNT_SESSION_PATH, delete(account::revoke_own_session))
         .route(PASSWORD_PATH, put(account::set_password))
@@ -331,11 +452,26 @@ fn account_routes() -> Router<App> {
                 .delete(account::remove_totp),
         )
         .route(RECOVERY_CODES_PATH, post(account::new_recovery_codes))
+        .route(ACCOUNT_TOKENS_PATH, get(tokens::list).post(tokens::create))
+        .route(ACCOUNT_TOKEN_PATH, delete(tokens::delete))
         .route(USERS_PATH, get(users::list).post(users::create))
         .route(USER_PATH, delete(users::delete))
         .route(USER_PASSWORD_PATH, put(users::reset_password))
         .route(USER_SECOND_FACTOR_PATH, delete(users::reset_second_factor))
         .route(USER_SESSIONS_PATH, delete(users::revoke_sessions))
+        .route(
+            PROJECT_GRANTS_PATH,
+            get(members::project_grants).put(members::set_project_grant),
+        )
+        .route(PROJECT_GRANT_PATH, delete(members::remove_project_grant))
+        .route(
+            ENVIRONMENT_GRANTS_PATH,
+            get(members::environment_grants).put(members::set_environment_grant),
+        )
+        .route(
+            ENVIRONMENT_GRANT_PATH,
+            delete(members::remove_environment_grant),
+        )
 }
 
 /// Projects, environments and apps.
@@ -858,6 +994,8 @@ fn denied(denied: Denied) -> Response {
         Denied::SignInRequired => ErrorCode::Unauthorized,
         Denied::ReauthRequired => ErrorCode::ReauthRequired,
         Denied::Forbidden => ErrorCode::Forbidden,
+        Denied::NotFound => ErrorCode::NotFound,
+        Denied::Failed => ErrorCode::Internal,
     })
 }
 
@@ -996,7 +1134,7 @@ mod tests {
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
                 "ipc": 21,
-                "schema": 31,
+                "schema": 36,
             })
         );
         assert_hardened(&answer);
@@ -1028,7 +1166,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 121);
+        assert_eq!(seen, 156);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

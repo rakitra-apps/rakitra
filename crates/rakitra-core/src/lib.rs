@@ -7,9 +7,11 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod backup;
 mod command;
 mod compose;
 mod connection;
+mod database;
 mod domain;
 mod env;
 pub mod failpoint;
@@ -29,6 +31,10 @@ mod server_management;
 mod text;
 mod webhook;
 
+pub use backup::{
+    AccessKeyId, BACKUP_INTERVAL_HOURS, BACKUP_KEEP, BackupBucket, BackupPrefix, BackupRegion,
+    ParseBackupError, S3Endpoint,
+};
 pub use command::{CommandArg, MAX_COMMAND_ARG_LEN, ParseCommandArgError};
 pub use compose::{
     MAX_MOUNTS, MAX_SERVICE_ARGS, MAX_SERVICE_VARS, MAX_SERVICES, Mount, MountPath,
@@ -39,6 +45,9 @@ pub use compose::{
 pub use connection::{
     ConnectionAddress, ConnectionPort, MAX_CONNECTIONS_PER_APP, ParseConnectionAddressError,
     ParseConnectionPortError,
+};
+pub use database::{
+    DatabaseEngine, DatabasePort, DatabaseRuntime, PASSWORD_VARIABLE, ParseDatabaseError,
 };
 pub use domain::{DomainHost, ParseDomainHostError};
 pub use env::{EnvVarName, ParseEnvVarNameError};
@@ -52,12 +61,14 @@ pub use git_auth::{
 pub use health::{HealthPath, ParseHealthPathError};
 pub use host::{Hostname, ParseHostnameError, ParseWildcardError, WildcardHost};
 pub use id::{
-    AppId, AuditEventId, CertificateId, DeploymentId, DnsProviderId, DomainId, EnvironmentId,
-    ParseIdError, ProjectId, ReleaseId, RequestId, ServerId, SessionId, UserId,
+    ApiTokenId, AppId, AuditEventId, BackupId, CertificateId, DatabaseId, DeploymentId,
+    DnsProviderId, DomainId, EnvironmentId, ParseIdError, PasskeyId, ProjectId, ReleaseId,
+    RequestId, ServerId, SessionId, UserId,
 };
 pub use log::{LogCursor, LogLines, MAX_LOG_CURSOR_LEN, ParseLogCursorError, ParseLogLinesError};
 pub use name::{
-    AppName, ConnectionName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username,
+    AppName, ConnectionName, DatabaseName, EnvironmentName, ParseNameError, PasskeyName,
+    ProjectName, ServerName, TokenName, Username,
 };
 pub use path::{ParseReleasePathError, ReleasePath};
 pub use port::{AppPort, ParsePortError};

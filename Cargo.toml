@@ -3,7 +3,7 @@ resolver = "3"
 members = ["bins/*", "crates/*", "tools/budget", "tools/vm", "xtask"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -132,6 +132,9 @@ rustix = { version = "1.1.6", default-features = false, features = ["event", "fs
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4.46", default-features = false }
 # rakitra.toml (ADR 0013): parsing only, no writer, no order-keeping map.
+# Passkeys (ADR 0060). Only discoverable authentication needs a feature;
+# attestation is not asked for.
+webauthn-rs = { version = "0.6.3", default-features = false, features = ["conditional-ui"] }
 toml = { version = "1.2.1", default-features = false, features = ["std", "serde", "parse"] }
 
 # Landlock for rakitra-run (ADR 0039, approved by the owner 2026-12-23):

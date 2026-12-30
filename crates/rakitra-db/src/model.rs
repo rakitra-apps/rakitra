@@ -6,6 +6,7 @@ use std::str::FromStr;
 use rakitra_core::AuditEventId;
 
 use crate::DbError;
+use crate::grants::Need;
 use crate::sessions::Keep;
 
 /// The longest setting key, in bytes.
@@ -98,6 +99,10 @@ impl NewAuditEvent {
 /// of the audit event every change records. Both follow the rules of
 /// [`NewAuditEvent`].
 ///
+/// An actor may also act on a member's grants ([`Actor::requiring`]): then
+/// each change is written only if the grants still give those roles inside
+/// its transaction, or it is refused as [`DbError::NotFound`].
+///
 /// An actor may act through a session in sudo mode ([`Actor::in_sudo`]):
 /// then each change it makes is written only if, inside its transaction,
 /// that session is still good and in sudo mode, or it is refused with
@@ -108,6 +113,7 @@ pub struct Actor {
     pub(crate) name: String,
     pub(crate) source: String,
     pub(crate) sudo: Option<Keep>,
+    pub(crate) needs: Vec<Need>,
 }
 
 /// Actors are the same when they audit the same and act through the same
@@ -115,7 +121,10 @@ pub struct Actor {
 impl PartialEq for Actor {
     fn eq(&self, other: &Self) -> bool {
         let session = |actor: &Self| actor.sudo.as_ref().map(|keep| keep.session);
-        self.name == other.name && self.source == other.source && session(self) == session(other)
+        self.name == other.name
+            && self.source == other.source
+            && session(self) == session(other)
+            && self.needs == other.needs
     }
 }
 
@@ -132,6 +141,20 @@ impl Actor {
         }
     }
 
+    /// This actor, acting on a member's grant: `need` must still hold when
+    /// each of its changes is written. Every need given must hold.
+    #[must_use]
+    pub fn requiring(mut self, need: Need) -> Self {
+        self.needs.push(need);
+        self
+    }
+
+    /// The needs given with [`Actor::requiring`].
+    #[must_use]
+    pub fn needs(&self) -> &[Need] {
+        &self.needs
+    }
+
     /// `name` acting through `source` (for example `socket`, `ssh` or an IP
     /// address).
     ///
@@ -143,6 +166,7 @@ impl Actor {
             name: audit_text("audit actor", name)?,
             source: audit_text("audit source", source)?,
             sudo: None,
+            needs: Vec::new(),
         })
     }
 }

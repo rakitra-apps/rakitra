@@ -72,3 +72,43 @@ fn a_missing_thing_is_not_found() {
     assert_eq!(detail.code, ErrorCode::NotFound);
     assert_eq!(detail.message, "gone");
 }
+
+/// What [`remote`] makes of a `RAKITRA_TOKEN` of `text`.
+fn with_env_token(text: &str) -> Result<Target, Failure> {
+    let context = Context {
+        config: None,
+        api_token: Some(secrecy::SecretString::from(text)),
+        ..Context::default()
+    };
+    let options = Options {
+        json: false,
+        no_input: true,
+        remote: None,
+    };
+    remote(&context, &options)
+}
+
+#[test]
+fn an_api_token_from_the_environment_is_the_token_sent() {
+    let text = format!("rkt1_{}", "a".repeat(64));
+    let target = with_env_token(&text).unwrap();
+    assert_eq!(target.remote.token.unwrap().expose(), text);
+}
+
+#[test]
+fn a_text_that_is_no_api_token_is_refused_and_not_skipped() {
+    for text in [
+        "rkt1_".to_owned(),
+        "hello".to_owned(),
+        format!("rks1_{}", "a".repeat(64)),
+        format!("rkt1_{}", "A".repeat(64)),
+        format!("rkt1_{}\n", "a".repeat(64)),
+    ] {
+        let failure = with_env_token(&text).unwrap_err();
+        assert_eq!(failure.exit, EXIT_USAGE, "{text:?}");
+        assert!(
+            !failure.message.contains(&"a".repeat(64)),
+            "the message repeats the token"
+        );
+    }
+}

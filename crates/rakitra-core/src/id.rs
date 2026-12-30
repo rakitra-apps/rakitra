@@ -156,6 +156,16 @@ define_id! {
 }
 
 define_id! {
+    /// Identifies a managed database (ADR 0062).
+    DatabaseId
+}
+
+define_id! {
+    /// Identifies one backup (ADR 0063).
+    BackupId
+}
+
+define_id! {
     /// Identifies a domain attached to an app.
     DomainId
 }
@@ -179,6 +189,16 @@ define_id! {
 define_id! {
     /// Identifies a session, to list and revoke it. Never its token.
     SessionId
+}
+
+define_id! {
+    /// Identifies an API token, to list and delete it. Never the token.
+    ApiTokenId
+}
+
+define_id! {
+    /// Identifies a passkey, to list and remove it.
+    PasskeyId
 }
 
 define_id! {

@@ -1201,7 +1201,7 @@ async fn totp_and_its_recovery_codes_are_enrolled_together_or_not_at_all() {
         matches!(
             codes_first,
             Err(DbError::NotFound {
-                what: "TOTP secret"
+                what: "second factor"
             })
         ),
         "{codes_first:?}"

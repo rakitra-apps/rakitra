@@ -4,6 +4,58 @@
  */
 
 export interface paths {
+    "/v1/account/passkeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own passkeys */
+        get: operations["own_passkeys"];
+        put?: never;
+        /** Registers a passkey, in sudo mode */
+        post: operations["register_passkey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/account/passkeys/challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A challenge to register a passkey with, in sudo mode */
+        post: operations["passkey_registration_challenge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/account/passkeys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Removes one of the caller's own passkeys, in sudo mode */
+        delete: operations["delete_passkey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/account/password": {
         parameters: {
             query?: never;
@@ -67,6 +119,41 @@ export interface paths {
         post?: never;
         /** Revokes one of the caller's own sessions */
         delete: operations["revoke_own_session"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/account/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own API tokens */
+        get: operations["own_tokens"];
+        put?: never;
+        /** Makes an API token for one project, in sudo mode */
+        post: operations["create_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/account/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes one of the caller's own API tokens */
+        delete: operations["delete_token"];
         options?: never;
         head?: never;
         patch?: never;
@@ -424,6 +511,184 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/backup-schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The schedule of the backups of Rakitra's own database */
+        get: operations["rakitra_backup_schedule"];
+        /** Backs Rakitra's own database up on a schedule */
+        put: operations["set_rakitra_backup_schedule"];
+        post?: never;
+        /** Stops the scheduled backups of Rakitra's own database */
+        delete: operations["remove_rakitra_backup_schedule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/backup-storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The storage backups go to */
+        get: operations["backup_storage"];
+        /** Sets the storage backups go to */
+        put: operations["set_backup_storage"];
+        post?: never;
+        /** Forgets the storage; what is in it stays */
+        delete: operations["remove_backup_storage"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every backup, those of deleted databases included */
+        get: operations["backups"];
+        put?: never;
+        /** Makes a backup of Rakitra's own database now; it runs in the background */
+        post: operations["back_up_rakitra"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/databases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The databases of the environments the caller may see, by name */
+        get: operations["databases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/databases/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One database */
+        get: operations["database"];
+        put?: never;
+        post?: never;
+        /** Deletes a database and its data, once no app is attached */
+        delete: operations["delete_database"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/databases/{id}/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Attaches an app: an env var with the URL and a connection, seen at the next deployment */
+        post: operations["attach_database"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/databases/{id}/apps/{app_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Detaches an app and removes its env var and connection */
+        delete: operations["detach_database"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/databases/{id}/backup-schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Backs a database up on a schedule */
+        put: operations["set_backup_schedule"];
+        post?: never;
+        /** Stops the scheduled backups of a database */
+        delete: operations["remove_backup_schedule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/databases/{id}/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The backups of a database and its schedule */
+        get: operations["database_backups"];
+        put?: never;
+        /** Makes a backup now; it runs in the background */
+        post: operations["back_up_database"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/databases/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replaces what a database holds with a backup; it runs in the background */
+        post: operations["restore_database"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/deployments/{id}": {
         parameters: {
             query?: never;
@@ -559,6 +824,58 @@ export interface paths {
         /** Creates an app in an environment, on the main server unless server_id names another */
         post: operations["create_app"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/environments/{id}/databases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Creates a database; it starts in the background and is ready later */
+        post: operations["create_database"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/environments/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who holds a role there. Takes the admin role there */
+        get: operations["environment_grants"];
+        /** Gives a member a role there, in sudo mode */
+        put: operations["set_environment_grant"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/environments/{id}/grants/{username}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Takes a member's role there back, in sudo mode */
+        delete: operations["remove_environment_grant"];
         options?: never;
         head?: never;
         patch?: never;
@@ -802,6 +1119,41 @@ export interface paths {
         /** Creates an environment in a project */
         post: operations["create_environment"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who holds a role there. Takes the admin role there */
+        get: operations["project_grants"];
+        /** Gives a member a role there, in sudo mode */
+        put: operations["set_project_grant"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{id}/grants/{username}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Takes a member's role there back, in sudo mode */
+        delete: operations["remove_project_grant"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1445,6 +1797,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/session/passkey": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Signs in with a passkey and opens a session, in sudo mode */
+        post: operations["sign_in_with_passkey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/session/passkey-challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A challenge to sign in or re-authenticate with a passkey */
+        post: operations["passkey_challenge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/session/reauth": {
         parameters: {
             query?: never;
@@ -1462,6 +1848,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/session/reauth/passkey": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-authenticates the request's session with a passkey */
+        post: operations["reauth_with_passkey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/users": {
         parameters: {
             query?: never;
@@ -1472,7 +1875,7 @@ export interface paths {
         /** Every user, by username */
         get: operations["users"];
         put?: never;
-        /** Creates a user, an owner. Root without a session may create only the first owner, while there is no user */
+        /** Creates a user, a member unless an owner is asked for. Root without a session may create only the first owner, while there is no user */
         post: operations["create_user"];
         delete?: never;
         options?: never;
@@ -1592,6 +1995,37 @@ export interface components {
              */
             set_by_flag: boolean;
         };
+        /** @description One API token, without its secret. */
+        ApiTokenInfo: {
+            /** @description What it may do there. */
+            access: components["schemas"]["TokenAccess"];
+            /**
+             * Format: int64
+             * @description When it was made, in Unix milliseconds.
+             */
+            created_at_unix_ms: number;
+            /**
+             * Format: int64
+             * @description When it stops working, in Unix milliseconds.
+             */
+            expires_at_unix_ms: number;
+            /** @description Its id. */
+            id: string;
+            /**
+             * Format: int64
+             * @description When it was last used, to the minute, or `null` when never.
+             */
+            last_used_at_unix_ms: number | null;
+            /** @description What its user calls it. */
+            name: string;
+            /** @description The one project it may act in. */
+            project_id: string;
+        };
+        /** @description The answer of `GET /v1/account/tokens`. */
+        ApiTokens: {
+            /** @description The tokens, by name. */
+            tokens: components["schemas"]["ApiTokenInfo"][];
+        };
         /** @description What a container app runs. */
         AppContainer: {
             /** @description The capabilities it gets on top of none, sorted. */
@@ -1707,6 +2141,20 @@ export interface components {
             /** @description Every app of the environment, by name. */
             apps: components["schemas"]["AppInfo"][];
         };
+        /** @description The body of `POST /v1/databases/{id}/apps`. */
+        AttachDatabaseRequest: {
+            /** @description The app, of the database's environment. */
+            app_id: string;
+            /** @description The env var to write; [`DEFAULT_DATABASE_ENV`] when absent. */
+            env_name?: string | null;
+        };
+        /** @description An app attached to a database. */
+        AttachedApp: {
+            /** @description The app's id. */
+            app_id: string;
+            /** @description The env var it reads the URL from. */
+            env_name: string;
+        };
         /** @description An event of the audit log. */
         AuditEventInfo: {
             /** @description What was done, such as `project.create` or `env.reveal`. */
@@ -1741,6 +2189,71 @@ export interface components {
              *     there, for now.
              */
             events: components["schemas"]["AuditEventInfo"][];
+        };
+        /** @description A backup. */
+        BackupInfo: {
+            /**
+             * Format: int64
+             * @description When it started, in Unix milliseconds.
+             */
+            created_at_unix_ms: number;
+            /** @description The database it is of; absent for Rakitra's own. */
+            database_id?: string | null;
+            /** @description The database's engine; absent for Rakitra's own. */
+            engine?: string | null;
+            /** @description Why it failed. */
+            error?: string | null;
+            /**
+             * Format: int64
+             * @description When it ended, in Unix milliseconds.
+             */
+            finished_at_unix_ms?: number | null;
+            /** @description Its id. */
+            id: string;
+            /** @description The database's name when it was made. */
+            name: string;
+            /**
+             * Format: int64
+             * @description The size in storage, once stored.
+             */
+            size_bytes?: number | null;
+            /** @description `running`, `stored` or `failed`. */
+            state: string;
+        };
+        /** @description How often a database is backed up and how many backups stay. */
+        BackupScheduleInfo: {
+            /**
+             * Format: int32
+             * @description The hours from one backup to the next, 1 to 720.
+             */
+            interval_hours: number;
+            /**
+             * Format: int32
+             * @description How many stored backups stay, 1 to 365.
+             */
+            keep: number;
+        };
+        /** @description The answer of `GET /v1/backup-storage`. */
+        BackupStorage: {
+            storage?: null | components["schemas"]["BackupStorageInfo"];
+        };
+        /** @description The storage backups go to. Its secret key is never part of an answer. */
+        BackupStorageInfo: {
+            /** @description The id of the key that signs requests. */
+            access_key_id: string;
+            /** @description The bucket. */
+            bucket: string;
+            /** @description Its HTTPS address. */
+            endpoint: string;
+            /** @description What object names start with; may be empty. */
+            prefix: string;
+            /** @description The region requests are signed for. */
+            region: string;
+        };
+        /** @description Backups, newest first, at most a thousand. */
+        Backups: {
+            /** @description The backups. */
+            backups: components["schemas"]["BackupInfo"][];
         };
         /** @description A part of what a build printed. */
         BuildLogChunk: {
@@ -1895,6 +2408,23 @@ export interface components {
             /** @description How many processes it has. */
             processes: string;
         };
+        /** @description A token just made. */
+        CreatedApiToken: {
+            /** @description What was made. */
+            info: components["schemas"]["ApiTokenInfo"];
+            /** @description The token, to send as `Authorization: Bearer`. Shown this once. */
+            token: components["schemas"]["Secret"];
+        };
+        /** @description A passkey just registered. */
+        CreatedPasskey: {
+            /** @description What was registered. */
+            passkey: components["schemas"]["PasskeyInfo"];
+            /**
+             * @description New recovery codes, shown this once, when this passkey is the
+             *     account's first second factor; empty otherwise.
+             */
+            recovery_codes: components["schemas"]["Secret"][];
+        };
         /** @description A container or pod that was made. */
         CreatedResource: {
             /** @description The ID the engine gave it. */
@@ -1912,6 +2442,52 @@ export interface components {
             csrf_token: null | components["schemas"]["Secret"];
             /** @description The session. */
             session: components["schemas"]["SessionInfo"];
+        };
+        /** @description The answer of `GET /v1/databases/{id}/backups`. */
+        DatabaseBackups: {
+            /** @description The backups, newest first. */
+            backups: components["schemas"]["BackupInfo"][];
+            restore?: null | components["schemas"]["RestoreInfo"];
+            schedule?: null | components["schemas"]["BackupScheduleInfo"];
+        };
+        /** @description A managed database. Its password is never part of an answer. */
+        DatabaseInfo: {
+            /** @description The apps attached to it. */
+            apps: components["schemas"]["AttachedApp"][];
+            /** @description Whether the server is still working on it. */
+            busy: boolean;
+            /**
+             * Format: int64
+             * @description When it was created, in Unix milliseconds.
+             */
+            created_at_unix_ms: number;
+            /** @description `postgres`, `mariadb`, `valkey` or `mongodb`. */
+            engine: string;
+            /** @description The environment it belongs to. */
+            environment_id: string;
+            /** @description Its id. */
+            id: string;
+            /**
+             * Format: int64
+             * @description Its memory limit, in bytes.
+             */
+            memory_bytes: number;
+            /** @description Its name, unique in the installation. */
+            name: string;
+            /**
+             * Format: int32
+             * @description The loopback port it listens on.
+             */
+            port: number;
+            /** @description Whether it has started and apps may be attached. */
+            ready: boolean;
+            /** @description `container` or `native`. */
+            runtime: string;
+        };
+        /** @description The answer of `GET /v1/databases`. */
+        Databases: {
+            /** @description The databases, by name. */
+            databases: components["schemas"]["DatabaseInfo"][];
         };
         /**
          * @description Why a deployment failed.
@@ -2076,7 +2652,7 @@ export interface components {
          * @description Why a request failed. Each code has one HTTP status.
          * @enum {string}
          */
-        ErrorCode: "bad_request" | "archive_invalid" | "unauthorized" | "sign_in_failed" | "second_factor_required" | "csrf_failed" | "forbidden" | "reauth_required" | "panel_wrong_path" | "not_found" | "release_not_found" | "method_not_allowed" | "conflict" | "username_taken" | "last_owner" | "name_taken" | "in_use" | "domain_taken" | "connection_limit_reached" | "domain_limit_reached" | "dns_provider_limit_reached" | "domain_redirect_target" | "certificate_not_due" | "certificate_not_orderable" | "too_many_env_vars" | "env_too_large" | "deploy_queue_full" | "no_git_source" | "git_source_changed" | "panel_is_public" | "panel_not_ready" | "container_app" | "not_container_app" | "built_from_source" | "payload_too_large" | "unsupported_media_type" | "password_too_short" | "password_too_long" | "password_character" | "code_rejected" | "username_invalid" | "name_invalid" | "memory_invalid" | "cpu_invalid" | "domain_invalid" | "redirect_invalid" | "env_name_invalid" | "env_value_invalid" | "git_source_invalid" | "git_token_invalid" | "dns_provider_invalid" | "container_image_invalid" | "container_port_invalid" | "container_capability_invalid" | "container_engine_unsupported" | "connection_invalid" | "too_many_requests" | "too_many_log_streams" | "internal" | "unavailable";
+        ErrorCode: "bad_request" | "archive_invalid" | "unauthorized" | "sign_in_failed" | "second_factor_required" | "csrf_failed" | "forbidden" | "reauth_required" | "panel_wrong_path" | "not_found" | "release_not_found" | "method_not_allowed" | "conflict" | "username_taken" | "last_owner" | "name_taken" | "in_use" | "domain_taken" | "connection_limit_reached" | "domain_limit_reached" | "dns_provider_limit_reached" | "domain_redirect_target" | "certificate_not_due" | "certificate_not_orderable" | "too_many_env_vars" | "env_too_large" | "deploy_queue_full" | "no_git_source" | "git_source_changed" | "panel_is_public" | "panel_not_ready" | "second_factor_kept" | "container_app" | "not_container_app" | "built_from_source" | "payload_too_large" | "unsupported_media_type" | "password_too_short" | "password_too_long" | "password_character" | "code_rejected" | "username_invalid" | "name_invalid" | "memory_invalid" | "cpu_invalid" | "domain_invalid" | "redirect_invalid" | "env_name_invalid" | "env_value_invalid" | "git_source_invalid" | "git_token_invalid" | "dns_provider_invalid" | "container_image_invalid" | "container_port_invalid" | "container_capability_invalid" | "container_engine_unsupported" | "connection_invalid" | "too_many_requests" | "too_many_log_streams" | "internal" | "unavailable";
         /** @description What went wrong with a request. */
         ErrorDetail: {
             /** @description A stable code to act on. */
@@ -2154,6 +2730,28 @@ export interface components {
         GitWebhookSecret: {
             /** @description `rkh1_` and 64 lowercase hex digits. */
             secret: components["schemas"]["Secret"];
+        };
+        /** @description One user's role in a project or in one of its environments. */
+        GrantInfo: {
+            /** @description The environment, or `null` for the whole project. */
+            environment_id: string | null;
+            /** @description The project. */
+            project_id: string;
+            /** @description What they may do there. */
+            role: components["schemas"]["GrantRole"];
+            /** @description Whose it is. */
+            username: string;
+        };
+        /**
+         * @description What a member may do where a grant applies, each role also everything
+         *     the ones before it may.
+         * @enum {string}
+         */
+        GrantRole: "viewer" | "developer" | "admin";
+        /** @description The answer of `GET` on a project's or an environment's grants. */
+        Grants: {
+            /** @description The grants, by username. */
+            grants: components["schemas"]["GrantInfo"][];
         };
         /** @description The body of `POST /v1/host/harden`. */
         HardenRequest: {
@@ -2353,6 +2951,23 @@ export interface components {
              */
             level: components["schemas"]["ManagementLevelName"];
         };
+        /** @description The body of `POST /v1/account/tokens`. */
+        NewApiTokenRequest: {
+            /** @description What it may do there. */
+            access: components["schemas"]["TokenAccess"];
+            /**
+             * Format: int32
+             * @description Days until it stops working, 1 to 365; 90 when left out.
+             */
+            expires_in_days?: number | null;
+            /**
+             * @description 1 to 63 lowercase letters, digits and single hyphens, unique among
+             *     the caller's tokens.
+             */
+            name: string;
+            /** @description The one project it may act in. */
+            project_id: string;
+        };
         /** @description The body of `POST /v1/environments/{id}/apps`. */
         NewAppRequest: {
             container?: null | components["schemas"]["NewContainer"];
@@ -2450,6 +3065,23 @@ export interface components {
             /** @description The absolute path in the container. */
             target: string;
         };
+        /** @description The body of `POST /v1/environments/{id}/databases`. */
+        NewDatabaseRequest: {
+            /** @description `postgres`, `mariadb`, `valkey` or `mongodb`. */
+            engine: string;
+            /**
+             * @description The memory limit, such as `256M`; a default of the engine when
+             *     absent.
+             */
+            memory?: string | null;
+            /** @description Its name: at most 26 characters. */
+            name: string;
+            /**
+             * @description Run PostgreSQL from the distribution's package instead of a
+             *     container.
+             */
+            native?: boolean;
+        };
         /**
          * @description The JSON body of `POST /v1/apps/{id}/deployments`. An upload is no JSON
          *     body: it is the archive itself, sent as [`GZIP`].
@@ -2512,6 +3144,18 @@ export interface components {
         /** @description The body of `POST /v1/projects/{id}/environments`. */
         NewEnvironmentRequest: {
             /** @description Its name: at most 63 characters. */
+            name: string;
+        };
+        /** @description The body of `POST /v1/account/passkeys`. */
+        NewPasskeyRequest: {
+            /** @description The challenge answered. */
+            ceremony: string;
+            /** @description The `WebAuthn` credential, as JSON. */
+            credential: Record<string, never>;
+            /**
+             * @description 1 to 63 lowercase letters, digits and single hyphens, unique among
+             *     the caller's passkeys.
+             */
             name: string;
         };
         /** @description The body of `PUT /v1/account/password`. */
@@ -2600,16 +3244,21 @@ export interface components {
              */
             name: string;
         };
-        /** @description The body of `POST /v1/users`. Every user is an owner until roles come. */
+        /** @description The body of `POST /v1/users`. */
         NewUserRequest: {
             /** @description The password, by the rules of [`NewPasswordRequest`]. */
             password: components["schemas"]["Secret"];
+            role?: null | components["schemas"]["Role"];
             /**
              * @description The name to sign in with: 1 to 32 lowercase letters, digits and
              *     single hyphens, starting with a letter and not ending with a hyphen.
              *     `root` and `rakitrad` are kept for Rakitra.
              */
             username: string;
+        };
+        /** @description The answer of `GET /v1/backup-schedule`. */
+        OwnBackupSchedule: {
+            schedule?: null | components["schemas"]["BackupScheduleInfo"];
         };
         /** @description The domain the panel is served on once it is public. */
         PanelDomain: {
@@ -2656,6 +3305,53 @@ export interface components {
             /** @description The mode now. */
             mode: components["schemas"]["PanelMode"];
             pending?: null | components["schemas"]["PanelPending"];
+        };
+        /** @description An authenticator's answer to a sign-in challenge. */
+        PasskeyAssertion: {
+            /** @description The challenge answered. */
+            ceremony: string;
+            /** @description The `WebAuthn` credential, as JSON. */
+            credential: Record<string, never>;
+        };
+        /** @description A challenge for an authenticator to answer, once, within 5 minutes. */
+        PasskeyChallenge: {
+            /** @description Names the challenge in the answer. */
+            ceremony: string;
+            /** @description The `WebAuthn` options, as JSON. */
+            options: Record<string, never>;
+        };
+        /** @description One passkey. */
+        PasskeyInfo: {
+            /**
+             * Format: int64
+             * @description When it was registered, in Unix milliseconds.
+             */
+            created_at_unix_ms: number;
+            /** @description Its id. */
+            id: string;
+            /**
+             * Format: int64
+             * @description When it last signed in, or `null` when never.
+             */
+            last_used_at_unix_ms: number | null;
+            /** @description What its user calls it. */
+            name: string;
+            /** @description The domain it works on. */
+            relying_party: string;
+        };
+        /** @description The body of `POST /v1/session/passkey`. */
+        PasskeySignInRequest: {
+            /** @description The challenge answered. */
+            ceremony: string;
+            /** @description The `WebAuthn` credential, as JSON. */
+            credential: Record<string, never>;
+            /** @description How the client keeps the session. */
+            transport: components["schemas"]["Transport"];
+        };
+        /** @description The answer of `GET /v1/account/passkeys`. */
+        Passkeys: {
+            /** @description The passkeys, by name. */
+            passkeys: components["schemas"]["PasskeyInfo"][];
         };
         /**
          * @description Where the program a release starts lives.
@@ -2739,18 +3435,48 @@ export interface components {
              */
             releases: components["schemas"]["ReleaseInfo"][];
         };
+        /** @description The last restore into a database. */
+        RestoreInfo: {
+            /** @description The backup. */
+            backup_id: string;
+            /** @description Why it failed. */
+            error?: string | null;
+            /**
+             * Format: int64
+             * @description When it ended, in Unix milliseconds.
+             */
+            finished_at_unix_ms?: number | null;
+            /**
+             * Format: int64
+             * @description When it started, in Unix milliseconds.
+             */
+            started_at_unix_ms: number;
+            /** @description `running`, `done` or `failed`. */
+            state: string;
+        };
+        /** @description The body of [`DATABASE_RESTORE_PATH`]. */
+        RestoreRequest: {
+            /** @description The backup to restore. */
+            backup_id: string;
+        };
         /**
          * @description What a user may do.
          * @enum {string}
          */
-        Role: "owner";
-        /** @description The second factor of a sign-in: one of the two. */
+        Role: "owner" | "member";
+        /** @description The second factor of a sign-in: one of the three. */
         SecondFactor: {
             /** @description A code from the authenticator app. */
             totp: components["schemas"]["Secret"];
         } | {
             /** @description One of the account's recovery codes; each works once. */
             recovery_code: components["schemas"]["Secret"];
+        } | {
+            /**
+             * @description A passkey's answer to a challenge from
+             *     [`PASSKEY_CHALLENGE_PATH`].
+             */
+            passkey: components["schemas"]["PasskeyAssertion"];
         };
         /**
          * Format: password
@@ -2993,6 +3719,31 @@ export interface components {
              */
             sessions: components["schemas"]["SessionInfo"][];
         };
+        /** @description The body of `PUT /v1/backup-storage`. */
+        SetBackupStorageRequest: {
+            /** @description The id of the key that signs requests. */
+            access_key_id: string;
+            /** @description The bucket, which must exist. */
+            bucket: string;
+            /** @description `https://host` or `https://host:port`. */
+            endpoint: string;
+            /** @description What object names start with; may be empty. */
+            prefix?: string;
+            /** @description The region, for example `us-east-1` or `auto`. */
+            region: string;
+            /** @description Its secret: 1 to 256 bytes. It is sealed and never shown again. */
+            secret_access_key: components["schemas"]["Secret"];
+        };
+        /**
+         * @description The body of `PUT` on a project's or an environment's grants. It takes the
+         *     place of the role the user holds on that very scope.
+         */
+        SetGrantRequest: {
+            /** @description The role to give. */
+            role: components["schemas"]["GrantRole"];
+            /** @description The member's exact username. */
+            username: string;
+        };
         /** @description The body of `POST /v1/session`: signing in. */
         SignInRequest: {
             /** @description The password. */
@@ -3018,6 +3769,11 @@ export interface components {
             /** @description Whether strict mode is on. */
             strict: boolean;
         };
+        /**
+         * @description What a token may do in its project, never more than its user may.
+         * @enum {string}
+         */
+        TokenAccess: "read" | "write";
         /** @description The body of `PUT /v1/account/totp`. */
         TotpConfirmation: {
             /** @description A code the authenticator app shows for the new secret. */
@@ -3100,6 +3856,244 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    own_passkeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The passkeys */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Passkeys"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    register_passkey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewPasskeyRequest"];
+            };
+        };
+        responses: {
+            /** @description The passkey */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedPasskey"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: the name or passkey is taken, or too many */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description code_rejected: the answer did not verify */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    passkey_registration_challenge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The challenge */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyChallenge"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: the panel has no domain */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_passkey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The passkey's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such passkey of the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description second_factor_kept */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     set_password: {
         parameters: {
             query?: never;
@@ -3212,7 +4206,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The caller has no TOTP */
+            /** @description The caller has no second factor */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3308,6 +4302,188 @@ export interface operations {
                 };
             };
             /** @description No such session of the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    own_tokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tokens */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiTokens"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden: an API token lists no tokens */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewApiTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description The token */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedApiToken"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such project, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: the name is taken, or too many tokens */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The CSRF token is missing or wrong */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No such token of the caller's */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3495,7 +4671,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The caller has no TOTP */
+            /** @description The caller has no TOTP, or second_factor_kept */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5578,6 +6754,1189 @@ export interface operations {
             };
         };
     };
+    rakitra_backup_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The schedule */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnBackupSchedule"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_rakitra_backup_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupScheduleInfo"];
+            };
+        };
+        responses: {
+            /** @description Set */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_rakitra_backup_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stopped */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    backup_storage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The storage */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupStorage"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_backup_storage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetBackupStorageRequest"];
+            };
+        };
+        responses: {
+            /** @description Set */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_backup_storage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Forgotten */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    backups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Backups"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    back_up_rakitra: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupInfo"];
+                };
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description in_use: one is running, or conflict: no storage */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unavailable: this server makes no backups */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    databases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The databases */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Databases"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    database: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The database's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The database */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseInfo"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_database: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The database's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description in_use, or conflict: it is still starting */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unavailable: the server could not remove it */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    attach_database: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The database's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachDatabaseRequest"];
+            };
+        };
+        responses: {
+            /** @description The database */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseInfo"];
+                };
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description name_taken, or conflict: not ready */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    detach_database: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The database's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Detached */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_backup_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The database's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupScheduleInfo"];
+            };
+        };
+        responses: {
+            /** @description Set */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_backup_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The database's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stopped */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    database_backups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The database's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseBackups"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    back_up_database: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The database's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupInfo"];
+                };
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description in_use: one is running, or conflict: not ready or no storage */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unavailable: this server makes no backups */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    restore_database: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The database's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description The restore */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreInfo"];
+                };
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description in_use: the database is busy, or conflict: not ready or no storage */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unavailable: this server makes no restores */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     deployment: {
         parameters: {
             query?: never;
@@ -6366,6 +8725,286 @@ export interface operations {
             };
             /** @description name_invalid, memory_invalid, cpu_invalid, container_image_invalid, container_port_invalid or container_engine_unsupported */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_database: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDatabaseRequest"];
+            };
+        };
+        responses: {
+            /** @description The database */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatabaseInfo"];
+                };
+            };
+            /** @description bad_request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description name_taken, or conflict: no port is free */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    environment_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grants"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_environment_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetGrantRequest"];
+            };
+        };
+        responses: {
+            /** @description The grant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantInfo"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no such user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: an owner needs no grant */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_environment_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment's id */
+                id: string;
+                /** @description The member's username */
+                username: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no such grant */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7599,6 +10238,205 @@ export interface operations {
             };
             /** @description name_invalid */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    project_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grants"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no grant there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_project_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetGrantRequest"];
+            };
+        };
+        responses: {
+            /** @description The grant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantInfo"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no such user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description conflict: an owner needs no grant */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_project_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project's id */
+                id: string;
+                /** @description The member's username */
+                username: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session came with the request */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description csrf_failed, or forbidden for a role this build does not know */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing there, or no such grant */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11347,6 +14185,97 @@ export interface operations {
             };
         };
     };
+    sign_in_with_passkey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeySignInRequest"];
+            };
+        };
+        responses: {
+            /** @description Signed in */
+            200: {
+                headers: {
+                    /** @description With the cookie transport: the session cookie */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedIn"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description sign_in_failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    passkey_challenge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The challenge */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyChallenge"];
+                };
+            };
+            /** @description conflict: the panel has no domain */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     reauth: {
         parameters: {
             query?: never;
@@ -11400,6 +14329,68 @@ export interface operations {
             };
             /** @description Too many tries; see Retry-After */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reauth_with_passkey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyAssertion"];
+            };
+        };
+        responses: {
+            /** @description Re-authenticated */
+            200: {
+                headers: {
+                    /** @description With the cookie transport: the session cookie */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedIn"];
+                };
+            };
+            /** @description The body is not what this endpoint takes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description No session, or sign_in_failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The CSRF token is missing or wrong */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

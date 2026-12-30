@@ -75,7 +75,15 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::PruneNetworks { .. }
         | HelperRequest::BuildServerImage { .. }
         | HelperRequest::RegistryLogout { .. }
-        | HelperRequest::Registries => {}
+        | HelperRequest::Registries
+        | HelperRequest::WriteDatabaseUnit { .. }
+        | HelperRequest::DatabaseService { .. }
+        | HelperRequest::RemoveDatabaseUnit { .. }
+        | HelperRequest::CreateNativeDatabase { .. }
+        | HelperRequest::DropNativeDatabase { .. }
+        | HelperRequest::DumpDatabase { .. }
+        | HelperRequest::RestoreDatabase { .. }
+        | HelperRequest::RemoveDatabaseDump { .. } => {}
         HelperRequest::RegistryLogin { password, .. } => {
             assert_eq!(format!("{password:?}"), "RegistryPassword(..)");
         }

@@ -45,6 +45,9 @@ mod acme_consent_tests;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod acme_tests;
+mod api_tokens;
+#[cfg(test)]
+mod api_tokens_tests;
 mod app_connections;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -60,6 +63,10 @@ mod container_items;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod container_items_tests;
 mod database;
+mod databases;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod databases_tests;
 mod deploys;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -82,6 +89,10 @@ mod git_tests;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod git_token_tests;
+mod grants;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod grants_tests;
 mod host;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -92,6 +103,10 @@ mod panel_mode;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod panel_mode_tests;
+mod passkeys;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod passkeys_tests;
 mod pki;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -111,10 +126,17 @@ mod sessions;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod sessions_tests;
 mod sql;
+mod storage;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod storage_tests;
 mod uploads;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod uploads_tests;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod walk_tests;
 mod webhooks;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -127,6 +149,7 @@ pub use acme::{
     MAX_ATTEMPT_ERROR_LEN, MAX_ATTEMPT_FAILURES,
 };
 pub use acme_consent::{AcmeCa, AcmeConsent};
+pub use api_tokens::{ApiTokenRecord, MAX_API_TOKENS, NewApiToken, TokenAccess, TokenHolder};
 pub use app_connections::{
     AppConnection, AppNetwork, ConnectionTarget, NetworkedApp, NewTarget, ServerNetwork,
 };
@@ -135,6 +158,7 @@ pub use certificates::{
 };
 pub use container_items::ContainerItemsRecord;
 pub use database::{Database, MAX_AUDIT_PAGE};
+pub use databases::{DatabaseApp, ManagedDatabase, NewDatabase};
 pub use deploys::{
     AppCleanup, Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance,
     InstanceRole, KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, ReleaseRun,
@@ -147,12 +171,14 @@ pub use dns_providers::{
 pub use env::{EnvVar, MAX_ENV_BYTES_PER_APP, MAX_ENV_VARS_PER_APP, Rekeyed, env_bytes};
 pub use error::DbError;
 pub use git::{GitAuth, GitSource};
+pub use grants::{Grant, GrantRole, Need, Scope};
 pub use migrate::SCHEMA_VERSION;
 pub use model::{
     Actor, AuditEvent, MAX_AUDIT_TEXT_LEN, MAX_SETTING_KEY_LEN, MAX_SETTING_VALUE_LEN,
     NewAuditEvent, SettingKey,
 };
 pub use panel_mode::PanelRevert;
+pub use passkeys::{MAX_PASSKEYS, NewPasskey, PasskeyRecord};
 pub use pki::{StoredCa, Worker};
 pub use repository::MAX_DOMAINS;
 pub use retention::{AuditRetention, ParseAuditRetentionError};
@@ -160,6 +186,9 @@ pub use server_items::{MAX_SERVER_ITEMS, ServerItemRecord};
 pub use sessions::{
     Clock, Keep, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Session, SessionTime,
     TOUCH_EVERY_MS, UserAgent,
+};
+pub use storage::{
+    Backup, BackupSchedule, BackupState, BackupSubject, BackupTarget, Restore, RestoreState,
 };
 pub use webhooks::{WEBHOOK_DELIVERY_KEPT_MS, WebhookPush};
 pub use workload::{App, AppListing, Domain, Environment, NewApp, Project, Server, ServerRole};

@@ -150,6 +150,22 @@ macro_rules! define_name {
 }
 
 define_name! {
+    /// The name a user gives an API token, to tell their tokens apart.
+    TokenName,
+    max = 63,
+    reserved = [],
+    expecting = "a token name"
+}
+
+define_name! {
+    /// The name a user gives a passkey, to tell their passkeys apart.
+    PasskeyName,
+    max = 63,
+    reserved = [],
+    expecting = "a passkey name"
+}
+
+define_name! {
     /// The name of a project, which groups environments and apps.
     ProjectName,
     max = 63,
@@ -182,6 +198,29 @@ define_name! {
     max = 29,
     reserved = [],
     expecting = "an app name"
+}
+
+define_name! {
+    /// The name of a managed database (ADR 0062).
+    ///
+    /// At most 26 characters, because its identity on the server is
+    /// `db-<name>`, which is at most as long as an app name.
+    DatabaseName,
+    max = 26,
+    reserved = [],
+    expecting = "a database name"
+}
+
+impl DatabaseName {
+    /// What the database is called on its server: the helper builds its
+    /// Linux user and unit from this, as it does for an app.
+    ///
+    /// # Errors
+    ///
+    /// None for a name that parsed; the error is that of [`AppName`].
+    pub fn identity(&self) -> Result<AppName, ParseNameError> {
+        format!("db-{}", self.as_str()).parse()
+    }
 }
 
 define_name! {

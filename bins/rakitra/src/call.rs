@@ -18,7 +18,7 @@ use rakitra_api::{
     APPS_PATH, AppListing, AppListings, EnvironmentInfo, Environments, ErrorCode, ErrorDetail,
     PROJECT_ENVIRONMENTS_PATH, PROJECTS_PATH, ProjectInfo, Projects,
 };
-use rakitra_client::{Client, Error};
+use rakitra_client::{Client, Error, SessionToken};
 use rakitra_core::{AppName, EnvironmentName, ProjectName};
 
 use crate::config::{self, Config};
@@ -35,7 +35,16 @@ pub(crate) fn remote(context: &Context, options: &Options) -> Result<Target, Fai
         // No place for a config: only `local`, signed out, is known.
         None => Config::default(),
     };
-    target(&config, options.remote.as_deref())
+    let mut target = target(&config, options.remote.as_deref())?;
+    // A token that does not parse is refused, not skipped: the stored
+    // session may do far more than the script was meant to.
+    if let Some(text) = &context.api_token {
+        let token = SessionToken::api(text.clone()).map_err(|_| {
+            usage("RAKITRA_TOKEN: not an API token (rkt1_ and 64 hex digits)".to_owned())
+        })?;
+        target.remote.token = Some(token);
+    }
+    Ok(target)
 }
 
 /// Runs `send` against `target` with its session. After `reauth_required`,

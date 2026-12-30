@@ -825,3 +825,25 @@ fn a_token_that_cannot_be_forgotten_is_only_a_warning() {
     assert_eq!(script.kept().as_deref(), Some(OLD));
     script.seen();
 }
+
+#[test]
+fn user_create_sends_the_role_that_was_asked_for() {
+    for role in ["owner", "member"] {
+        let script = Script::new(&[("201 Created", &user(BUDI, "budi", role))]);
+
+        let outcome = rakitra(
+            &["--no-input", "user", "create", "budi", "--role", role],
+            &script.context,
+            Some("correct horse battery\n"),
+            None,
+        );
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        let seen = script.seen();
+        assert!(
+            seen[0].body.contains(&format!(r#""role":"{role}""#)),
+            "{}",
+            seen[0].body
+        );
+    }
+}

@@ -363,7 +363,7 @@ pub(crate) async fn check_in_use(
 type KindCounts = (&'static str, Vec<(KeyId, u64)>);
 
 /// How many secrets of each kind each key seals.
-async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 7]> {
+async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 9]> {
     let env = database
         .env_key_counts()
         .await
@@ -392,6 +392,14 @@ async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 7]> {
         .server_item_key_counts()
         .await
         .context("counting secrets and configs per key")?;
+    let passwords = database
+        .database_key_counts()
+        .await
+        .context("counting database passwords per key")?;
+    let storage = database
+        .backup_target_key_counts()
+        .await
+        .context("counting the backup storage secret per key")?;
     Ok([
         (ENV_VARS, env),
         (TOTP_SECRETS, totp),
@@ -400,6 +408,8 @@ async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 7]> {
         (CERTIFICATE_KEYS, certificates),
         (DNS_PROVIDERS, dns),
         (SERVER_ITEMS, items),
+        (DATABASE_PASSWORDS, passwords),
+        (BACKUP_STORAGE, storage),
     ])
 }
 
@@ -437,6 +447,14 @@ async fn wrong_keys(
         .server_item_keys_that_fail(keyring)
         .await
         .context("opening up to three secrets or configs per key")?;
+    let passwords = database
+        .database_keys_that_fail(keyring)
+        .await
+        .context("opening up to three database passwords per key")?;
+    let storage = database
+        .backup_target_keys_that_fail(keyring)
+        .await
+        .context("opening the backup storage secret")?;
     let kinds = [
         (ENV_VARS, env),
         (TOTP_SECRETS, totp),
@@ -445,6 +463,8 @@ async fn wrong_keys(
         (CERTIFICATE_KEYS, certificates),
         (DNS_PROVIDERS, dns),
         (SERVER_ITEMS, items),
+        (DATABASE_PASSWORDS, passwords),
+        (BACKUP_STORAGE, storage),
     ];
     Ok(kinds
         .into_iter()
@@ -532,6 +552,18 @@ async fn check_missing(
                     count,
                     "DNS provider credentials are sealed with a key that is not loaded; wildcard and DNS-01 orders through them fail until the providers are added again"
                 );
+            } else if *what == DATABASE_PASSWORDS {
+                warn!(
+                    key = %id,
+                    count,
+                    "database passwords are sealed with a key that is not loaded; no app can be attached to these databases until they are made again"
+                );
+            } else if *what == BACKUP_STORAGE {
+                warn!(
+                    key = %id,
+                    count,
+                    "the secret of the backup storage is sealed with a key that is not loaded; no backup can be made or read until the storage is set again"
+                );
             } else {
                 warn!(
                     key = %id,
@@ -583,6 +615,12 @@ pub(crate) const DNS_PROVIDERS: &str = "DNS provider credentials";
 
 /// Rakitra's own secrets and configs, in messages.
 pub(crate) const SERVER_ITEMS: &str = "secrets and configs";
+
+/// The passwords of managed databases, in messages.
+pub(crate) const DATABASE_PASSWORDS: &str = "database passwords";
+
+/// The secret of the storage backups go to, in messages.
+pub(crate) const BACKUP_STORAGE: &str = "backup storage secrets";
 
 /// Logs how a rotation of `what` ended: nothing when there was nothing to
 /// do.
@@ -1377,6 +1415,56 @@ pub(crate) mod tests {
         let text = log.text();
         assert!(
             text.contains("DNS provider credentials are sealed with a key that is not loaded; wildcard and DNS-01 orders through them fail until the providers are added again key=2 count=1"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn database_and_storage_secrets_on_a_key_that_is_not_loaded_are_warned_about() {
+        let parent = private();
+        let dir = parent.path().join("keys");
+        let (database, app) = database_with_app(parent.path()).await;
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let found = database.app(app).await.unwrap().unwrap();
+        database
+            .create_database(
+                &actor,
+                &keyring(&[2]),
+                &rakitra_db::NewDatabase {
+                    environment_id: found.environment_id,
+                    server_id: found.server_id,
+                    name: "main".parse().unwrap(),
+                    engine: rakitra_core::DatabaseEngine::Postgres,
+                    runtime: rakitra_core::DatabaseRuntime::Container,
+                    memory: "256M".parse().unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        let target = rakitra_db::BackupTarget {
+            endpoint: "https://s3.example.com".parse().unwrap(),
+            region: "auto".parse().unwrap(),
+            bucket: "backups".parse().unwrap(),
+            prefix: "".parse().unwrap(),
+            access_key: "AKIAEXAMPLE".parse().unwrap(),
+        };
+        database
+            .set_backup_target(&actor, &keyring(&[2]), &target, &SecretString::from("s"))
+            .await
+            .unwrap();
+        let log = rakitra_testkit::log::capture();
+
+        let warned = check_in_use(&database, &keyring(&[3]), &dir).await;
+        database.close().await.unwrap();
+
+        assert!(warned.unwrap());
+        let text = log.text();
+        assert!(
+            text.contains("database passwords are sealed with a key that is not loaded"),
+            "{text}"
+        );
+        assert!(
+            text.contains("the secret of the backup storage is sealed with a key"),
             "{text}"
         );
     }

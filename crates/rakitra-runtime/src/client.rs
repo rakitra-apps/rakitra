@@ -6,6 +6,7 @@ use rakitra_core::{ImageDigest, RequestId};
 use rakitra_ipc::helper::{HELPER_FRAME_TIMEOUT, HelperRequest, HelperResponse, helper_limits};
 use rakitra_ipc::{Envelope, IpcError, receive, require_peer_uid, send};
 use tokio::net::UnixStream;
+use tokio::sync::Semaphore;
 
 use crate::RuntimeError;
 
@@ -14,6 +15,24 @@ pub const DEFAULT_HELPER_SOCKET: &str = "/run/rakitra/helper/helper.sock";
 
 /// The uid of root, which `rakitra-helper` runs as.
 const ROOT_UID: u32 = 0;
+
+/// The helper runs one ID range allocation and one build, fetch or image pull
+/// at a time, and refuses a second one, so the callers of this process take
+/// turns. One queue for all of them: a pull and an image build allocate too.
+static TURNS: Semaphore = Semaphore::const_new(1);
+
+/// Whether `request` waits for its turn. A removal does not: it is refused
+/// at once, and whoever asked for it decides.
+const fn takes_a_turn(request: &HelperRequest) -> bool {
+    matches!(
+        request,
+        HelperRequest::AllocateSubIds { .. }
+            | HelperRequest::PullImage { .. }
+            | HelperRequest::BuildImage { .. }
+            | HelperRequest::RunBuild { .. }
+            | HelperRequest::FetchGit { .. }
+    )
+}
 
 /// Asks `rakitra-helper` to do things, one request per connection
 /// (ADR 0002).
@@ -54,7 +73,8 @@ impl HelperClient {
         }
     }
 
-    /// Sends `request` and waits for the answer, for as long as that kind
+    /// Sends `request` and waits for the answer, after its turn where the
+    /// helper does one of a kind at a time, for as long as that kind
     /// of request may take: `HELPER_ANSWER_TIMEOUT`, or for a build
     /// `BUILD_ANSWER_TIMEOUT`.
     ///
@@ -65,6 +85,12 @@ impl HelperClient {
     /// [`RuntimeError::UnexpectedAnswer`] when the answer carries another
     /// request's id.
     pub async fn ask(&self, request: HelperRequest) -> Result<HelperResponse, RuntimeError> {
+        let _turn = if takes_a_turn(&request) {
+            // The queue is never closed.
+            TURNS.acquire().await.ok()
+        } else {
+            None
+        };
         let id = RequestId::generate();
         let answer = self
             .exchange(id, request)
@@ -93,7 +119,11 @@ impl HelperClient {
     }
 
     /// Sends a request for an image and gives its digest.
-    pub(crate) async fn image(&self, request: HelperRequest) -> Result<ImageDigest, RuntimeError> {
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::Refused`] when the helper refuses, and the errors of asking it.
+    pub async fn image(&self, request: HelperRequest) -> Result<ImageDigest, RuntimeError> {
         match self.ask(request).await? {
             HelperResponse::Image { digest } => Ok(digest),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
@@ -120,7 +150,11 @@ impl HelperClient {
 
     /// Sends a request that changes the system and turns the answer into a
     /// result.
-    pub(crate) async fn carry_out(&self, request: HelperRequest) -> Result<(), RuntimeError> {
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::Refused`] when the helper refuses, and the errors of asking it.
+    pub async fn carry_out(&self, request: HelperRequest) -> Result<(), RuntimeError> {
         match self.ask(request).await? {
             HelperResponse::Done => Ok(()),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
@@ -239,6 +273,34 @@ pub(crate) mod tests {
         );
         assert_eq!(helper.asked(), []);
         helper.task.abort();
+    }
+
+    #[test]
+    fn a_removal_does_not_wait_for_a_turn() {
+        let app: rakitra_core::AppName = "db-shop".parse().unwrap();
+
+        assert!(!takes_a_turn(&HelperRequest::RemoveAppData {
+            app: app.clone()
+        }));
+        assert!(!takes_a_turn(&HelperRequest::Ping));
+        assert!(takes_a_turn(&HelperRequest::AllocateSubIds { app }));
+    }
+
+    #[tokio::test]
+    async fn a_second_allocation_waits_for_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = HelperClient::expecting_uid(dir.path().join("none.sock"), own_uid());
+        let app = "db-shop".parse().unwrap();
+        let first = TURNS.acquire().await.unwrap();
+        let mut second = std::pin::pin!(client.carry_out(HelperRequest::AllocateSubIds { app }));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+
+        // With no socket there, only the queue can keep it waiting.
+        assert!(Future::poll(second.as_mut(), &mut context).is_pending());
+        drop(first);
+
+        let error = second.await.unwrap_err();
+        assert!(matches!(error, RuntimeError::Helper(_)), "{error:?}");
     }
 
     #[tokio::test]

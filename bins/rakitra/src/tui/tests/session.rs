@@ -651,3 +651,230 @@ fn a_list_of_a_server_is_read_no_further_than_the_most_it_lists() {
     // Neither list was asked for a second page.
     assert_eq!(played.sent.len(), 6);
 }
+
+/// An app whose project has an id, for the members page.
+const OWNED_APPS: &str = r#"{"apps":[{"id":"0190b0e0-0000-7000-8000-000000000001","name":"web","project_id":"0190b0e0-0000-7000-8000-000000000006","project_name":"shop","environment_id":"0190b0e0-0000-7000-8000-000000000007","environment_name":"production","runtime":"native"}]}"#;
+
+#[test]
+fn databases_and_their_backups_are_shown_and_changed() {
+    const DATABASE: &str = "0190b0e0-0000-7000-8000-000000000008";
+    let databases = format!(
+        r#"{{"databases":[{}]}}"#,
+        [("main", true, false), ("new", false, true), ("bad", false, false)]
+            .map(|(name, ready, busy)| format!(
+                r#"{{"id":"{DATABASE}","environment_id":"e","name":"{name}","engine":"postgres","runtime":"container","port":5433,"memory_bytes":1,"ready":{ready},"busy":{busy},"created_at_unix_ms":0,"apps":[]}}"#
+            ))
+            .join(",")
+    );
+    let backup = |id: u8, state: &str, extra: &str| {
+        format!(
+            r#"{{"id":"0190b0e0-0000-7000-8000-00000000001{id}","name":"main","state":"{state}","created_at_unix_ms":0{extra}}}"#
+        )
+    };
+    let stored = backup(1, "stored", r#","size_bytes":2048"#);
+    let of_one = format!(
+        r#"{{"schedule":{{"interval_hours":24,"keep":7}},"backups":[{stored},{},{}],"restore":{{"backup_id":"b","state":"done","started_at_unix_ms":0}}}}"#,
+        backup(2, "running", ""),
+        backup(3, "failed", r#","error":"disk full""#),
+    );
+    let all = format!(r#"{{"backups":[{stored}]}}"#);
+
+    let mut steps: Vec<Step> = keys("b").collect();
+    steps.push(Step::Key(KeyCode::Enter));
+    // Restore the stored backup, then take one now.
+    steps.push(Step::Key(KeyCode::Enter));
+    steps.extend(keys("yb"));
+    steps.push(Step::Key(KeyCode::Esc));
+    // Every backup, and one of Rakitra's own now.
+    steps.extend(keys("ob"));
+    steps.push(Step::Key(KeyCode::Esc));
+    steps.extend(keys("xy"));
+    let played = play(
+        &[
+            ok(APPS),
+            ok(&databases),
+            ok(&of_one),
+            DONE,
+            ok(&of_one),
+            DONE,
+            ok(&of_one),
+            ok(&databases),
+            ok(&all),
+            ok("{}"),
+            DONE,
+            ok(&all),
+            ok("{}"),
+            ok(&databases),
+            DONE,
+            ok(&databases),
+        ],
+        steps,
+    );
+
+    assert_eq!(played.failed, None);
+    played.shows(&[
+        "ready",
+        "working",
+        "failed",
+        "Every 24 hours, keeping 7.",
+        "Last restore",
+        "disk full",
+        "Replace everything in main",
+        "Restoring main.",
+        "Backing up main.",
+        "No schedule.",
+        "Backing up Rakitra's database.",
+        "Delete the database main",
+        "Deleting main.",
+    ]);
+    let base = format!("/v1/databases/{DATABASE}");
+    assert_eq!(played.sent[3].0, format!("post {base}/restore"));
+    assert_eq!(played.sent[5].0, format!("post {base}/backups"));
+    assert_eq!(played.sent[10].0, "post /v1/backups");
+    assert_eq!(played.sent[14].0, format!("delete {base}"));
+}
+
+#[test]
+fn users_are_listed_and_changed() {
+    const USER: &str = "0190b0e0-0000-7000-8000-000000000009";
+    let users = format!(r#"{{"users":[{{"id":"{USER}","username":"budi","role":"member"}}]}}"#);
+    let mut steps: Vec<Step> = keys("uxyoyfy").collect();
+    steps.extend(keys("e"));
+    steps.push(Step::Paste("correct horse battery"));
+    steps.push(Step::Key(KeyCode::Enter));
+    steps.extend(keys("a"));
+    steps.push(Step::Paste("cici"));
+    steps.push(Step::Key(KeyCode::Enter));
+    steps.push(Step::Paste("correct horse battery"));
+    steps.push(Step::Key(KeyCode::Enter));
+    steps.push(Step::Key(KeyCode::Enter));
+    let mut replies = vec![ok(APPS), ok(&users)];
+    for _ in 0..5 {
+        replies.extend([DONE, ok(&users)]);
+    }
+
+    let played = play(&replies, steps);
+
+    assert_eq!(played.failed, None);
+    played.shows(&[
+        "budi",
+        "Remove the user budi?",
+        "Sign budi out everywhere?",
+        "Remove the second factor of budi?",
+        "Set the password of budi.",
+        "Added cici.",
+    ]);
+    assert!(!played.drawn.contains("correct horse"));
+    let base = format!("/v1/users/{USER}");
+    assert_eq!(played.sent[2].0, format!("delete {base}"));
+    assert_eq!(played.sent[4].0, format!("delete {base}/sessions"));
+    assert_eq!(played.sent[10].0, "post /v1/users");
+}
+
+#[test]
+fn members_of_a_project_are_listed_given_and_taken() {
+    const PROJECT: &str = "0190b0e0-0000-7000-8000-000000000006";
+    const ENVIRONMENT: &str = "0190b0e0-0000-7000-8000-000000000007";
+    let environments = format!(
+        r#"{{"environments":[{{"id":"{ENVIRONMENT}","project_id":"{PROJECT}","name":"production","created_at_unix_ms":0}}]}}"#
+    );
+    let grants = format!(
+        r#"{{"grants":[{{"username":"budi","role":"admin","project_id":"{PROJECT}","environment_id":"{ENVIRONMENT}"}},{{"username":"cici","role":"viewer","project_id":"{PROJECT}","environment_id":null}},{{"username":"dodi","role":"developer","project_id":"{PROJECT}","environment_id":"gone"}}]}}"#
+    );
+    let mut steps: Vec<Step> = keys("mxya").collect();
+    steps.push(Step::Paste("eka"));
+    steps.push(Step::Key(KeyCode::Enter));
+    steps.push(Step::Paste("viewer"));
+    steps.push(Step::Key(KeyCode::Enter));
+    steps.push(Step::Key(KeyCode::Enter));
+    let played = play(
+        &[
+            ok(OWNED_APPS),
+            ok(&environments),
+            ok(&grants),
+            DONE,
+            ok(&environments),
+            ok(&grants),
+            DONE,
+            ok(&environments),
+            ok(&grants),
+        ],
+        steps,
+    );
+
+    assert_eq!(played.failed, None);
+    played.shows(&[
+        "production",
+        "developer",
+        "gone",
+        "Take the role of budi back?",
+        "eka is now viewer.",
+    ]);
+    assert_eq!(
+        played.sent[3].0,
+        format!("delete /v1/environments/{ENVIRONMENT}/grants/budi")
+    );
+    assert_eq!(
+        played.sent[6].0,
+        format!("put /v1/projects/{PROJECT}/grants")
+    );
+}
+
+#[test]
+fn own_tokens_and_passkeys_are_listed_and_changed() {
+    const PROJECT: &str = "0190b0e0-0000-7000-8000-000000000006";
+    const ITEM: &str = "0190b0e0-0000-7000-8000-00000000000a";
+    let projects =
+        format!(r#"{{"projects":[{{"id":"{PROJECT}","name":"shop","created_at_unix_ms":0}}]}}"#);
+    let info = format!(
+        r#"{{"id":"{ITEM}","name":"ci","project_id":"{PROJECT}","access":"read","created_at_unix_ms":0,"expires_at_unix_ms":0,"last_used_at_unix_ms":null}}"#
+    );
+    let tokens = format!(r#"{{"tokens":[{info}]}}"#);
+    let made = format!(r#"{{"token":"rkt1_once","info":{info}}}"#);
+    let passkeys = format!(
+        r#"{{"passkeys":[{{"id":"{ITEM}","name":"laptop","relying_party":"panel.example.com","created_at_unix_ms":0,"last_used_at_unix_ms":0}}]}}"#
+    );
+    let mut steps: Vec<Step> = keys("axya").collect();
+    steps.push(Step::Paste("ci"));
+    steps.push(Step::Key(KeyCode::Enter));
+    steps.push(Step::Paste("shop"));
+    steps.extend([KeyCode::Enter; 3].map(Step::Key));
+    steps.extend(keys("z"));
+    // The passkeys tab.
+    steps.extend(keys("2xy"));
+    let played = play(
+        &[
+            ok(APPS),
+            ok(&projects),
+            ok(&tokens),
+            DONE,
+            ok(&projects),
+            ok(&tokens),
+            ok(&made),
+            ok(&passkeys),
+            DONE,
+            ok(&passkeys),
+        ],
+        steps,
+    );
+
+    assert_eq!(played.failed, None);
+    played.shows(&[
+        "shop",
+        "never",
+        "Delete the token ci?",
+        "rkt1_once",
+        "laptop",
+        "A passkey is added in the web panel.",
+        "Remove the passkey laptop?",
+    ]);
+    assert_eq!(
+        played.sent[3].0,
+        format!("delete /v1/account/tokens/{ITEM}")
+    );
+    assert_eq!(played.sent[6].0, "post /v1/account/tokens");
+    assert_eq!(
+        played.sent[8].0,
+        format!("delete /v1/account/passkeys/{ITEM}")
+    );
+}

@@ -35,14 +35,14 @@ SQLite is accessed through `rakitra-db`, which uses `rusqlite` with a bundled SQ
 
 | Group | Tables |
 |---|---|
-| Identity | `users`, `credentials` (password, passkey, totp), `sessions`, `api_tokens`, `devices`, `vpn_peers` |
+| Identity | `users`, `credentials` (password, totp, recovery), `passkeys`, `sessions`, `api_tokens`, `devices`, `vpn_peers` |
 | Workload | `projects`, `environments`, `apps`, `deployments`, `releases`, `databases` |
 | Network | `domains`, `certificates` (encrypted private key), `dns_providers` |
 | Configuration | `env_vars` (encrypted), `git_sources`, `git_tokens` (encrypted), `git_webhooks` (encrypted), `webhook_deliveries`, `settings` (not for secrets: stored as plain text) |
 | Infrastructure | `servers`, `backups` |
 | Trail | `audit_log` (append-only) |
 
-Tables such as `api_tokens`, `devices`, `vpn_peers`, `databases` and `backups` belong to later phases and do not exist yet.
+Tables such as `devices`, `vpn_peers` and `backups` belong to later phases and do not exist yet.
 
 IDs are UUIDv7 (time ordered) wrapped in Rust newtypes (`AppId`, `UserId`, …) so they cannot be mixed up. The ID types are in `rakitra-core`. There is only one text form: 36 lowercase hexadecimal characters with hyphens (`0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f`). Uppercase, braces, the `urn:uuid:` prefix, missing hyphens, versions other than 7 and variants other than RFC 9562 are rejected when parsing, so an ID never has two spellings.
 
@@ -122,11 +122,14 @@ Env var values are sealed by `rakitra-crypto` ([ADR 0008](adr/0008-secret-encryp
 | Table | Columns | Rules |
 |---|---|---|
 | `users` | `id`, `username` | UUIDv7. Username follows the name rules, 1 to 32 characters, unique. |
-| `users` | `role` | Only `owner` in the MVP. Other roles arrive in Phase 3. |
+| `users` | `role` | `owner` or `member`. What a member may do is in `grants` (migration 0032, [ADR 0058](adr/0058-rbac.md)). |
+| `grants` | `user_id`, `project_id`, `environment_id`, `role`, `created_at` | `role` is `viewer`, `developer` or `admin`; `environment_id` is NULL for the whole project. One grant per user and scope. Rows go with their user, project or environment. |
+| `api_tokens` | `id`, `user_id`, `project_id`, `name`, `access`, `token_hash`, `created_at`, `expires_at`, `last_used_at` | Migration 0033 ([ADR 0059](adr/0059-api-tokens.md)). `access` is `read` or `write`; `token_hash` is a labelled SHA-256, 32 bytes, unique. `name` is unique per user, at most 32 tokens each. `last_used_at` is kept to the minute. Rows go with their user or project. |
 | `credentials` | `user_id`, `kind`, `slot` | Primary key. `kind` is `password`, `totp` or `recovery`. Slot 0 for password and TOTP, 0 to 9 for recovery codes. |
 | `credentials` | `value` | Password: version 1 hash, exactly 49 bytes. TOTP: sealed secret format version 1, exactly 65 bytes. Recovery: SHA-256, 32 bytes. |
 | `credentials` | `key_id` | TOTP only, equal to the key id in the sealed header, as for `env_vars`. |
 | `credentials` | `last_step` | Last accepted TOTP step. Empty before the first code. |
+| `passkeys` | `user_id`, `name`, `relying_party`, `credential_id`, `data` | Migration 0034, [ADR 0060](adr/0060-passkeys.md). Public key and signature counter only, no secret. The name is unique per user, the credential id across all users. Deleted with its user. |
 | `credentials` | `serial` | TOTP only: a random number regenerated whenever the secret is set, unchanged when rotation re-seals. |
 
 - The shape of each credential kind is enforced by `CHECK`. A row never moves to another user, kind or slot (trigger), because the TOTP secret is bound to the user through AAD.
@@ -248,6 +251,12 @@ The design is in [ADR 0011](adr/0011-deployments-and-releases.md).
 - `server_container_items` (`server_id`, `engine`, `container`, `container_id`, `pod`, `kind`, `name`, `restarts`, `stopped`) records which container reads which secrets and configs, with names only. The files are in memory, so this is what puts them back after a reboot. Removing the server removes the rows.
 - Operations: `record_container_items` (replaces the rows of one container), `container_items`, `forget_container_items` and `set_container_stopped`. They are bookkeeping and not audited. `remove_server_item` answers `InUse` while a row names the item.
 
+### Managed databases (migration 0035)
+
+- `databases` holds each database of an environment: name (unique in the installation), engine, runtime, loopback port (31000 to 31999 for a container, none for a native one), image digest, memory limit, whether it has started, and its sealed password ([ADR 0062](adr/0062-managed-databases.md)).
+- `database_apps` holds which app reads which database through which env var. A database with rows here cannot be deleted; deleting an app removes its rows.
+- Attaching writes the connection, the env var and the row in one transaction.
+
 ### Certificates (migration 0014)
 
 - `certificates` (`domain_id`, `certificate_id`, `chain`, `sealed`, `key_id`, `not_before`, `not_after`, `created_at`) holds each domain's TLS certificate ([ADR 0018](adr/0018-proxy-tls.md)). One domain has at most one certificate. A replacement takes the same row with a new `certificate_id`. It is filled by the ACME client (5.4).
@@ -293,6 +302,24 @@ The design is in [ADR 0020](adr/0020-static-sites.md).
 
 ## Backup
 
-- Internal backup: scheduled `VACUUM INTO` with optional encrypted upload to S3-compatible storage (scheduling and upload are planned). `Database::backup` accepts only absolute UTF-8 paths, creates the new destination file with mode `0600` (an existing file is never overwritten) and removes it if copying fails. Other writes wait while it copies.
+Managed databases are backed up to S3 compatible storage ([ADR 0063](adr/0063-backups.md)). Migration 0036 holds `backup_target` (the one storage, its secret sealed), `backup_schedules` (by database id, or `rakitra`) and `backups`. A backup's row outlives its database. The 20 newest records of failed backups are kept per database.
+
+- `Database::backup` accepts only absolute UTF-8 paths, creates the new destination file with mode `0600` (an existing file is never overwritten) and removes it if copying fails. Other writes wait while it copies.
+- A managed database is restored with `rakitra backup restore` ([ADR 0063](adr/0063-backups.md)). PostgreSQL keeps its old content when the restore fails; MariaDB, MongoDB and Valkey may be left partly restored, so run it again.
+- Rakitra's own database is backed up on request or on a schedule (`rakitra backup run --rakitra`), as a `VACUUM INTO` copy, encrypted, under `_rakitra/` in the storage.
 - Restore is tested in CI: back up, delete, restore, identical contents.
 - `audit_log` cannot be changed through the API; deletion happens only through the retention policy, which is recorded in the log itself.
+
+### Restoring Rakitra's own database
+
+It is restored by hand, with `rakitrad` stopped. You need the backup file and a copy of the master key that sealed it.
+
+1. Download the object `<prefix>/_rakitra/<id>.rkbk` with the storage's own tool.
+2. As root, put the key copy in a directory of its own as `master-1.key` (the number is the key's id), directory mode `0700`, file mode `0400`.
+3. Open the backup: `rakitrad open-backup --key-dir /root/rakitra-keys <id>.rkbk rakitra.db`. The output file must not exist yet.
+4. `systemctl stop rakitrad`, then move `rakitra.db`, `rakitra.db-wal` and `rakitra.db-shm` out of `/var/lib/rakitra`.
+5. `install -o rakitrad -g rakitrad -m 0600 rakitra.db /var/lib/rakitra/rakitra.db`, then `systemctl start rakitrad`.
+6. Delete the unencrypted copy and the key directory.
+
+Apps, domains and settings come back as they were when the backup was made. The data of managed databases is not in this file; restore it from their own backups.
+

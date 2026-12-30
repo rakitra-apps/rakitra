@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 use crate::network::Network;
 use rakitra_core::{
     AppName, AppPort, Capability, CommandArg, ContainerEngine, ContainerPort, CpuQuota,
-    DeploymentId, EnvVarName, GitBranch, GitUrl, ImageDigest, ImageRef, LogCursor, LogLines,
-    ManagementLevel, MemorySize, PinnedImage, ReleaseId, ReleasePath, RequestId, ServiceName,
-    Services,
+    DatabaseEngine, DatabaseName, DatabasePort, DatabaseRuntime, DeploymentId, EnvVarName,
+    GitBranch, GitUrl, ImageDigest, ImageRef, LogCursor, LogLines, ManagementLevel, MemorySize,
+    PinnedImage, ReleaseId, ReleasePath, RequestId, ServiceName, Services,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +56,32 @@ pub const BUILD_ANSWER_TIMEOUT: Duration = Duration::from_secs(
 /// the fetch's own limit, plus the time of an ordinary request.
 pub const FETCH_ANSWER_TIMEOUT: Duration =
     Duration::from_secs(FETCH_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
+
+/// Where the helper writes the dumps of databases for `rakitrad` to read
+/// (ADR 0063). Root's, with `rakitrad`'s group.
+pub const DATABASE_DUMPS_DIR: &str = "/srv/rakitra/dumps";
+
+/// The file, in `backup-spool` of the data directory of `rakitrad`, that
+/// [`HelperRequest::RestoreDatabase`] reads for `name`.
+#[must_use]
+pub fn database_restore_file(name: &DatabaseName) -> String {
+    format!("{name}.restore")
+}
+
+/// The file in [`DATABASE_DUMPS_DIR`] the dump of `name` is written to.
+#[must_use]
+pub fn database_dump_file(name: &DatabaseName) -> String {
+    format!("{name}.dump")
+}
+
+/// How long one dump of a database may take.
+pub const DUMP_TIME_LIMIT: Duration = Duration::from_mins(30);
+
+/// How long `rakitrad` waits for the answer to
+/// [`HelperRequest::DumpDatabase`]: the dump's own limit, plus the time of an
+/// ordinary request.
+pub const DUMP_ANSWER_TIMEOUT: Duration =
+    Duration::from_secs(DUMP_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
 
 /// The limits of the helper link.
 ///
@@ -129,6 +155,19 @@ pub fn site_answer_limits() -> Limits {
 #[must_use]
 pub fn fetch_answer_limits() -> Limits {
     match Limits::new(HELPER_MAX_FRAME_LEN, FETCH_ANSWER_TIMEOUT) {
+        Ok(limits) => limits,
+        Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
+    }
+}
+
+/// [`helper_answer_limits`], with [`DUMP_ANSWER_TIMEOUT`].
+///
+/// # Panics
+///
+/// Never: the constants above are valid limits, which a test checks.
+#[must_use]
+pub fn dump_answer_limits() -> Limits {
+    match Limits::new(HELPER_MAX_FRAME_LEN, DUMP_ANSWER_TIMEOUT) {
         Ok(limits) => limits,
         Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
     }
@@ -699,6 +738,66 @@ pub enum HelperRequest {
         /// Which.
         session: RequestId,
     },
+    /// Writes the unit of a container database and reloads systemd
+    /// (ADR 0062). Its user, image and env file, which holds the password,
+    /// come first, through the requests an app uses, under the database's
+    /// identity `db-<name>`.
+    WriteDatabaseUnit {
+        /// What the database runs.
+        spec: DatabaseUnitSpec,
+    },
+    /// Starts, stops or restarts a container database.
+    DatabaseService {
+        /// The database.
+        name: DatabaseName,
+        /// What to do.
+        action: ServiceAction,
+    },
+    /// Stops a container database and removes its unit. Its data stays until
+    /// [`Self::RemoveAppData`].
+    RemoveDatabaseUnit {
+        /// The database.
+        name: DatabaseName,
+    },
+    /// Creates a role and a database in the distribution's `PostgreSQL`,
+    /// with the password in the installed env file of `db-<name>`.
+    CreateNativeDatabase {
+        /// The database.
+        name: DatabaseName,
+    },
+    /// Drops the database and the role of [`Self::CreateNativeDatabase`],
+    /// if they exist.
+    DropNativeDatabase {
+        /// The database.
+        name: DatabaseName,
+    },
+    /// Writes the dump of a database to
+    /// [`database_dump_file`] in [`DATABASE_DUMPS_DIR`], with the engine's
+    /// own tool (ADR 0063). A container database must be running.
+    DumpDatabase {
+        /// The database.
+        name: DatabaseName,
+        /// What it runs.
+        engine: DatabaseEngine,
+        /// Where it runs.
+        runtime: DatabaseRuntime,
+    },
+    /// Replaces what a database holds with the dump `rakitrad` staged as
+    /// [`database_restore_file`] (ADR 0063), with the engine's own tool. A
+    /// container database must be running.
+    RestoreDatabase {
+        /// The database.
+        name: DatabaseName,
+        /// What it runs.
+        engine: DatabaseEngine,
+        /// Where it runs.
+        runtime: DatabaseRuntime,
+    },
+    /// Removes the dump of [`Self::DumpDatabase`], if it is there.
+    RemoveDatabaseDump {
+        /// The database.
+        name: DatabaseName,
+    },
 }
 
 impl HelperRequest {
@@ -710,6 +809,7 @@ impl HelperRequest {
                 build_answer_limits()
             }
             Self::FetchGit { .. } => fetch_answer_limits(),
+            Self::DumpDatabase { .. } | Self::RestoreDatabase { .. } => dump_answer_limits(),
             Self::PublishSite { .. } => site_answer_limits(),
             Self::PullImage { .. }
             | Self::RemoveImages { .. }
@@ -765,6 +865,12 @@ impl HelperRequest {
             | Self::RemoveSite { .. }
             | Self::WriteContainerUnit { .. }
             | Self::PruneSites { .. }
+            | Self::WriteDatabaseUnit { .. }
+            | Self::DatabaseService { .. }
+            | Self::RemoveDatabaseUnit { .. }
+            | Self::CreateNativeDatabase { .. }
+            | Self::DropNativeDatabase { .. }
+            | Self::RemoveDatabaseDump { .. }
             | Self::ApplyConnections { .. } => helper_answer_limits(),
         }
     }
@@ -927,6 +1033,23 @@ pub struct ContainerUnitSpec {
     pub capabilities: BTreeSet<Capability>,
 }
 
+/// What a container database runs. Its image repository, data directory,
+/// variables, capabilities, command and network are fixed by the helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseUnitSpec {
+    /// The database.
+    pub name: DatabaseName,
+    /// The server it runs.
+    pub engine: DatabaseEngine,
+    /// The port on the host's loopback.
+    pub port: DatabasePort,
+    /// The image, by digest, of the engine's repository.
+    pub image: PinnedImage,
+    /// The memory limit.
+    pub memory: MemorySize,
+}
+
 /// The most variables a container app may have.
 pub const MAX_CONTAINER_ENV: usize = 512;
 
@@ -1016,6 +1139,25 @@ pub struct JobSpec {
 /// Where the runtime state of each container app lives, one directory per
 /// app.
 pub const CONTAINER_RUN_ROOT: &str = "/run/rakitra-containers";
+
+/// The same for an app whose name leaves no room under
+/// [`CONTAINER_RUN_ROOT`].
+pub const SHORT_CONTAINER_RUN_ROOT: &str = "/run/rkc";
+
+/// The longest `--runroot` Podman accepts.
+const MAX_RUNROOT_LEN: usize = 50;
+
+/// The directory that holds the runtime directory of the container app `app`,
+/// whose `runroot` is in that one.
+#[must_use]
+pub fn container_run_root(app: &AppName) -> &'static str {
+    let runroot = [CONTAINER_RUN_ROOT, app.as_str(), "runroot"].join("/");
+    if runroot.len() <= MAX_RUNROOT_LEN {
+        CONTAINER_RUN_ROOT
+    } else {
+        SHORT_CONTAINER_RUN_ROOT
+    }
+}
 
 /// The named pipe in an app's runtime directory that the container logs of
 /// one instance are written to, on a host without systemd.

@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::ErrorKind;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rakitra_core::{
@@ -28,7 +28,8 @@ use rakitra_core::{
     Services,
 };
 use rakitra_ipc::helper::{
-    ContainerRun, ContainerUnitSpec, HelperFailure, PULL_TIME_LIMIT, log_pipe_name, unit_name,
+    CONTAINER_RUN_ROOT, ContainerRun, ContainerUnitSpec, HelperFailure, PULL_TIME_LIMIT,
+    SHORT_CONTAINER_RUN_ROOT, container_run_root, log_pipe_name, unit_name,
 };
 
 use crate::app_dirs::{self, Ids};
@@ -45,7 +46,7 @@ use crate::{container_openrc, docker, subids, users};
 pub(crate) const RUN_DIR: &str = "rakitra-containers";
 
 /// The directory under the app's data directory that Podman stores in.
-const STORAGE_DIR: &str = "containers";
+pub(crate) const STORAGE_DIR: &str = "containers";
 
 /// The most processes and threads a pull may have.
 const TASKS_MAX: u32 = 256;
@@ -97,6 +98,21 @@ pub(crate) fn keeper_unit_name(app: &AppName) -> String {
     format!("rakitra-ctr-{app}.service")
 }
 
+/// The runtime directory of `app`, under `root` or, for a long name, beside
+/// it.
+fn run_dir(root: &Path, app: &AppName) -> PathBuf {
+    if container_run_root(app) == CONTAINER_RUN_ROOT {
+        root.join(app.as_str())
+    } else {
+        root.with_file_name(short_run_name()).join(app.as_str())
+    }
+}
+
+/// [`SHORT_CONTAINER_RUN_ROOT`] as `RuntimeDirectory=` takes it.
+fn short_run_name() -> &'static str {
+    SHORT_CONTAINER_RUN_ROOT.trim_start_matches("/run/")
+}
+
 /// Where one container app keeps its things.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Places {
@@ -113,7 +129,7 @@ impl Places {
     pub(crate) fn of<R>(system: &System<R>, app: &AppName) -> Self {
         Self {
             base: system.paths.app_data.join(app.as_str()).join(STORAGE_DIR),
-            run: system.paths.container_run.join(app.as_str()),
+            run: run_dir(&system.paths.container_run, app),
             host_ports: Vec::new(),
         }
     }
@@ -214,6 +230,11 @@ pub(crate) async fn systemd_version<R: Runner>(system: &System<R>) -> Result<u32
 fn render_keeper(app: &AppName, places: &Places, version: u32) -> String {
     let user = user_name(app);
     let [home, runtime] = places.environment();
+    let run_dir = if container_run_root(app) == CONTAINER_RUN_ROOT {
+        RUN_DIR
+    } else {
+        short_run_name()
+    };
     let base = places.base.display();
     let options = places.podman_options().join(" ");
     let sandbox = places.sandbox(version).join("\n");
@@ -230,7 +251,7 @@ fn render_keeper(app: &AppName, places: &Places, version: u32) -> String {
          Delegate=yes\n\
          Environment={home}\n\
          Environment={runtime}\n\
-         RuntimeDirectory={RUN_DIR}/{app}\n\
+         RuntimeDirectory={run_dir}/{app}\n\
          RuntimeDirectoryMode=0700\n\
          RuntimeDirectoryPreserve=restart\n\
          WorkingDirectory={base}\n\
@@ -802,6 +823,29 @@ pub(crate) fn transient(
     memory: u64,
     limit: Duration,
 ) -> SystemCommand {
+    transient_to(user, places, version, unit, args, (memory, limit), None)
+}
+
+/// A file in place of a stream of a transient unit, opened by systemd before
+/// it drops to the unit's user.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Redirect<'a> {
+    /// The standard input is read from the file.
+    Input(&'a std::path::Path),
+    /// The standard output is written to the file.
+    Output(&'a std::path::Path),
+}
+
+/// [`transient`] with a stream redirected, when there is one.
+pub(crate) fn transient_to(
+    user: &str,
+    places: &Places,
+    version: u32,
+    unit: &str,
+    args: &[&str],
+    (memory, limit): (u64, Duration),
+    redirect: Option<Redirect<'_>>,
+) -> SystemCommand {
     let mut words: Vec<String> = [
         "--quiet",
         "--wait",
@@ -831,6 +875,21 @@ pub(crate) fn transient(
             .map(|pair| format!("Environment={pair}")),
     );
     properties.extend(places.sandbox(version));
+    if let Some(redirect) = redirect {
+        // The stream is the file's, not one of the helper's.
+        words.retain(|word| word != "--pipe");
+        match redirect {
+            Redirect::Input(path) => {
+                properties.push(format!("StandardInput=file:{}", path.display()));
+            }
+            // Standard error follows standard output unless told otherwise,
+            // and a message in the file would spoil it.
+            Redirect::Output(path) => properties.extend([
+                format!("StandardOutput=file:{}", path.display()),
+                "StandardError=journal".to_owned(),
+            ]),
+        }
+    }
     words.extend(
         properties
             .into_iter()
@@ -1212,6 +1271,38 @@ mod tests {
         let mode = std::fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
         assert!(!keeper(&fixture).exists());
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_runroot_short_enough_for_podman() {
+        let root = Path::new("/run/rakitra-containers");
+        for (length, parent) in [
+            (18, "/run/rakitra-containers"),
+            (19, "/run/rkc"),
+            (29, "/run/rkc"),
+        ] {
+            let app: AppName = "a".repeat(length).parse().unwrap();
+
+            let dir = run_dir(root, &app);
+
+            assert_eq!(dir, Path::new(parent).join(app.as_str()), "{length}");
+            assert!(dir.join("runroot").as_os_str().len() <= 50, "{length}");
+        }
+    }
+
+    #[test]
+    fn the_keeper_of_a_long_name_has_systemd_make_the_short_directory() {
+        let app: AppName = "a".repeat(29).parse().unwrap();
+        let places = Places {
+            base: "/var/lib/rakitra-apps/a/containers".into(),
+            run: run_dir(Path::new("/run/rakitra-containers"), &app),
+            host_ports: Vec::new(),
+        };
+
+        let text = render_keeper(&app, &places, 255);
+
+        assert!(text.contains(&format!("\nRuntimeDirectory=rkc/{app}\n")));
+        assert!(text.contains(&format!("--runroot=/run/rkc/{app}/runroot ")));
     }
 
     #[test]

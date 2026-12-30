@@ -227,6 +227,11 @@ pub(crate) const DOMAIN_IS_TARGET: &str =
 pub(crate) const DOMAIN_TAKEN: &str =
     "SELECT EXISTS (SELECT 1 FROM domains WHERE host = ?1 AND wildcard = ?2)";
 
+// The domain `*.?1`.
+pub(crate) const WILDCARD_DOMAIN: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at \
+     FROM domains d LEFT JOIN domains t ON t.id = d.redirect_to \
+     WHERE d.host = ?1 AND d.wildcard = 1";
+
 // Every domain with a certificate, also one that expired.
 pub(crate) const CERTIFICATES: &str = "SELECT d.host, d.wildcard, c.certificate_id \
      FROM certificates c JOIN domains d ON d.id = c.domain_id ORDER BY d.host, d.wildcard";
@@ -375,6 +380,78 @@ pub(crate) const SERVER_ITEM_STALE: &str = "SELECT id, sealed FROM server_items 
 
 // Re-seals only if the row still holds the bytes that were opened.
 pub(crate) const REKEY_SERVER_ITEM: &str = "UPDATE server_items SET key_id = ?3, sealed = ?4 \
+     WHERE id = ?1 AND sealed = ?2";
+
+// Managed databases (migration 0035).
+pub(crate) const DATABASE: &str = "SELECT id, environment_id, server_id, name, engine, runtime, port, image, \
+     memory_bytes, ready, created_at \
+     FROM databases WHERE id = ?1";
+
+pub(crate) const DATABASES: &str = "SELECT id, environment_id, server_id, name, engine, runtime, port, image, \
+     memory_bytes, ready, created_at \
+     FROM databases ORDER BY name";
+
+pub(crate) const DATABASE_NAME_TAKEN: &str =
+    "SELECT EXISTS (SELECT 1 FROM databases WHERE name = ?1)";
+
+pub(crate) const ENVIRONMENT_HAS_DATABASES: &str =
+    "SELECT EXISTS (SELECT 1 FROM databases WHERE environment_id = ?1)";
+
+pub(crate) const FREE_DATABASE_PORT: &str = "WITH RECURSIVE range(port) AS ( \
+         VALUES (31000) UNION ALL SELECT port + 1 FROM range WHERE port < 31999 \
+     ) SELECT port FROM range WHERE port NOT IN ( \
+         SELECT port FROM databases WHERE server_id = ?1 AND port IS NOT NULL \
+     ) ORDER BY port LIMIT 1";
+
+pub(crate) const INSERT_DATABASE: &str = "INSERT INTO databases \
+     (id, environment_id, server_id, name, engine, runtime, port, memory_bytes, \
+     sealed, key_id, created_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
+
+pub(crate) const SET_DATABASE_READY: &str =
+    "UPDATE databases SET ready = 1, image = ?2 WHERE id = ?1";
+
+pub(crate) const DATABASE_SEALED: &str = "SELECT key_id, sealed FROM databases WHERE id = ?1";
+
+pub(crate) const DELETE_DATABASE: &str = "DELETE FROM databases WHERE id = ?1";
+
+pub(crate) const DATABASE_APPS: &str =
+    "SELECT app_id, env_name FROM database_apps WHERE database_id = ?1 ORDER BY app_id";
+
+pub(crate) const DATABASE_HAS_APPS: &str =
+    "SELECT EXISTS (SELECT 1 FROM database_apps WHERE database_id = ?1)";
+
+pub(crate) const DATABASE_APP_ATTACHED: &str = "SELECT EXISTS \
+     (SELECT 1 FROM database_apps WHERE database_id = ?1 AND app_id = ?2)";
+
+pub(crate) const DATABASE_APP_ENV_NAME: &str =
+    "SELECT env_name FROM database_apps WHERE database_id = ?1 AND app_id = ?2";
+
+pub(crate) const INSERT_DATABASE_APP: &str =
+    "INSERT INTO database_apps (database_id, app_id, env_name) VALUES (?1, ?2, ?3)";
+
+pub(crate) const DELETE_DATABASE_APP: &str =
+    "DELETE FROM database_apps WHERE database_id = ?1 AND app_id = ?2";
+
+pub(crate) const DELETE_APP_DATABASES: &str = "DELETE FROM database_apps WHERE app_id = ?1";
+
+pub(crate) const DATABASE_KEY_COUNTS: &str =
+    "SELECT key_id, count(*) FROM databases GROUP BY key_id ORDER BY key_id";
+
+// Up to three passwords per key that seals any, the lowest rowids.
+pub(crate) const DATABASE_KEY_SAMPLES: &str = "SELECT id, key_id, sealed FROM databases \
+     WHERE rowid IN ( \
+         SELECT rowid FROM ( \
+             SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \
+             FROM databases \
+         ) WHERE n <= 3 \
+     ) ORDER BY key_id";
+
+pub(crate) const DATABASE_STALE: &str = "SELECT id, sealed FROM databases \
+     WHERE key_id <> ?1 AND id > ?2 ORDER BY id LIMIT ?3";
+
+// Re-seals only if the row still holds the bytes that were opened.
+pub(crate) const REKEY_DATABASE: &str = "UPDATE databases SET key_id = ?3, sealed = ?4 \
      WHERE id = ?1 AND sealed = ?2";
 
 pub(crate) const CERTIFICATE_ATTEMPT: &str = "SELECT failures, next_attempt, last_error \
@@ -802,8 +879,95 @@ pub(crate) const IN_SUDO: &str = "SELECT EXISTS (SELECT 1 FROM sessions \
      WHERE id = ?1 AND sudo_until > ?2 AND expires_at > ?2)";
 
 // Whether user ?1 has a TOTP secret.
-pub(crate) const HAS_TOTP: &str =
-    "SELECT EXISTS (SELECT 1 FROM credentials WHERE user_id = ?1 AND kind = 'totp')";
+pub(crate) const HAS_SECOND_FACTOR: &str = "SELECT EXISTS ( \
+         SELECT 1 FROM credentials WHERE user_id = ?1 AND kind = 'totp') \
+     OR EXISTS (SELECT 1 FROM passkeys WHERE user_id = ?1)";
+
+macro_rules! passkeys {
+    ($filter:literal) => {
+        concat!(
+            "SELECT id, user_id, name, relying_party, data, created_at, last_used_at \
+             FROM passkeys WHERE ",
+            $filter
+        )
+    };
+}
+
+/// Whether user ?1 has a factor the panel domain accepts: TOTP, or a passkey
+/// made for that domain.
+pub(crate) const HAS_PANEL_FACTOR: &str = "SELECT EXISTS ( \
+         SELECT 1 FROM credentials WHERE user_id = ?1 AND kind = 'totp') \
+     OR EXISTS (SELECT 1 FROM passkeys p JOIN domains d ON d.host = p.relying_party \
+         WHERE p.user_id = ?1 AND d.app_id IS NULL)";
+
+/// Whether user ?1 is an owner, or an admin of any project or environment.
+pub(crate) const IS_OWNER_OR_ADMIN: &str = "SELECT EXISTS ( \
+         SELECT 1 FROM users WHERE id = ?1 AND role = 'owner') \
+     OR EXISTS (SELECT 1 FROM grants WHERE user_id = ?1 AND role = 'admin')";
+
+pub(crate) const PASSKEYS_OF: &str = passkeys!("user_id = ?1 ORDER BY name");
+
+pub(crate) const PASSKEY: &str = passkeys!("id = ?1 AND user_id = ?2");
+
+pub(crate) const PASSKEY_BY_CREDENTIAL: &str = passkeys!("credential_id = ?1");
+
+pub(crate) const PASSKEY_NAMED: &str =
+    "SELECT EXISTS (SELECT 1 FROM passkeys WHERE user_id = ?1 AND name = ?2)";
+
+pub(crate) const PASSKEY_STORED: &str =
+    "SELECT EXISTS (SELECT 1 FROM passkeys WHERE credential_id = ?1)";
+
+pub(crate) const PASSKEY_OWNED: &str =
+    "SELECT EXISTS (SELECT 1 FROM passkeys WHERE id = ?1 AND user_id = ?2)";
+
+pub(crate) const INSERT_PASSKEY: &str = "INSERT INTO passkeys \
+     (id, user_id, name, relying_party, credential_id, data, created_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+
+pub(crate) const DELETE_PASSKEY: &str = "DELETE FROM passkeys WHERE id = ?1";
+
+pub(crate) const DELETE_PASSKEYS_OF: &str = "DELETE FROM passkeys WHERE user_id = ?1";
+
+pub(crate) const USE_PASSKEY: &str =
+    "UPDATE passkeys SET data = ?2, last_used_at = ?3 WHERE id = ?1";
+
+macro_rules! api_tokens {
+    ($filter:literal) => {
+        concat!(
+            "SELECT id, user_id, project_id, name, access, created_at, expires_at, last_used_at \
+             FROM api_tokens WHERE ",
+            $filter
+        )
+    };
+}
+
+pub(crate) const API_TOKENS_OF: &str = api_tokens!("user_id = ?1 ORDER BY name");
+
+pub(crate) const API_TOKEN: &str = api_tokens!("id = ?1 AND user_id = ?2");
+
+// The token with hash ?1 that has not expired at ?2.
+pub(crate) const API_TOKEN_BY_HASH: &str = api_tokens!("token_hash = ?1 AND expires_at > ?2");
+
+pub(crate) const INSERT_API_TOKEN: &str = "INSERT INTO api_tokens \
+     (id, user_id, project_id, name, access, token_hash, created_at, expires_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+pub(crate) const DELETE_API_TOKEN: &str = "DELETE FROM api_tokens WHERE id = ?1";
+
+pub(crate) const DELETE_API_TOKENS_OF: &str = "DELETE FROM api_tokens WHERE user_id = ?1";
+
+pub(crate) const DELETE_EXPIRED_API_TOKENS_OF: &str =
+    "DELETE FROM api_tokens WHERE user_id = ?1 AND expires_at <= ?2";
+
+pub(crate) const API_TOKEN_NAMED: &str =
+    "SELECT EXISTS (SELECT 1 FROM api_tokens WHERE user_id = ?1 AND name = ?2)";
+
+pub(crate) const API_TOKEN_COUNT: &str = "SELECT count(*) FROM api_tokens WHERE user_id = ?1";
+
+// Recorded at most once a minute, so a busy pipeline does not write on
+// every request.
+pub(crate) const TOUCH_API_TOKEN: &str = "UPDATE api_tokens SET last_used_at = ?2 \
+     WHERE id = ?1 AND (last_used_at IS NULL OR last_used_at <= ?2 - 60000)";
 
 // Every session of user ?1 but ?2 (NULL keeps none).
 pub(crate) const DELETE_SESSIONS_OF: &str =
@@ -964,9 +1128,146 @@ pub(crate) const DELETE_APP_RELEASE_ARGS: &str = "DELETE FROM release_args \
 
 pub(crate) const DELETE_APP_RELEASES: &str = "DELETE FROM releases WHERE app_id = ?1";
 
+// Grants (migration 0032, ADR 0058).
+
+pub(crate) const INSERT_GRANT: &str = "INSERT INTO grants \
+     (user_id, project_id, environment_id, role, created_at) VALUES (?1, ?2, ?3, ?4, ?5)";
+
+pub(crate) const DELETE_GRANT: &str =
+    "DELETE FROM grants WHERE user_id = ?1 AND project_id = ?2 AND environment_id IS ?3";
+
+pub(crate) const GRANTS_OF_USER: &str = "SELECT g.user_id, u.username, g.project_id, \
+     g.environment_id, g.role FROM grants AS g JOIN users AS u ON u.id = g.user_id \
+     WHERE g.user_id = ?1 ORDER BY g.project_id, g.environment_id";
+
+pub(crate) const GRANTS_OF_PROJECT: &str = "SELECT g.user_id, u.username, g.project_id, \
+     g.environment_id, g.role FROM grants AS g JOIN users AS u ON u.id = g.user_id \
+     WHERE g.project_id = ?1 ORDER BY u.username, g.environment_id";
+
+pub(crate) const GRANTS_OF_ENVIRONMENT: &str = "SELECT g.user_id, u.username, g.project_id, \
+     g.environment_id, g.role FROM grants AS g JOIN users AS u ON u.id = g.user_id \
+     WHERE g.environment_id = ?1 ORDER BY u.username";
+
+// The roles user ?1 holds on project ?2 as a whole.
+pub(crate) const PROJECT_ROLES: &str = "SELECT role FROM grants \
+     WHERE user_id = ?1 AND project_id = ?2 AND environment_id IS NULL";
+
+// The roles user ?1 holds in environment ?2: its own and its project's.
+pub(crate) const ENVIRONMENT_ROLES: &str = "SELECT g.role FROM environments AS e \
+     JOIN grants AS g ON g.project_id = e.project_id \
+     WHERE g.user_id = ?1 AND e.id = ?2 \
+     AND (g.environment_id IS NULL OR g.environment_id = e.id)";
+
+pub(crate) const BACKUP_TARGET: &str =
+    "SELECT endpoint, region, bucket, prefix, access_key FROM backup_target";
+
+pub(crate) const BACKUP_TARGET_SEALED: &str = "SELECT key_id, sealed FROM backup_target";
+
+pub(crate) const SET_BACKUP_TARGET: &str = "INSERT OR REPLACE INTO backup_target \
+     (id, endpoint, region, bucket, prefix, access_key, sealed, key_id, updated_at) \
+     VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+pub(crate) const DELETE_BACKUP_TARGET: &str = "DELETE FROM backup_target";
+
+pub(crate) const REKEY_BACKUP_TARGET: &str =
+    "UPDATE backup_target SET sealed = ?1, key_id = ?2 WHERE sealed = ?3";
+
+pub(crate) const SET_BACKUP_SCHEDULE: &str = "INSERT INTO backup_schedules (subject, interval_hours, keep) VALUES (?1, ?2, ?3) \
+     ON CONFLICT (subject) DO UPDATE SET interval_hours = ?2, keep = ?3";
+
+pub(crate) const DELETE_BACKUP_SCHEDULE: &str = "DELETE FROM backup_schedules WHERE subject = ?1";
+
+pub(crate) const BACKUP_SCHEDULE: &str =
+    "SELECT interval_hours, keep FROM backup_schedules WHERE subject = ?1";
+
+pub(crate) const MARK_BACKUP_SCHEDULE: &str =
+    "UPDATE backup_schedules SET started_at = ?2 WHERE subject = ?1";
+
+pub(crate) const DUE_BACKUPS: &str = "SELECT subject FROM backup_schedules \
+     WHERE started_at IS NULL OR started_at + interval_hours * 3600000 <= ?1 ORDER BY subject";
+
+pub(crate) const DATABASE_NAME_AND_ENGINE: &str =
+    "SELECT name, engine FROM databases WHERE id = ?1";
+
+pub(crate) const BACKUP_RUNNING: &str = "SELECT EXISTS \
+     (SELECT 1 FROM backups WHERE database_id IS ?1 AND state = 'running')";
+
+pub(crate) const INSERT_BACKUP: &str = "INSERT INTO backups (id, database_id, name, engine, state, object_key, created_at) \
+     VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6)";
+
+pub(crate) const FINISH_BACKUP: &str = "UPDATE backups SET state = ?2, size_bytes = ?3, error = ?4, finished_at = ?5 \
+     WHERE id = ?1 AND state = 'running'";
+
+pub(crate) const FAIL_RUNNING_BACKUPS: &str = "UPDATE backups SET state = 'failed', error = 'rakitrad restarted', \
+     finished_at = ?1 WHERE state = 'running'";
+
+pub(crate) const BACKUP_RECORD: &str = "SELECT id, database_id, name, engine, state, object_key, size_bytes, error, \
+     created_at, finished_at FROM backups WHERE id = ?1";
+
+pub(crate) const BACKUP_RECORDS: &str = "SELECT id, database_id, name, engine, state, object_key, size_bytes, error, \
+     created_at, finished_at FROM backups \
+     ORDER BY created_at DESC, id DESC LIMIT ?1";
+
+pub(crate) const EXPIRED_BACKUPS: &str = "SELECT id, database_id, name, engine, state, object_key, size_bytes, error, \
+     created_at, finished_at FROM backups \
+     WHERE database_id IS ?1 AND state = 'stored' \
+     ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?2";
+
+pub(crate) const DATABASE_BACKUP_RECORDS: &str = "SELECT id, database_id, name, engine, state, object_key, size_bytes, error, \
+     created_at, finished_at FROM backups WHERE database_id IS ?1 \
+     ORDER BY created_at DESC, id DESC LIMIT ?2";
+
+pub(crate) const PRUNE_FAILED_BACKUPS: &str = "DELETE FROM backups WHERE id IN \
+     (SELECT id FROM backups WHERE database_id IS ?1 AND state = 'failed' \
+     ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?2)";
+
+pub(crate) const DELETE_BACKUP_RECORD: &str = "DELETE FROM backups WHERE id = ?1";
+
+pub(crate) const RESTORE_RUNNING: &str =
+    "SELECT EXISTS (SELECT 1 FROM restores WHERE database_id = ?1 AND state = 'running')";
+
+pub(crate) const START_RESTORE: &str = "INSERT OR REPLACE INTO restores \
+     (database_id, backup_id, state, error, started_at, finished_at) \
+     VALUES (?1, ?2, 'running', NULL, ?3, NULL)";
+
+pub(crate) const FINISH_RESTORE: &str = "UPDATE restores SET state = ?2, error = ?3, finished_at = ?4 \
+     WHERE database_id = ?1 AND state = 'running'";
+
+pub(crate) const FAIL_RUNNING_RESTORES: &str = "UPDATE restores SET state = 'failed', error = 'rakitrad restarted', \
+     finished_at = ?1 WHERE state = 'running'";
+
+pub(crate) const RESTORE: &str = "SELECT backup_id, state, error, started_at, finished_at FROM restores \
+     WHERE database_id = ?1";
+
+pub(crate) const DELETE_RESTORE: &str = "DELETE FROM restores WHERE database_id = ?1";
+
 /// The statements the writer runs.
 #[cfg(test)]
 pub(crate) const WRITES: &[&str] = &[
+    SET_BACKUP_TARGET,
+    DELETE_BACKUP_TARGET,
+    REKEY_BACKUP_TARGET,
+    SET_BACKUP_SCHEDULE,
+    DELETE_BACKUP_SCHEDULE,
+    MARK_BACKUP_SCHEDULE,
+    DATABASE_NAME_AND_ENGINE,
+    BACKUP_RUNNING,
+    INSERT_BACKUP,
+    FINISH_BACKUP,
+    FAIL_RUNNING_BACKUPS,
+    PRUNE_FAILED_BACKUPS,
+    DATABASE_BACKUP_RECORDS,
+    DELETE_BACKUP_RECORD,
+    RESTORE_RUNNING,
+    START_RESTORE,
+    FINISH_RESTORE,
+    FAIL_RUNNING_RESTORES,
+    DELETE_RESTORE,
+    BACKUP_TARGET,
+    BACKUP_TARGET_SEALED,
+    BACKUP_RECORD,
+    INSERT_GRANT,
+    DELETE_GRANT,
     SET_SETTING,
     DELETE_SETTING,
     PANEL_DOMAIN_COUNT,
@@ -1011,6 +1312,19 @@ pub(crate) const WRITES: &[&str] = &[
     COMPOSE_RELEASE,
     APP,
     APP_NAME_TAKEN,
+    DATABASE,
+    DATABASES,
+    DATABASE_NAME_TAKEN,
+    ENVIRONMENT_HAS_DATABASES,
+    FREE_DATABASE_PORT,
+    DATABASE_SEALED,
+    DATABASE_APPS,
+    DATABASE_HAS_APPS,
+    DATABASE_APP_ATTACHED,
+    DATABASE_APP_ENV_NAME,
+    DATABASE_KEY_COUNTS,
+    DATABASE_KEY_SAMPLES,
+    DATABASE_STALE,
     APP_STRICT,
     SERVER_NETWORK_APPS,
     SET_APP_STRICT,
@@ -1087,6 +1401,13 @@ pub(crate) const WRITES: &[&str] = &[
     STOP_CONTAINER_ITEMS,
     DELETE_SERVER_ITEM,
     REKEY_SERVER_ITEM,
+    INSERT_DATABASE,
+    SET_DATABASE_READY,
+    DELETE_DATABASE,
+    INSERT_DATABASE_APP,
+    DELETE_DATABASE_APP,
+    DELETE_APP_DATABASES,
+    REKEY_DATABASE,
     SET_CERTIFICATE_ATTEMPT,
     END_CERTIFICATE_WAIT,
     DELETE_CERTIFICATE_ATTEMPT,
@@ -1140,10 +1461,30 @@ pub(crate) const WRITES: &[&str] = &[
     INSERT_ROTATED_SESSION,
     DELETE_SESSION,
     DELETE_SESSIONS_OF,
+    API_TOKENS_OF,
+    API_TOKEN,
+    API_TOKEN_BY_HASH,
+    INSERT_API_TOKEN,
+    DELETE_API_TOKEN,
+    DELETE_API_TOKENS_OF,
+    DELETE_EXPIRED_API_TOKENS_OF,
+    API_TOKEN_NAMED,
+    API_TOKEN_COUNT,
+    TOUCH_API_TOKEN,
     PURGE_SESSIONS,
     SUDO_SESSION,
     DELETE_GOOD_SESSION,
-    HAS_TOTP,
+    HAS_SECOND_FACTOR,
+    PASSKEYS_OF,
+    PASSKEY,
+    PASSKEY_BY_CREDENTIAL,
+    PASSKEY_NAMED,
+    PASSKEY_STORED,
+    PASSKEY_OWNED,
+    INSERT_PASSKEY,
+    DELETE_PASSKEY,
+    DELETE_PASSKEYS_OF,
+    USE_PASSKEY,
     IN_SUDO,
     APP,
     ENV_VALUE,
@@ -1152,6 +1493,18 @@ pub(crate) const WRITES: &[&str] = &[
 /// The statements the readers run.
 #[cfg(test)]
 pub(crate) const READS: &[&str] = &[
+    BACKUP_TARGET,
+    BACKUP_TARGET_SEALED,
+    BACKUP_SCHEDULE,
+    DUE_BACKUPS,
+    BACKUP_RECORD,
+    BACKUP_RECORDS,
+    EXPIRED_BACKUPS,
+    GRANTS_OF_USER,
+    GRANTS_OF_PROJECT,
+    GRANTS_OF_ENVIRONMENT,
+    PROJECT_ROLES,
+    ENVIRONMENT_ROLES,
     GET_SETTING,
     AUDIT_AFTER,
     SCHEMA_VERSION,
@@ -1174,6 +1527,7 @@ pub(crate) const READS: &[&str] = &[
     APPS,
     DOMAIN,
     DOMAINS,
+    WILDCARD_DOMAIN,
     CERTIFICATES,
     CERTIFICATE,
     CERTIFICATE_KEY_COUNTS,

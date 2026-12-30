@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use rakitra_api::{AppListing, AppUsageInfo, DeploymentInfo, DeploymentState};
 
 use super::screen::{AppRef, Content, Item, Row, Tone};
+use crate::table::bytes;
 
 pub(super) const HEADER: &[&str] = &[
     "NAME",
@@ -50,18 +51,6 @@ pub(super) fn cpu_percent(before: &AppUsageInfo, now: &AppUsageInfo) -> Option<u
     let used = now.cpu_usec.checked_sub(before.cpu_usec)?;
     // used µs / (millis × 1000 µs) × 100 = used / (millis × 10).
     used.checked_div(millis.checked_mul(10)?)
-}
-
-/// `bytes` in the largest unit that keeps it readable.
-pub(super) fn bytes(bytes: u64) -> String {
-    const UNITS: [(u64, &str); 3] = [(1 << 30, "G"), (1 << 20, "M"), (1 << 10, "K")];
-    for (size, unit) in UNITS {
-        if bytes >= size {
-            let tenths = bytes.saturating_mul(10).checked_div(size).unwrap_or(0);
-            return format!("{}.{}{unit}", tenths / 10, tenths % 10);
-        }
-    }
-    format!("{bytes}B")
 }
 
 /// The word and tone of a deployment state.

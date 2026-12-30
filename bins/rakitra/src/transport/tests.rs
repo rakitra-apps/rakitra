@@ -65,6 +65,7 @@ cat "$d/answer"
             log_reopen: crate::LOG_REOPEN,
             stdout_check: crate::STDOUT_CHECK,
             tls: crate::Tls::default(),
+            api_token: None,
         };
         Self { dir, context }
     }

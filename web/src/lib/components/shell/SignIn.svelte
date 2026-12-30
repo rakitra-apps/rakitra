@@ -2,6 +2,7 @@
   import logoDark from '../../../../../design/brand/horizontal/logo-horizontal-dark.svg';
   import logoLight from '../../../../../design/brand/horizontal/logo-horizontal-light.svg';
   import { t } from '../../i18n/index.ts';
+  import { passkeysSupported } from '../../passkey.ts';
   import { session, type SecondFactor } from '../../session.svelte.ts';
   import Alert from '../ui/Alert.svelte';
   import Button from '../ui/Button.svelte';
@@ -14,6 +15,20 @@
   let recovery = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
+
+  async function passkeyOnly() {
+    busy = true;
+    error = await session.signInWithPasskey();
+    busy = false;
+  }
+
+  async function passkeySecond() {
+    busy = true;
+    error = null;
+    const outcome = await session.signInWithPasswordAndPasskey(username, password);
+    busy = false;
+    if (outcome.kind === 'failed') error = outcome.message;
+  }
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -59,8 +74,14 @@
       >
         {recovery ? t('signIn.useCode') : t('signIn.useRecovery')}
       </Button>
+      {#if passkeysSupported()}
+        <Button onclick={passkeySecond} disabled={busy}>{t('passkey.use')}</Button>
+      {/if}
     {/if}
     <Alert message={error} />
     <Button type="submit" variant="default" disabled={busy}>{t('signIn.submit')}</Button>
+    {#if !asked && passkeysSupported()}
+      <Button onclick={passkeyOnly} disabled={busy}>{t('passkey.signIn')}</Button>
+    {/if}
   </form>
 </main>

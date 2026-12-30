@@ -4,7 +4,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use secrecy::SecretString;
 use zeroize::Zeroizing;
 
-use super::act::{Action, Shown};
+use super::access::{self, Named};
+use super::act::{Action, Shown, Verb};
 use super::screen::{AppRef, Command};
 use super::server::{self, Engine, Kind, ServerRef};
 use super::settings;
@@ -71,6 +72,16 @@ pub(super) enum Purpose {
     Resource(ServerRef, Engine, Kind),
     /// The value of a secret or config.
     Item(ServerRef, Kind),
+    User,
+    /// A new password for the user at this path.
+    UserPassword {
+        path: String,
+        username: String,
+    },
+    /// The project's id, and its environments.
+    Grant(String, Vec<Named>),
+    /// The projects a token can be for.
+    Token(Vec<Named>),
 }
 
 pub(super) struct Form {
@@ -192,6 +203,51 @@ impl Form {
         form
     }
 
+    pub(super) fn user() -> Self {
+        Self::new(
+            "Add a user",
+            vec![
+                Field::new("Username", false),
+                Field::new("Password", true),
+                Field::new("Role: member or owner (optional)", false),
+            ],
+            Purpose::User,
+        )
+    }
+
+    pub(super) fn user_password(path: String, username: String) -> Self {
+        Self::new(
+            "Set a new password",
+            vec![Field::new("New password", true)],
+            Purpose::UserPassword { path, username },
+        )
+    }
+
+    pub(super) fn grant(project_id: String, environments: Vec<Named>) -> Self {
+        Self::new(
+            "Give a role",
+            vec![
+                Field::new("Username", false),
+                Field::new("Role: viewer, developer or admin", false),
+                Field::new("Environment (optional)", false),
+            ],
+            Purpose::Grant(project_id, environments),
+        )
+    }
+
+    pub(super) fn token(projects: Vec<Named>) -> Self {
+        Self::new(
+            "Make an API token",
+            vec![
+                Field::new("Name", false),
+                Field::new("Project", false),
+                Field::new("Access: read or write (optional)", false),
+                Field::new("Days, 1 to 365 (optional)", false),
+            ],
+            Purpose::Token(projects),
+        )
+    }
+
     /// The text of field `at`.
     fn text(&self, at: usize) -> &str {
         self.fields.get(at).map_or("", |field| field.value.as_str())
@@ -228,6 +284,26 @@ impl Form {
             Purpose::Item(server, kind) => {
                 server::set_item(server, *kind, self.text(0), &secret(1))
             }
+            Purpose::User => access::add_user(self.text(0), secret(1), self.text(2)),
+            Purpose::UserPassword { path, username } => Ok(Action::new(
+                Verb::Password(secret(0)),
+                path.clone(),
+                format!("Set the password of {username}."),
+            )),
+            Purpose::Grant(project_id, environments) => access::add_grant(
+                project_id,
+                self.text(0),
+                self.text(1),
+                self.text(2),
+                environments,
+            ),
+            Purpose::Token(projects) => access::add_token(
+                self.text(0),
+                self.text(1),
+                self.text(2),
+                self.text(3),
+                projects,
+            ),
         };
         action.map(Command::Act)
     }

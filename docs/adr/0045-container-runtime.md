@@ -149,7 +149,7 @@ The unit name cannot collide with an instance unit: instance units always contai
 
 ### How the app runs
 
-- **Storage** is in `containers/` under the app's data directory, the runtime state in `/run/rakitra-containers/<app>`. Both belong to `rk-<app>` and are closed to others.
+- **Storage** is in `containers/` under the app's data directory, the runtime state in `/run/rakitra-containers/<app>`. Both belong to `rk-<app>` and are closed to others. Podman refuses a `runroot` longer than 50 characters, so an app whose name is longer than 18 characters has its runtime state in `/run/rkc/<app>`.
 - **The helper composes the whole unit** and the `podman run` command from a typed spec. An instance unit uses `--detach`, the conmon PID file, `--cgroups=split`, `--log-driver=journald`, `--events-backend=none` (otherwise Podman's own events appear in the app's logs) and `SuccessExitStatus=143`.
 - **The image of a release** is `repository@digest`, and it runs with `--pull=never`. A rollback runs exactly the same image, also after the tag moved.
 - **Environment variables** stay in the root-owned environment file. Podman gets `--env=NAME` for each, so values never appear on a command line. `PORT` is set to the container port. A container app may not use names that steer Podman or the loader: `PATH`, `HOME`, `TMPDIR`, `NOTIFY_SOCKET`, `REGISTRY_AUTH_FILE`, and names that begin with `LD_`, `XDG_`, `CONTAINER_`, `CONTAINERS_`, `PODMAN_`, `STORAGE_`, `DOCKER_`, `BUILDAH_`, `NETAVARK_`, `DBUS_`, `LISTEN_` or `SYSTEMD_`.

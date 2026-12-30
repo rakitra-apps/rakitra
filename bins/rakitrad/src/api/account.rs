@@ -244,7 +244,7 @@ pub(super) async fn new_recovery_codes(
 
 /// The permit to change the caller's own credentials at `now_unix_ms`, and
 /// the session they change them from; root without a session has none.
-fn sudo(
+pub(super) fn sudo(
     caller: &Caller,
     now_unix_ms: i64,
 ) -> Result<
@@ -281,7 +281,12 @@ pub(super) fn refused(error: AccountError) -> Response {
         AccountError::PasswordTooLong => failure(ErrorCode::PasswordTooLong),
         AccountError::PasswordCharacter => failure(ErrorCode::PasswordCharacter),
         AccountError::Busy => throttled(1),
-        AccountError::NothingStarted | AccountError::NoTotp => failure(ErrorCode::Conflict),
+        AccountError::NothingStarted
+        | AccountError::NoTotp
+        | AccountError::NoRelyingParty
+        | AccountError::PasskeyTaken => failure(ErrorCode::Conflict),
+        AccountError::NoPasskey => failure(ErrorCode::NotFound),
+        AccountError::SecondFactorKept => failure(ErrorCode::SecondFactorKept),
         AccountError::CodeRejected => failure(ErrorCode::CodeRejected),
         AccountError::SudoEnded => failure(ErrorCode::ReauthRequired),
         AccountError::Internal(cause) => {
@@ -662,6 +667,15 @@ mod tests {
             ),
             (AccountError::NothingStarted, 409, None, ErrorCode::Conflict),
             (AccountError::NoTotp, 409, None, ErrorCode::Conflict),
+            (AccountError::NoRelyingParty, 409, None, ErrorCode::Conflict),
+            (AccountError::PasskeyTaken, 409, None, ErrorCode::Conflict),
+            (AccountError::NoPasskey, 404, None, ErrorCode::NotFound),
+            (
+                AccountError::SecondFactorKept,
+                409,
+                None,
+                ErrorCode::SecondFactorKept,
+            ),
             (
                 AccountError::CodeRejected,
                 422,

@@ -132,6 +132,10 @@ pub enum DbError {
     /// the time it was written, was gone or no longer in sudo mode.
     #[error("the session making the change is no longer in sudo mode")]
     SudoEnded,
+    /// An owner or admin tried to remove the last second factor the public
+    /// panel accepts from them (ADR 0061).
+    #[error("the last second factor of an owner or admin stays while the panel is public")]
+    SecondFactorKept,
     /// Sealing or opening a secret failed: a missing key, a value changed
     /// outside Rakitra, or the system's random source. The message never
     /// holds a key, value or sealed byte.

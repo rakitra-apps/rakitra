@@ -4,7 +4,7 @@ use ratatui::crossterm::event::KeyCode;
 
 use super::super::act::{Action, Verb};
 use super::super::modal::{Form, Modal};
-use super::super::screen::{AppRef, Command, Content, Item, Page, Row, Tab, Tone};
+use super::super::screen::{AccountTab, AppRef, Command, Content, Item, Page, Row, Tab, Tone};
 use super::super::server::{self, Engine, Kind, ServerRef};
 use super::super::state::State;
 use super::{app, key};
@@ -447,4 +447,97 @@ fn a_load_that_failed_keeps_what_the_page_already_shows() {
     let shown = state.content.clone();
     state.give_up_loading();
     assert_eq!(state.content, shown);
+}
+
+#[test]
+fn the_apps_page_opens_users_account_and_the_members_of_a_project() {
+    let row = || Item::App(web());
+    let mut state = on(Page::Apps, row());
+    assert!(matches!(
+        state.key(key(KeyCode::Char('u'))),
+        Command::Reload
+    ));
+    assert_eq!(state.page, Page::Users);
+    let mut state = on(Page::Apps, row());
+    state.key(key(KeyCode::Char('a')));
+    assert_eq!(state.page, Page::Account(AccountTab::Tokens));
+    state.key(key(KeyCode::Tab));
+    assert_eq!(state.page, Page::Account(AccountTab::Passkeys));
+    state.key(key(KeyCode::Tab));
+    assert_eq!(state.page, Page::Account(AccountTab::Tokens));
+    let mut state = on(Page::Apps, row());
+    state.key(key(KeyCode::Char('m')));
+    assert!(matches!(&state.page, Page::Members(project) if project.name == "shop"));
+}
+
+#[test]
+fn removing_a_user_token_or_passkey_asks_first() {
+    let user = || Item::User {
+        id: ID.to_owned(),
+        username: "ana".to_owned(),
+    };
+    let token = Item::Token {
+        id: ID.to_owned(),
+        name: "ci".to_owned(),
+    };
+    let passkey = Item::Passkey {
+        id: ID.to_owned(),
+        name: "laptop".to_owned(),
+    };
+    for (page, item, code) in [
+        (Page::Users, user(), 'x'),
+        (Page::Users, user(), 'o'),
+        (Page::Users, user(), 'f'),
+        (Page::Account(AccountTab::Tokens), token, 'x'),
+        (Page::Account(AccountTab::Passkeys), passkey, 'x'),
+    ] {
+        let mut state = on(page, item);
+        assert!(matches!(state.key(key(KeyCode::Char(code))), Command::None));
+        assert!(matches!(state.modal, Some(Modal::Confirm { .. })), "{code}");
+        assert!(matches!(
+            state.key(key(KeyCode::Char('y'))),
+            Command::Act(_)
+        ));
+    }
+}
+
+#[test]
+fn a_row_the_page_cannot_act_on_opens_nothing() {
+    let backup = Item::Backup {
+        id: ID.to_owned(),
+        stored: true,
+    };
+    for (page, item, code) in [
+        // A backup of no database in particular has none to restore into.
+        (Page::Backups(None), backup, KeyCode::Enter),
+        // A resource is only read on a page of a server.
+        (Page::Apps, resource("web"), KeyCode::Enter),
+        // An app that is in no listed project has no members to show.
+        (
+            Page::Apps,
+            Item::App(AppRef::from(&app("gone"))),
+            KeyCode::Char('m'),
+        ),
+    ] {
+        let mut state = on(page, item);
+        state.apps.clear();
+
+        let command = state.key(key(code));
+
+        assert!(matches!(command, Command::None));
+        assert!(state.modal.is_none());
+    }
+}
+
+#[test]
+fn a_paste_over_a_question_is_dropped() {
+    let mut state = on(Page::Apps, resource("web"));
+    state.modal = Some(Modal::Reveal(super::super::act::Shown {
+        title: "value".to_owned(),
+        text: String::new().into(),
+    }));
+
+    state.paste("y");
+
+    assert!(matches!(state.modal, Some(Modal::Reveal(_))));
 }

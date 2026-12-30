@@ -12,6 +12,7 @@
 
 use std::ffi::OsString;
 use std::future::Future;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -36,7 +37,9 @@ mod agent;
 mod agent_endpoint;
 mod api;
 pub mod app_config;
+mod backups;
 mod challenge_relay;
+mod databases;
 mod deploy;
 pub mod deployments;
 mod desired;
@@ -52,7 +55,9 @@ pub mod fuzzing;
 mod hooks;
 mod keys;
 pub mod login;
+mod members;
 mod panel;
+mod passkey;
 mod proxy_routes;
 mod renewals;
 mod retention;
@@ -245,6 +250,7 @@ fn command() -> Command {
     Command::new("rakitrad")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Rakitra's control plane; serves the local API on a Unix socket")
+        .after_help("`rakitrad open-backup --help` tells how to open a backup file.")
         .arg(
             Arg::new("data-dir")
                 .long("data-dir")
@@ -599,6 +605,29 @@ struct Keys {
     stale: bool,
 }
 
+/// Serves the workers' socket when there is one, until told to halt.
+fn link_workers(
+    agent: Option<(socket::Bound, u32)>,
+    database: &Database,
+    keyring: &Arc<Keyring>,
+    fleet: &Arc<fleet::Fleet>,
+) -> (
+    tokio::sync::watch::Sender<bool>,
+    Option<tokio::task::JoinHandle<()>>,
+) {
+    let (halt, stopped) = tokio::sync::watch::channel(false);
+    let linking = agent.map(|(bound, proxy_uid)| {
+        let endpoint = Arc::new(agent_endpoint::Endpoint::new(
+            database.clone(),
+            Arc::clone(keyring),
+            now_unix_ms,
+            Arc::clone(fleet),
+        ));
+        tokio::spawn(agent_endpoint::serve(endpoint, bound, proxy_uid, stopped))
+    });
+    (halt, linking)
+}
+
 /// Registers this server as the main server on the first start, sets up
 /// the socket and, once it is bound, purges what is past its
 /// retention before saying it is ready, keeps purging every period,
@@ -676,25 +705,15 @@ async fn serve(
     let resealing = keys
         .stale
         .then(|| tokio::spawn(reseal(database.clone(), Arc::clone(&keys.keyring))));
-    let (link_halt, link_stopped) = tokio::sync::watch::channel(false);
-    let linking = agent.map(|(bound, proxy_uid)| {
-        let endpoint = Arc::new(agent_endpoint::Endpoint::new(
-            database.clone(),
-            Arc::clone(&keys.keyring),
-            now_unix_ms,
-            Arc::clone(&fleet),
-        ));
-        tokio::spawn(agent_endpoint::serve(
-            endpoint,
-            bound,
-            proxy_uid,
-            link_stopped,
-        ))
-    });
+    let (link_halt, linking) = link_workers(agent, &database, &keys.keyring, &fleet);
+    let spool = backups::Spool::installed(&config.data_dir)?;
     let app = api::App::new(database, keys.keyring, Arc::new(now_unix_ms))
         .with_deploys(deploys)
+        .with_databases(databases::DatabaseHost::installed(&config.data_dir))
         .with_routes(routes)
-        .with_acme(control);
+        .with_acme(control)
+        .with_backups(spool);
+    let backing_up = tokio::spawn(app.backups().keep(Arc::new(now_unix_ms)));
     let restoring = tokio::spawn(api::keep_containers(app.clone()));
     serve_sockets(app, &bound, panel.as_ref(), shutdown).await;
     // A purge or a rotation batch already handed to the writer still
@@ -704,6 +723,8 @@ async fn serve(
     retaining.abort();
     reverting.abort();
     restoring.abort();
+    // A backup cut short here is failed by the next start.
+    backing_up.abort();
     // A deployment cut short here is failed and cleaned up by the next
     // start's recovery.
     deploying.abort();
@@ -791,8 +812,22 @@ async fn reseal(database: Database, keyring: Arc<Keyring>) {
     keys::report_rekey(&dns, keyring.active(), keys::DNS_PROVIDERS);
     let items = database.rekey_server_items(&keyring).await;
     keys::report_rekey(&items, keyring.active(), keys::SERVER_ITEMS);
+    let databases = database.rekey_databases(&keyring).await;
+    keys::report_rekey(&databases, keyring.active(), keys::DATABASE_PASSWORDS);
+    let storage = database.rekey_backup_target(&keyring).await;
+    keys::report_rekey(&storage, keyring.active(), keys::BACKUP_STORAGE);
     // Only when all went through; otherwise their warnings stand.
-    if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates, &dns, &items]) {
+    if keys::rotated_fully(&[
+        &env,
+        &totp,
+        &git,
+        &hooks,
+        &certificates,
+        &dns,
+        &items,
+        &databases,
+        &storage,
+    ]) {
         info!(key = %keyring.active(), "rotation at start is done");
     }
 }
@@ -1025,19 +1060,13 @@ pub fn main_with_args<I>(args: I) -> ExitCode
 where
     I: IntoIterator<Item = OsString>,
 {
+    let args: Vec<OsString> = args.into_iter().collect();
+    if args.first().is_some_and(|first| first == "open-backup") {
+        return open_backup(args);
+    }
     let config = match parse_args(args, std::env::var_os("CREDENTIALS_DIRECTORY")) {
         Ok(config) => config,
-        Err(error) => {
-            // Prints usage errors to stderr and --help/--version to stdout.
-            // If even that write fails there is nowhere left to report it;
-            // the exit code still tells.
-            let _ = error.print();
-            return if error.use_stderr() {
-                ExitCode::from(2)
-            } else {
-                ExitCode::SUCCESS
-            };
-        }
+        Err(error) => return usage(&error),
     };
     // Fails only when a subscriber is already installed (a test calling
     // this twice); events then go to that one. A log that cannot be written
@@ -1059,6 +1088,34 @@ where
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             error!(error = format!("{error:#}"), "rakitrad failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Prints usage errors to stderr and --help/--version to stdout. If even
+/// that write fails there is nowhere left to report it; the exit code still
+/// tells.
+fn usage(error: &clap::Error) -> ExitCode {
+    let _ = error.print();
+    if error.use_stderr() {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// `rakitrad open-backup`, with `args` starting at that word.
+fn open_backup(args: Vec<OsString>) -> ExitCode {
+    let matches = match backups::open_command().try_get_matches_from(args) {
+        Ok(matches) => matches,
+        Err(error) => return usage(&error),
+    };
+    match backups::open_backup(&matches) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // Nothing is left to report it to if stderr cannot be written.
+            let _ = writeln!(std::io::stderr(), "error: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -2153,6 +2210,36 @@ mod tests {
     #[test]
     fn version_flag_exits_successfully() {
         assert_eq!(main_with_args(args(&["--version"])), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn open_backup_exits_by_what_was_wrong() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let keys = key_dir(dir.path(), &[1]);
+        let keyring = crate::keys::load(&given(&keys), own_uid()).unwrap();
+        let (plain, sealed) = (dir.path().join("plain"), dir.path().join("sealed"));
+        fs::write(&plain, b"rows").unwrap();
+        crate::backups::file::seal(&keyring, &plain, &sealed).unwrap();
+        let run = |rest: &[&std::ffi::OsStr]| {
+            let mut list = args(&["open-backup"]);
+            list.extend(rest.iter().map(OsString::from));
+            main_with_args(list)
+        };
+        let opened = dir.path().join("opened");
+        let with_keys = [
+            "--key-dir".as_ref(),
+            keys.as_os_str(),
+            sealed.as_os_str(),
+            opened.as_os_str(),
+        ];
+
+        assert_eq!(run(&with_keys), ExitCode::SUCCESS);
+        assert_eq!(fs::read(&opened).unwrap(), b"rows");
+        // The output is there now, and is never overwritten.
+        assert_eq!(run(&with_keys), ExitCode::FAILURE);
+        assert_eq!(run(&[]), ExitCode::from(2));
+        assert_eq!(run(&["--help".as_ref()]), ExitCode::SUCCESS);
     }
 
     #[test]

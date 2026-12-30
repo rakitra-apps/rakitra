@@ -123,8 +123,17 @@ async fn ready(database: &Database, now: i64) -> Result<bool, DbError> {
     if !valid {
         return Ok(false);
     }
+    let host = domain.host.to_string();
     for user in database.users().await? {
-        if user.role == Role::Owner && database.has_totp(user.id).await? {
+        // A passkey serves only the domain it was made for (ADR 0060).
+        if user.role == Role::Owner
+            && (database.has_totp(user.id).await?
+                || database
+                    .passkeys(user.id)
+                    .await?
+                    .iter()
+                    .any(|passkey| passkey.relying_party == host))
+        {
             return Ok(true);
         }
     }

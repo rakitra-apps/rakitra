@@ -24,7 +24,7 @@ use rakitra_core::SessionId;
 use crate::call::{parse, path};
 use crate::table::{Table, utc, utc_seconds};
 use crate::workloads::{Run, decode, text};
-use crate::{Context, Failure, Io, Options, json_line};
+use crate::{Context, EXIT_FAILURE, Failure, Io, Options, STDOUT_CLOSED, json_line};
 
 /// The subcommand `session`.
 pub(crate) fn session_command() -> Command {
@@ -65,6 +65,17 @@ pub(crate) fn audit_command() -> Command {
                         .value_name("N")
                         .value_parser(value_parser!(u16).range(1..=i64::from(MAX_AUDIT_LIMIT)))
                         .help("The most events to show, 1 to 1000 [default: 100]"),
+                ),
+        )
+        .subcommand(
+            Command::new("export")
+                .about("Print every audit event as a line of JSON, oldest first")
+                .arg(
+                    Arg::new("after")
+                        .long("after")
+                        .value_name("SEQ")
+                        .value_parser(value_parser!(u64).range(0..=i64::MAX.cast_unsigned()))
+                        .help("Start after the event with this SEQ [default: 0, the start]"),
                 ),
         )
 }
@@ -163,15 +174,48 @@ fn shown(session: &SessionInfo) -> Table {
     table
 }
 
-/// `rakitra audit list`.
+/// `rakitra audit export`: writes a page at a time, so the whole log is
+/// never held at once.
+fn export(run: &mut Run<'_, '_, '_>, sub: &ArgMatches) -> Result<Vec<u8>, Failure> {
+    let mut after = sub
+        .get_one::<u64>("after")
+        .map_or(0, |seq| seq.cast_signed());
+    loop {
+        let query = format!("{AUDIT_PATH}?limit={MAX_AUDIT_LIMIT}&after={after}");
+        let page: AuditEvents = run.call(&async |client| client.get(&query).await)?;
+        let mut lines = Vec::new();
+        for event in &page.events {
+            // Strings and numbers always serialize.
+            if serde_json::to_writer(&mut lines, event).is_ok() {
+                lines.push(b'\n');
+            }
+        }
+        run.io.stdout.write_all(&lines).map_err(|_| Failure {
+            exit: EXIT_FAILURE,
+            code: STDOUT_CLOSED.to_owned(),
+            message: "stdout was closed".to_owned(),
+        })?;
+        match page.events.last() {
+            Some(last) if u32::try_from(page.events.len()) == Ok(MAX_AUDIT_LIMIT) => {
+                after = last.seq;
+            }
+            _ => return Ok(Vec::new()),
+        }
+    }
+}
+
+/// `rakitra audit ...`.
 pub(crate) fn audit(
     context: &Context,
     options: &Options,
     matches: &ArgMatches,
     io: &mut Io<'_>,
 ) -> Result<Vec<u8>, Failure> {
-    // clap requires a subcommand, and `list` is the only one.
-    let sub = matches.subcommand().map_or(matches, |(_, sub)| sub);
+    // clap requires a subcommand.
+    let (action, sub) = matches.subcommand().unwrap_or(("list", matches));
+    if action == "export" {
+        return export(&mut Run::new(context, options, io)?, sub);
+    }
     let asked = sub.get_one::<u16>("limit").copied();
     let limit = asked.map_or(DEFAULT_AUDIT_LIMIT, u32::from);
     let mut query = vec![format!("limit={limit}")];

@@ -4,6 +4,32 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
+### Added
+
+- Managed databases ([ADR 0062](docs/adr/0062-managed-databases.md)): PostgreSQL, MariaDB, Valkey and MongoDB, each in a rootless Podman container, or PostgreSQL from the distribution's package. `rakitra db create|list|attach|detach|delete` manages them; attaching gives an app an encrypted `DATABASE_URL`. On the main server with systemd only. The database moves to schema 35. (e84f88b)
+- Backups of managed databases to S3 compatible storage, encrypted before upload, on demand or on a schedule that keeps a number of them ([ADR 0063](docs/adr/0063-backups.md)): `rakitra backup storage|list|run|schedule|unschedule`. Keep a copy of the master key apart from the storage; a backup cannot be opened without it. The database moves to schema 36. (51b688a)
+- Databases and Backups pages in the web panel, and in `rakitra tui` (`b` from the app list) listing, deletion, backup now and restore. (09e297b)
+- Restoring a backup into a database of the same engine: `rakitra backup restore`. PostgreSQL keeps its old content when a restore fails. (02d7266)
+- Backups of Rakitra's own database, on demand or on a schedule: `rakitra backup run|schedule|unschedule --rakitra`. `rakitrad open-backup` decrypts a downloaded backup with a copy of the master key, for restoring by hand. (b5f194e)
+- Export of the audit log as JSON lines: `rakitra audit export`. (b5f194e)
+- API tokens can be made and revoked on the Account page of the web panel. (b39eb48)
+- A Users page in the web panel to add and remove users, set passwords, remove a second factor and end sessions, and an Access card on projects and environments to give members a role. Members no longer see pages that are for owners only. (2941e79)
+- Roles ([ADR 0058](docs/adr/0058-rbac.md)). A user is an `owner` or a `member`; a member does only what they are granted: `viewer`, `developer` or `admin` on a project or on one environment. `rakitra member add|list|remove` and `/v1/projects/{id}/grants` manage the grants. The database moves to schema 32, which an older Rakitra does not open. (cab738e, a684a33, 5ed4d9c)
+- API tokens ([ADR 0059](docs/adr/0059-api-tokens.md)): a token acts in one project, to read or to write, until it expires (90 days by default, at most 365), and never beyond what its user may. `rakitra token create|list|delete` manages them and the command line takes one from `RAKITRA_TOKEN`. Changing the password or the second factor deletes a user's tokens. The database moves to schema 33. (ad50e55)
+- Passkeys in the API ([ADR 0060](docs/adr/0060-passkeys.md)), to sign in without a password or as the second factor, with `rakitra passkey list|delete` to manage them. The web panel registers them on the Account page and uses them to sign in and to confirm sensitive changes. The database moves to schema 34. (be905be, ebaf13c)
+- In `rakitra tui`, `u` manages users, `m` on an app manages who holds a role in its project, and `a` shows your API tokens and passkeys. (76220f3)
+
+### Changed
+
+- While the panel is public, an owner or admin can no longer remove their last second factor ([ADR 0061](docs/adr/0061-required-second-factor.md)). Add another one first, or make the panel private. (86b601d)
+- **Breaking:** `rakitra user create` and `POST /v1/users` now create a `member` without any access, not an owner. Ask for `--role owner` (`"role": "owner"`) for the old behaviour. Users that already exist stay owners. (5ed4d9c)
+
+### Fixed
+
+- A container app whose name is longer than 18 characters can now start; Podman refused its runtime directory. (8564405)
+
 ## [0.3.0] - 2026-12-28
 
 ### Added
@@ -168,7 +194,8 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 - Cara melaporkan kerentanan secara privat di `SECURITY.md`. (deea72f)
 - Setiap rilis menyertakan binary static `rakitrad` dan `rakitra-helper` untuk x86_64 dan aarch64, dengan `SHA256SUMS` yang ditandatangani cosign. Cara memeriksanya ada di [docs/04-security.md](docs/04-security.md#supply-chain). (#17)
 
-[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/rakitra-apps/rakitra/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rakitra-apps/rakitra/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/rakitra-apps/rakitra/compare/fd021f6...v0.2.2
 [0.2.1]: https://github.com/rakitra-apps/rakitra/compare/v0.2.0...fd021f6

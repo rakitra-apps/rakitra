@@ -7,7 +7,6 @@
 //! reaches the app exactly as it was stored.
 
 use anyhow::{Result, bail};
-use rakitra_core::EnvVarName;
 use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -20,9 +19,15 @@ const ESCAPED: &[u8] = b"\\\"`$";
 /// no copy of the values is left behind in memory freed on the way; the
 /// buffer is wiped when dropped. A value with a NUL is refused: systemd
 /// would cut it short, and the API never stores one.
-pub(crate) fn render(vars: &[(EnvVarName, SecretString)]) -> Result<Zeroizing<Vec<u8>>> {
-    let mut sorted: Vec<_> = vars.iter().collect();
-    sorted.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+///
+/// The names are [`rakitra_core::EnvVarName`]s for what an app was given,
+/// or Rakitra's own constants, which that type refuses to the owner.
+pub(crate) fn render<N: AsRef<str>>(vars: &[(N, SecretString)]) -> Result<Zeroizing<Vec<u8>>> {
+    let mut sorted: Vec<_> = vars
+        .iter()
+        .map(|(name, value)| (name.as_ref(), value))
+        .collect();
+    sorted.sort_by_key(|(name, _)| *name);
     let mut size: usize = 0;
     for (name, value) in &sorted {
         let value = value.expose_secret().as_bytes();
@@ -33,14 +38,14 @@ pub(crate) fn render(vars: &[(EnvVarName, SecretString)]) -> Result<Zeroizing<Ve
         // `NAME="` and `"\n` around the value. The database hands out at
         // most 1 MiB of env vars, so the sums stay far from overflowing.
         size = size
-            .saturating_add(name.as_str().len())
+            .saturating_add(name.len())
             .saturating_add(value.len())
             .saturating_add(escapes)
             .saturating_add(4);
     }
     let mut text = Zeroizing::new(Vec::with_capacity(size));
     for (name, value) in sorted {
-        text.extend_from_slice(name.as_str().as_bytes());
+        text.extend_from_slice(name.as_bytes());
         text.extend_from_slice(b"=\"");
         for &byte in value.expose_secret().as_bytes() {
             if ESCAPED.contains(&byte) {
@@ -56,6 +61,8 @@ pub(crate) fn render(vars: &[(EnvVarName, SecretString)]) -> Result<Zeroizing<Ve
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use rakitra_core::EnvVarName;
+
     use super::*;
 
     fn var(name: &str, value: &str) -> (EnvVarName, SecretString) {

@@ -32,6 +32,7 @@
 // Linked only to turn on blake2's zeroize feature for argon2.
 use blake2 as _;
 
+mod api_token;
 mod base32;
 mod error;
 mod password;
@@ -41,6 +42,7 @@ mod session;
 mod totp;
 mod webhook;
 
+pub use api_token::{API_TOKEN_PREFIX, ApiToken};
 pub use error::AuthError;
 pub use password::{
     MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, NewPassword, PASSWORD_HASH_LEN, PasswordHash,

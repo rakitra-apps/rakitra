@@ -23,13 +23,14 @@ use rakitra_auth::{
     AuthError, NewPassword, PasswordHash, RECOVERY_CODE_COUNT, RecoveryCode, RecoveryHash,
     TotpCode, TotpSecret, generate_recovery_codes,
 };
-use rakitra_core::{SessionId, UserId};
+use rakitra_core::{PasskeyId, PasskeyName, SessionId, UserId};
 use rakitra_crypto::Keyring;
-use rakitra_db::{Clock, Database, DbError, Keep, Session};
+use rakitra_db::{Clock, Database, DbError, Keep, NewPasskey, PasskeyRecord, Session};
 use secrecy::SecretString;
 
 use crate::access::{Authorized, ops};
 use crate::login::{SignInError, hash_new};
+use crate::passkey::{Ceremonies, Party, PasskeyError};
 
 /// How long a TOTP secret waits to be confirmed: 10 minutes.
 pub const ENROLL_WINDOW_MS: i64 = 10 * 60 * 1000;
@@ -58,10 +59,21 @@ pub enum AccountError {
     /// No TOTP secret waits for this session: never started, expired, or
     /// forgotten.
     NothingStarted,
-    /// The code does not match the secret.
+    /// The code does not match the secret, or a passkey's answer does not
+    /// verify.
     CodeRejected,
-    /// The user has no TOTP: none to remove, and no use for recovery codes.
+    /// No TOTP to remove, or no second factor for recovery codes to stand
+    /// in for.
     NoTotp,
+    /// The public path has no panel domain to bind a passkey to.
+    NoRelyingParty,
+    /// The passkey or its name is taken, or the user has too many.
+    PasskeyTaken,
+    /// The user has no such passkey.
+    NoPasskey,
+    /// An owner or admin's last second factor stays while the panel is
+    /// public.
+    SecondFactorKept,
     /// By the time the change was written, the session making it was gone
     /// or no longer in sudo mode.
     SudoEnded,
@@ -78,7 +90,11 @@ impl std::fmt::Display for AccountError {
             Self::Busy => "busy; try again shortly",
             Self::NothingStarted => "no TOTP secret waits for this session",
             Self::CodeRejected => "the code is wrong",
-            Self::NoTotp => "the user has no TOTP",
+            Self::NoTotp => "the user has no such second factor",
+            Self::NoRelyingParty => "the panel has no domain for a passkey",
+            Self::PasskeyTaken => "the passkey is taken, or there are too many",
+            Self::NoPasskey => "no such passkey",
+            Self::SecondFactorKept => "the last second factor stays while the panel is public",
             Self::SudoEnded => "sudo mode ended before the change was written",
             Self::Internal(_) => "changing the credentials failed",
         })
@@ -328,7 +344,8 @@ pub async fn confirm_totp(
 /// # Errors
 ///
 /// [`AccountError::NoTotp`] when there is none,
-/// [`AccountError::SudoEnded`], and [`AccountError::Internal`].
+/// [`AccountError::SecondFactorKept`], [`AccountError::SudoEnded`], and
+/// [`AccountError::Internal`].
 pub async fn remove_totp(
     database: &Database,
     clock: &Clock,
@@ -341,13 +358,96 @@ pub async fn remove_totp(
         .map_err(without_totp)
 }
 
-/// Replaces `own`'s user's recovery codes (`user.recovery.set`), revoking
-/// every other session of theirs, and returns the new ones to show once.
-/// They stand in for TOTP codes, so only a user with TOTP gets them.
+/// Registers the passkey that answers `ceremony`, started by `own`
+/// (`user.passkey.add`). As the user's first second factor it comes with new
+/// recovery codes, returned to show once, and revokes every other session and
+/// API token of theirs.
 ///
 /// # Errors
 ///
-/// [`AccountError::NoTotp`] for a user without TOTP,
+/// [`AccountError::CodeRejected`], [`AccountError::NoRelyingParty`],
+/// [`AccountError::PasskeyTaken`], [`AccountError::SudoEnded`], and
+/// [`AccountError::Internal`].
+pub(crate) async fn add_passkey(
+    database: &Database,
+    clock: &Clock,
+    ceremonies: &Ceremonies,
+    permit: Authorized<'_, ops::ChangeOwnCredentials>,
+    own: &Session,
+    asked: PasskeyAnswered<'_>,
+) -> Result<(PasskeyRecord, Vec<RecoveryCode>), AccountError> {
+    let party = Party::of(database, asked.on_panel)
+        .await
+        .map_err(passkey_refused)?;
+    let (credential_id, data) = ceremonies
+        .finish_registration(&party, own.id, asked.ceremony, asked.credential, clock())
+        .map_err(passkey_refused)?;
+    let (codes, hashes) = recovery_codes()?;
+    let new = NewPasskey {
+        user: own.user.id,
+        name: asked.name,
+        relying_party: party.id,
+        credential_id,
+        data,
+    };
+    let (record, first) = database
+        .add_passkey(permit.actor(), new, &hashes, keep(own, clock))
+        .await
+        .map_err(|error| match error {
+            DbError::Duplicate { .. } | DbError::Full { .. } => AccountError::PasskeyTaken,
+            other => written(other),
+        })?;
+    Ok((record, if first { codes } else { Vec::new() }))
+}
+
+/// Removes passkey `id` of `own`'s user (`user.passkey.remove`), revoking
+/// every other session and API token of theirs.
+///
+/// # Errors
+///
+/// [`AccountError::NoPasskey`], [`AccountError::SecondFactorKept`],
+/// [`AccountError::SudoEnded`], and [`AccountError::Internal`].
+pub async fn remove_passkey(
+    database: &Database,
+    clock: &Clock,
+    permit: Authorized<'_, ops::ChangeOwnCredentials>,
+    own: &Session,
+    id: PasskeyId,
+) -> Result<(), AccountError> {
+    database
+        .remove_passkey(permit.actor(), own.user.id, id, Some(keep(own, clock)))
+        .await
+        .map_err(|error| match error {
+            DbError::NotFound { .. } => AccountError::NoPasskey,
+            DbError::SecondFactorKept => AccountError::SecondFactorKept,
+            other => written(other),
+        })
+}
+
+/// An answer to a registration challenge, and what to call the passkey.
+pub(crate) struct PasskeyAnswered<'a> {
+    pub on_panel: bool,
+    pub name: PasskeyName,
+    pub ceremony: &'a str,
+    pub credential: serde_json::Value,
+}
+
+/// A passkey operation that did not go through, as a change that did not.
+pub(crate) fn passkey_refused(error: PasskeyError) -> AccountError {
+    match error {
+        PasskeyError::NoRelyingParty => AccountError::NoRelyingParty,
+        PasskeyError::Rejected => AccountError::CodeRejected,
+        PasskeyError::Internal(error) => AccountError::Internal(error),
+    }
+}
+
+/// Replaces `own`'s user's recovery codes (`user.recovery.set`), revoking
+/// every other session of theirs, and returns the new ones to show once.
+/// They stand in for a second factor, so only a user with one gets them.
+///
+/// # Errors
+///
+/// [`AccountError::NoTotp`] for a user without a second factor,
 /// [`AccountError::SudoEnded`], and [`AccountError::Internal`].
 pub async fn new_recovery_codes(
     database: &Database,
@@ -380,8 +480,9 @@ fn recovery_codes() -> Result<(Vec<RecoveryCode>, [RecoveryHash; RECOVERY_CODE_C
 fn without_totp(error: DbError) -> AccountError {
     match error {
         DbError::NotFound {
-            what: "TOTP secret",
+            what: "TOTP secret" | "second factor",
         } => AccountError::NoTotp,
+        DbError::SecondFactorKept => AccountError::SecondFactorKept,
         other => written(other),
     }
 }
@@ -995,7 +1096,7 @@ pub(crate) mod tests {
                 "busy; try again shortly",
                 "no TOTP secret waits for this session",
                 "the code is wrong",
-                "the user has no TOTP",
+                "the user has no such second factor",
                 "sudo mode ended before the change was written",
             ]
         );

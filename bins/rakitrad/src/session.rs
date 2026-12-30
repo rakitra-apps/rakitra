@@ -15,7 +15,7 @@
 
 use axum::http::header::{AUTHORIZATION, COOKIE};
 use axum::http::{HeaderMap, Method};
-use rakitra_auth::SessionToken;
+use rakitra_auth::{ApiToken, SessionToken};
 use rakitra_db::{Database, DbError, Session, SessionTime};
 use secrecy::{ExposeSecret, SecretString};
 
@@ -138,6 +138,23 @@ pub async fn authenticate(
         token,
         by_cookie,
     })
+}
+
+/// The API token a request carries, if its bearer token claims to be one
+/// (ADR 0059). A token is never read from the cookie.
+///
+/// # Errors
+///
+/// [`AuthError::Ambiguous`] when the request carries another credential
+/// too, and [`AuthError::Invalid`] for a token that does not parse.
+pub(crate) fn api_token(headers: &HeaderMap) -> Result<Option<ApiToken>, AuthError> {
+    let Some(text) = bearer(headers)?.filter(ApiToken::is_one) else {
+        return Ok(None);
+    };
+    if cookie(headers)?.is_some() {
+        return Err(AuthError::Ambiguous);
+    }
+    ApiToken::parse(&text).map(Some).ok_or(AuthError::Invalid)
 }
 
 /// Whether `method` must not change state.

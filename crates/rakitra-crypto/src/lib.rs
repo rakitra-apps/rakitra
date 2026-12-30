@@ -21,8 +21,10 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod acme;
+mod backup;
 mod ca;
 mod certificate;
+mod database;
 mod dns_provider;
 mod env;
 mod error;
@@ -35,9 +37,15 @@ mod webhook;
 mod worker_box;
 
 pub use acme::{MAX_ACME_ACCOUNT_LEN, MAX_SEALED_ACME_ACCOUNT_LEN, MIN_SEALED_ACME_ACCOUNT_LEN};
+pub use backup::{
+    BACKUP_CHUNK_LEN, BACKUP_HEADER_LEN, BACKUP_TAG_LEN, BackupCipher, MAX_BACKUP_SECRET_LEN,
+};
 pub use ca::{MAX_CA_KEY_LEN, MAX_SEALED_CA_KEY_LEN, MIN_SEALED_CA_KEY_LEN};
 pub use certificate::{
     MAX_CERTIFICATE_KEY_LEN, MAX_SEALED_CERTIFICATE_KEY_LEN, MIN_SEALED_CERTIFICATE_KEY_LEN,
+};
+pub use database::{
+    DATABASE_PASSWORD_LEN, SEALED_DATABASE_PASSWORD_LEN, generate_database_password,
 };
 pub use dns_provider::{
     MAX_DNS_PROVIDER_LEN, MAX_SEALED_DNS_PROVIDER_LEN, MIN_SEALED_DNS_PROVIDER_LEN,

@@ -127,7 +127,7 @@ pub async fn create_first_owner(
     }
 }
 
-/// Creates a user, an owner: every user is one until roles come.
+/// Creates a user with the role `role`.
 ///
 /// # Errors
 ///
@@ -137,6 +137,7 @@ pub async fn create(
     database: &Database,
     permit: Authorized<'_, ops::ManageUsers>,
     typed: &str,
+    role: Role,
     password: &SecretString,
 ) -> Result<User, UserError> {
     let name = username(typed)?;
@@ -151,7 +152,7 @@ pub async fn create(
     }
     let hash = hash_password(password).await?;
     database
-        .create_user(permit.actor(), &name, Role::Owner, &hash)
+        .create_user(permit.actor(), &name, role, &hash)
         .await
         .map_err(refused)
 }

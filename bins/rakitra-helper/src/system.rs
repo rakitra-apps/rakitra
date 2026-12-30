@@ -13,17 +13,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use rakitra_core::{AppName, LEVEL_FILE};
 use rakitra_ipc::PROTOCOL_VERSION;
-use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
+use rakitra_ipc::helper::{DATABASE_DUMPS_DIR, HelperFailure, HelperRequest, HelperResponse};
 use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
 use crate::connections;
 use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
-use crate::runner::{DOCKER, PODMAN, RunError, Runner};
+use crate::runner::{DOCKER, PODMAN, PSQL, RunError, Runner};
 use crate::{
-    build, build_log, containers, env_file, fetch, git_auth, image_build, inventory, logs, manage,
-    openrc, site, subids, unit, usage, users,
+    build, build_log, containers, database_dumps, database_restores, databases, env_file, fetch,
+    git_auth, image_build, inventory, logs, manage, openrc, site, subids, unit, usage, users,
 };
 
 /// Where the helper reads and writes.
@@ -47,6 +47,8 @@ pub(crate) struct Paths {
     pub(crate) proc: PathBuf,
     /// The file that allows a degraded `rakitra-run`.
     pub(crate) degraded_flag: PathBuf,
+    /// `PostgreSQL`'s client, `/usr/bin/psql`.
+    pub(crate) psql: PathBuf,
     /// The user database, `/etc/passwd`.
     pub(crate) passwd: PathBuf,
     /// The subordinate user IDs of the users, `/etc/subuid`.
@@ -77,6 +79,8 @@ pub(crate) struct Paths {
     /// Where the files of static sites are published for the proxy,
     /// `/srv/rakitra/sites`.
     pub(crate) sites: PathBuf,
+    /// Where dumps of databases are written for `rakitrad`.
+    pub(crate) dumps: PathBuf,
     /// The group database, `/etc/group`, which names the proxy's group.
     pub(crate) group: PathBuf,
     /// The files of the host hardening (ADR 0024).
@@ -121,10 +125,12 @@ impl Paths {
             build_cache: Path::new("/var/cache").join(build::CACHE_DIR),
             git_auth: PathBuf::from(git_auth::DIR),
             sites: PathBuf::from(site::SITES_DIR),
+            dumps: PathBuf::from(DATABASE_DUMPS_DIR),
             group: PathBuf::from("/etc/group"),
             host: HostPaths::system(),
             connections: PathBuf::from("/etc/rakitra"),
             podman: PathBuf::from(PODMAN),
+            psql: PathBuf::from(PSQL),
             items: PathBuf::from("/run/rakitra/items"),
             docker: PathBuf::from(DOCKER),
             container_run: Path::new("/run").join(containers::RUN_DIR),
@@ -228,6 +234,14 @@ impl<R: Runner> System<R> {
             | HelperRequest::DeleteAppUser { .. }
             | HelperRequest::AllocateSubIds { .. }
             | HelperRequest::WriteContainerUnit { .. }
+            | HelperRequest::WriteDatabaseUnit { .. }
+            | HelperRequest::DatabaseService { .. }
+            | HelperRequest::RemoveDatabaseUnit { .. }
+            | HelperRequest::CreateNativeDatabase { .. }
+            | HelperRequest::DropNativeDatabase { .. }
+            | HelperRequest::DumpDatabase { .. }
+            | HelperRequest::RestoreDatabase { .. }
+            | HelperRequest::RemoveDatabaseDump { .. }
             | HelperRequest::WriteUnit { .. }
             | HelperRequest::RemoveUnit { .. }
             | HelperRequest::Service { .. }
@@ -294,6 +308,34 @@ impl<R: Runner> System<R> {
             }),
             HelperRequest::DeleteAppUser { app } => done(users::delete(self, app).await),
             HelperRequest::AllocateSubIds { app } => done(subids::allocate(self, app).await),
+            HelperRequest::WriteDatabaseUnit { spec } => {
+                done(databases::write_unit(self, spec).await)
+            }
+            HelperRequest::DatabaseService { name, action } => {
+                done(databases::service(self, name, *action).await)
+            }
+            HelperRequest::RemoveDatabaseUnit { name } => {
+                done(databases::remove_unit(self, name).await)
+            }
+            HelperRequest::CreateNativeDatabase { name } => {
+                done(databases::create_native(self, name).await)
+            }
+            HelperRequest::DropNativeDatabase { name } => {
+                done(databases::drop_native(self, name).await)
+            }
+            HelperRequest::DumpDatabase {
+                name,
+                engine,
+                runtime,
+            } => done(database_dumps::dump(self, name, *engine, *runtime).await),
+            HelperRequest::RestoreDatabase {
+                name,
+                engine,
+                runtime,
+            } => done(database_restores::restore(self, name, *engine, *runtime).await),
+            HelperRequest::RemoveDatabaseDump { name } => {
+                done(database_dumps::remove(self, name).await)
+            }
             HelperRequest::WriteContainerUnit { spec } => {
                 done(containers::write_unit(self, spec).await)
             }
@@ -786,9 +828,11 @@ pub(crate) mod tests {
                 build_cache: root.join("build-cache"),
                 git_auth: root.join("run-helper/git"),
                 sites: root.join("sites"),
+                dumps: root.join("dumps"),
                 group: root.join("group"),
                 connections: root.join("etc-rakitra"),
                 podman: root.join("podman"),
+                psql: root.join("psql"),
                 items: root.join("run-items"),
                 docker: root.join("docker"),
                 proc: root.join("proc"),
@@ -940,9 +984,11 @@ pub(crate) mod tests {
                 build_cache: PathBuf::from("/var/cache/rakitra-build"),
                 git_auth: PathBuf::from("/run/rakitra-helper/git"),
                 sites: PathBuf::from("/srv/rakitra/sites"),
+                dumps: PathBuf::from("/srv/rakitra/dumps"),
                 group: PathBuf::from("/etc/group"),
                 items: PathBuf::from("/run/rakitra/items"),
                 podman: PathBuf::from("/usr/bin/podman"),
+                psql: PathBuf::from("/usr/bin/psql"),
                 docker: PathBuf::from("/usr/bin/docker"),
                 proc: PathBuf::from("/proc"),
                 container_run: PathBuf::from("/run/rakitra-containers"),

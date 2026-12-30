@@ -28,7 +28,7 @@ pub const SESSION_TOKEN_PREFIX: &str = "rks1_";
 pub const CSRF_TOKEN_PREFIX: &str = "rkc1_";
 
 /// Random bytes in a session token: 256 bits.
-const TOKEN_BYTES: usize = 32;
+pub(crate) const TOKEN_BYTES: usize = 32;
 
 /// Hex digits after a prefix.
 const HEX_DIGITS: usize = 64;
@@ -72,23 +72,7 @@ impl SessionToken {
     /// secret, decide early.
     #[must_use]
     pub fn parse(typed: &SecretString) -> Option<Self> {
-        let digits = typed
-            .expose_secret()
-            .strip_prefix(SESSION_TOKEN_PREFIX)?
-            .as_bytes();
-        if digits.len() != HEX_DIGITS {
-            return None;
-        }
-        let mut bytes = Zeroizing::new([0_u8; TOKEN_BYTES]);
-        let mut valid = Choice::TRUE;
-        let (pairs, _) = digits.as_chunks::<2>();
-        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-            let ((high, high_ok), (low, low_ok)) = (nibble(*high), nibble(*low));
-            // The two nibbles share no bit, so adding them cannot carry.
-            *byte = high.wrapping_shl(4).wrapping_add(low);
-            valid &= high_ok & low_ok;
-        }
-        valid.to_bool().then_some(Self(bytes))
+        decode(typed, SESSION_TOKEN_PREFIX).map(Self)
     }
 
     /// The token as the client keeps it: `rks1_` and 64 hex digits.
@@ -152,6 +136,26 @@ impl SessionTokenHash {
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+}
+
+/// The 32 bytes written as `prefix` and 64 lowercase hex digits, or `None`
+/// for anything else. The digits are decoded without a branch on their
+/// values; only the length and prefix, which are no secret, decide early.
+pub(crate) fn decode(typed: &SecretString, prefix: &str) -> Option<Zeroizing<[u8; TOKEN_BYTES]>> {
+    let digits = typed.expose_secret().strip_prefix(prefix)?.as_bytes();
+    if digits.len() != HEX_DIGITS {
+        return None;
+    }
+    let mut bytes = Zeroizing::new([0_u8; TOKEN_BYTES]);
+    let mut valid = Choice::TRUE;
+    let (pairs, _) = digits.as_chunks::<2>();
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        let ((high, high_ok), (low, low_ok)) = (nibble(*high), nibble(*low));
+        // The two nibbles share no bit, so adding them cannot carry.
+        *byte = high.wrapping_shl(4).wrapping_add(low);
+        valid &= high_ok & low_ok;
+    }
+    valid.to_bool().then_some(bytes)
 }
 
 /// The value of one lowercase hex digit, and whether it is one, without a

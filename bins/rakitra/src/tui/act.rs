@@ -1,7 +1,10 @@
 //! A change asked of rakitrad. It is a value, so that it can be asked
 //! about first and sent again after sudo mode.
 
-use rakitra_api::{EnvValue, EnvValueRequest, Secret, ServerConfigValue, ServerItemValueRequest};
+use rakitra_api::{
+    CreatedApiToken, EnvValue, EnvValueRequest, NewPasswordRequest, NewUserRequest, Role, Secret,
+    ServerConfigValue, ServerItemValueRequest,
+};
 use rakitra_client::{Client, Error};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
@@ -24,6 +27,16 @@ pub(super) enum Verb {
     Delete,
     /// Read an env var and show it.
     Reveal(String),
+    /// A new user; the body is built only as it is sent.
+    NewUser {
+        username: String,
+        password: SecretString,
+        role: Role,
+    },
+    /// `{"password": ...}`, the same way.
+    Password(SecretString),
+    /// Make an API token and show it, this once.
+    NewToken(Value),
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +110,33 @@ impl Action {
                 client.put(&self.path, &body).await?;
             }
             Verb::Delete => client.delete(&self.path).await?,
+            Verb::NewUser {
+                username,
+                password,
+                role,
+            } => {
+                let body = NewUserRequest {
+                    username: username.clone(),
+                    password: Secret::new(password.expose_secret().to_owned()),
+                    role: Some(*role),
+                };
+                client.post_done(&self.path, &body).await?;
+            }
+            Verb::Password(password) => {
+                let body = NewPasswordRequest {
+                    password: Secret::new(password.expose_secret().to_owned()),
+                };
+                client.put(&self.path, &body).await?;
+            }
+            Verb::NewToken(body) => {
+                let answer = client.post_raw(&self.path, body).await?;
+                let made: CreatedApiToken =
+                    serde_json::from_slice(&answer).map_err(Error::Decode)?;
+                return Ok(Some(Shown {
+                    title: format!("Token {}, shown only now", made.info.name),
+                    text: Zeroizing::new(made.token.expose()),
+                }));
+            }
             Verb::RevealConfig(title) => {
                 let shown: ServerConfigValue = client.get(&self.path).await?;
                 return Ok(Some(Shown {

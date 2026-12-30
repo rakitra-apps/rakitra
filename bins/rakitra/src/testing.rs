@@ -117,6 +117,7 @@ impl Script {
                 log_reopen: std::time::Duration::ZERO,
                 stdout_check: crate::STDOUT_CHECK,
                 tls: crate::Tls::default(),
+                api_token: None,
             },
             dir,
             thread,
@@ -243,6 +244,7 @@ pub(crate) fn nowhere() -> (PrivateDir, Context) {
         log_reopen: std::time::Duration::ZERO,
         stdout_check: crate::STDOUT_CHECK,
         tls: crate::Tls::default(),
+        api_token: None,
     };
     (dir, context)
 }

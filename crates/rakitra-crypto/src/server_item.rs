@@ -117,7 +117,10 @@ mod tests {
     use secrecy::{ExposeSecret, SecretString};
 
     use super::MAX_SERVER_ITEM_LEN;
-    use crate::{CryptoError, KeyId, Keyring, MASTER_KEY_LEN, MasterKey};
+    use crate::{
+        CryptoError, KeyId, Keyring, MASTER_KEY_LEN, MAX_SEALED_SERVER_ITEM_LEN,
+        MIN_SEALED_SERVER_ITEM_LEN, MasterKey,
+    };
 
     fn keyring() -> Keyring {
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[7; MASTER_KEY_LEN]).unwrap();
@@ -145,6 +148,22 @@ mod tests {
             assert!(matches!(
                 keyring.open_server_item(&other, &sealed),
                 Err(CryptoError::Tampered)
+            ));
+        }
+    }
+
+    #[test]
+    fn bytes_of_no_sealed_size_are_malformed() {
+        let keyring = keyring();
+        let item = item("config", "a");
+        for length in [
+            0,
+            MIN_SEALED_SERVER_ITEM_LEN - 1,
+            MAX_SEALED_SERVER_ITEM_LEN + 1,
+        ] {
+            assert!(matches!(
+                keyring.open_server_item(&item, &vec![0; length]),
+                Err(CryptoError::Malformed)
             ));
         }
     }
